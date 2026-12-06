@@ -3,10 +3,9 @@ package dev.agentmonitor
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -22,12 +21,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,10 +32,21 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
+internal class LanCredentialRevoked : IOException()
+
+internal fun lanTerminalFailure(failure: IOException): ConnectionPhase? = when {
+    failure.isLanIdentityFailure() -> ConnectionPhase.IDENTITY_CHANGED
+    failure is LanCredentialRevoked || (failure is HttpStatusException && failure.code in setOf(401, 403)) ->
+        ConnectionPhase.CREDENTIAL_REVOKED
+    failure is LanAuthorizationRequired -> ConnectionPhase.AWAITING_AUTHORIZATION
+    else -> null
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class RelayStreamClient(
     context: Context,
-    private val config: RelayConfig,
+    private val profile: ConnectionProfile,
+    private val token: String,
     private val onCritical: suspend (MonitorEvent) -> Unit,
     private val syncDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
 ) {
@@ -46,8 +54,16 @@ internal class RelayStreamClient(
     private val connectivity = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
     private val networkChanges = Channel<Unit>(Channel.CONFLATED)
     private val sync = SyncCoordinator(
-        runtime.store, runtime::setConnection, runtime::record, runtime::mergeTimeline, runtime::markFirstAlert,
+        runtime.store, ::onTransport, runtime::record, runtime::mergeTimeline, runtime::markFirstAlert,
     )
+
+    private val lan = profile.mode == ConnectionMode.LAN
+
+    private fun onTransport(state: TransportState) {
+        runtime.setConnection(state)
+        if (state == TransportState.CONNECTED) runtime.setPhase(ConnectionPhase.CONNECTED)
+        if (state == TransportState.UNSYNCED) runtime.setPhase(ConnectionPhase.SYNCING)
+    }
 
     suspend fun run() = withContext(syncDispatcher) {
         coroutineScope {
@@ -78,17 +94,25 @@ internal class RelayStreamClient(
                     if (countReconnect) runtime.addReconnect()
                     val attempt = async { connectOnce() }
                     val exit = select<AttemptExit> {
-                        networkChanges.onReceive { AttemptExit.NETWORK_CHANGE }
                         attempt.onAwait { it }
+                        networkChanges.onReceive { AttemptExit.NETWORK_CHANGE }
                     }
                     val hadConnection = runtime.connection.value == TransportState.CONNECTED
                     attempt.cancelAndJoin()
+                    if (exit == AttemptExit.TERMINAL || runtime.phase.value.requiresPairingAction) break
                     countReconnect = exit != AttemptExit.CATCHING_UP
                     if (exit == AttemptExit.CATCHING_UP) {
                         waitForRetry(1_000L)
                         continue
                     }
                     if (exit != AttemptExit.RESET) runtime.setConnection(TransportState.DISCONNECTED)
+                    when (exit) {
+                        AttemptExit.DISCONNECTED -> runtime.setPhase(unreachablePhase(
+                            profile.mode, runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
+                        ))
+                        AttemptExit.NETWORK_CHANGE -> runtime.setPhase(ConnectionPhase.RECONNECTING)
+                        else -> Unit
+                    }
                     if (exit == AttemptExit.NETWORK_CHANGE) {
                         runtime.record("默认网络已切换")
                         waitMillis = 1_000L
@@ -112,27 +136,75 @@ internal class RelayStreamClient(
         }
     }
 
-    private enum class AttemptExit { DISCONNECTED, NETWORK_CHANGE, RESET, CATCHING_UP }
+    private enum class AttemptExit {
+        DISCONNECTED, NETWORK_CHANGE, RESET, CATCHING_UP, TERMINAL,
+    }
+
+    private data class AttemptTransport(
+        val config: RelayConfig,
+        val pinned: LanPinningClient?,
+        val serviceName: String?,
+    )
+
+    private suspend fun transport(): AttemptTransport {
+        val stored = profile.endpoint.toHttpUrlOrNull() ?: throw IOException("Invalid saved endpoint")
+        if (!lan) return AttemptTransport(RelayConfig(stored, token), null, null)
+        val found = runtime.lanDiscovery.rediscover(profile)
+        // API 37 grants apply only to the fresh addresses and Network returned by NSD.
+        val endpoint = found?.endpoint ?: stored.takeIf { Build.VERSION.SDK_INT < 37 }
+            ?: throw IOException("Approved desktop service is not reachable")
+        val pinned = LanPinningClient(
+            profile.profileId, requireNotNull(profile.deviceId), requireNotNull(profile.spkiFingerprint),
+            endpoint, found?.network, found?.address,
+        )
+        return AttemptTransport(RelayConfig(endpoint, token), pinned, found?.serviceName)
+    }
 
     private suspend fun connectOnce(): AttemptExit {
+        var transport: AttemptTransport? = null
         try {
-            val subscription = sync.prepareSubscription({ fetchSnapshot(config) }) { fetchPage(config, it) }
+            transport = transport()
+            val active = transport
+            val page: suspend (HistoryRequest) -> EventsPageResponse = {
+                fetchPage(active.config, it, active.pinned?.client ?: http)
+            }
+            val subscription = sync.prepareSubscription({ fetchSnapshot(active.config, active.pinned?.client ?: http) }, page)
                 ?: return AttemptExit.CATCHING_UP
-            consumeStream(subscription)
+            consumeStream(active, subscription, page)
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: BaselineResetRequired) {
-            // consumeStream's finally has closed the old socket before the next HTTP read.
             return AttemptExit.RESET
-        } catch (_: IOException) {
-            runtime.record("中继连接中断或请求失败")
+        } catch (failure: IOException) {
+            if (lan) {
+                lanTerminalFailure(failure)?.let {
+                    runtime.setPhase(it)
+                    return AttemptExit.TERMINAL
+                }
+                try {
+                    if (!runtime.lanDiscovery.checkAuthorization(transport?.serviceName ?: profile.serviceName)) {
+                        runtime.setPhase(ConnectionPhase.AWAITING_AUTHORIZATION)
+                        return AttemptExit.TERMINAL
+                    }
+                } catch (_: IOException) {
+                    // Permission lookup can itself be unavailable while leaving the network.
+                }
+            }
+            runtime.record("连接中断或请求失败")
         } catch (_: IllegalArgumentException) {
             runtime.record("收到无法解析的 V1 响应")
+        } finally {
+            transport?.pinned?.close()
         }
+        if (runtime.connection.value == TransportState.CONNECTED) runtime.setPhase(ConnectionPhase.RECONNECTING)
         return AttemptExit.DISCONNECTED
     }
 
-    private suspend fun consumeStream(subscription: Subscription) = coroutineScope {
+    private suspend fun consumeStream(
+        transport: AttemptTransport,
+        subscription: Subscription,
+        fetchPage: suspend (HistoryRequest) -> EventsPageResponse,
+    ) = coroutineScope {
         val messages = Channel<String>(64)
         val historyRefresh = Channel<Unit>(Channel.CONFLATED)
         val listener = object : WebSocketListener() {
@@ -141,29 +213,40 @@ internal class RelayStreamClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                messages.close(IOException("Observation stream failed"))
+                val failure = if (response != null && lan && response.code in setOf(401, 403)) {
+                    LanCredentialRevoked()
+                } else IOException("Observation stream failed", t)
+                messages.close(failure)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                messages.close()
+                messages.close(if (lan && code == 1008) LanCredentialRevoked() else null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 messages.close()
             }
         }
-        val socket = openStream(config, subscription, listener)
+        val socket = openStream(transport.config, subscription, listener, transport.pinned?.client ?: wsHttp)
+        val grant = launch {
+            if (lan && Build.VERSION.SDK_INT >= 37) {
+                while (true) {
+                    delay(10_000L)
+                    if (!runtime.lanDiscovery.checkAuthorization(transport.serviceName)) throw LanAuthorizationRequired()
+                }
+            }
+        }
         try {
             while (!sync.connected) {
-                val text = withTimeoutOrNull(15_000L) { messages.receiveCatching().getOrNull() }
+                val text = withTimeoutOrNull(15_000L) { messages.receiveCatching().getOrThrow() }
                     ?: throw IOException("Incomplete observation handoff")
                 require(sync.frame(decodeFrame(text)) == null) { "Unexpected alert during handoff" }
             }
             // Page requests start only after handoff. A reset in either child cancels this
             // entire subscription, including its pending page read or buffered frames.
             val history = launch {
-                sync.keepLiveHistoryUpdated(historyRefresh, { fetchPage(config, it) }, runtime::record)
+                sync.keepLiveHistoryUpdated(historyRefresh, fetchPage, runtime::record)
             }
             try {
                 for (text in messages) {
@@ -175,6 +258,7 @@ internal class RelayStreamClient(
                 history.cancelAndJoin()
             }
         } finally {
+            grant.cancel()
             socket.cancel()
             messages.cancel()
             historyRefresh.cancel()
@@ -231,24 +315,28 @@ internal class RelayStreamClient(
             }
             .build()
 
-        suspend fun fetchPage(config: RelayConfig, page: HistoryRequest): EventsPageResponse {
+        suspend fun fetchPage(
+            config: RelayConfig, page: HistoryRequest, client: OkHttpClient = http,
+        ): EventsPageResponse {
             val url = config.origin.newBuilder().addPathSegments("api/v1/events").apply {
                 for ((name, value) in page.parameters()) addQueryParameter(name, value)
             }.build()
-            val body = fetch(request(config, url))
+            val body = fetch(client, request(config, url))
             return withContext(Dispatchers.Default) { WireProtocol.page(body) }
         }
 
-        fun openStream(config: RelayConfig, subscription: Subscription, listener: WebSocketListener): WebSocket {
+        fun openStream(
+            config: RelayConfig, subscription: Subscription, listener: WebSocketListener, client: OkHttpClient = wsHttp,
+        ): WebSocket {
             val endpoint = config.origin.newBuilder().addPathSegments("ws/v1/stream")
                 .addQueryParameter("after_cursor", subscription.afterCursor.toString())
                 .apply { subscription.authorityId?.let { addQueryParameter("authority_id", it) } }.build()
-            return wsHttp.newWebSocket(request(config, endpoint), listener)
+            return client.newWebSocket(request(config, endpoint), listener)
         }
 
-        suspend fun fetchSnapshot(config: RelayConfig): MonitorSnapshot {
+        suspend fun fetchSnapshot(config: RelayConfig, client: OkHttpClient = http): MonitorSnapshot {
             val url = config.origin.newBuilder().addPathSegments("api/v1/snapshot").build()
-            val body = fetch(request(config, url))
+            val body = fetch(client, request(config, url))
             return withContext(Dispatchers.Default) {
                 WireProtocol.snapshot(body, lenient = true)
             }
@@ -260,31 +348,15 @@ internal class RelayStreamClient(
             .header("Authorization", "Bearer ${config.viewerToken}")
             .build()
 
-        private suspend fun fetch(request: Request): String = suspendCancellableCoroutine { result ->
-            val call = http.newCall(request)
-            result.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    result.resumeWithException(e)
+        private suspend fun fetch(client: OkHttpClient, request: Request): String =
+            client.newCall(request).awaitResponse { response ->
+                if (!response.isSuccessful) {
+                    val raw = response.header(RAW_RETRY_AFTER_HEADER) ?: response.header("Retry-After")
+                    throw HttpStatusException(response.code, parseRetryAfterSeconds(raw))
                 }
+                response.body?.string() ?: throw IOException("Empty observation response")
+            }
 
-                override fun onResponse(call: Call, response: Response) {
-                    val body = try {
-                        response.use {
-                            if (!it.isSuccessful) {
-                                val raw = it.header(RAW_RETRY_AFTER_HEADER) ?: it.header("Retry-After")
-                                throw HttpStatusException(it.code, parseRetryAfterSeconds(raw))
-                            }
-                            it.body?.string() ?: throw IOException("Empty observation response")
-                        }
-                    } catch (e: IOException) {
-                        result.resumeWithException(e)
-                        return
-                    }
-                    result.resume(body)
-                }
-            })
-        }
     }
 }
 
@@ -324,7 +396,7 @@ internal suspend fun SyncCoordinator.refreshLiveHistory(
         throw reset
     } catch (failure: IOException) {
         val status = failure as? HttpStatusException
-        if (status?.isRetryable == false) throw failure
+        if (status?.isRetryable == false || failure.isLanIdentityFailure()) throw failure
         val retryMillis = backoff.failed(status?.retryAfterSeconds)
         record(if (backoff.failures == 1) "增量时间线补齐暂失败，等待下次刷新"
             else "增量时间线补齐连续失败（${backoff.failures} 次），已退避重试")

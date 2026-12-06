@@ -1,6 +1,5 @@
 package dev.agentmonitor
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +33,8 @@ internal fun SettingsRelayConnectionCard(
     result: String,
     onResultChange: (String) -> Unit,
     onTestConnection: (RelayConfig) -> Unit,
-    onSaveAndStart: (RelayConfig) -> Unit,
+    onConfirmRemote: (RelayConfig, String?) -> Unit,
+    onLanPairing: (PairingDraft.Lan) -> Unit,
     onStop: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -55,20 +55,17 @@ internal fun SettingsRelayConnectionCard(
                 Text("中继地址与只读凭据", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 V3MetaChip("零相机权限配对")
             }
+            fun stagePairing(raw: String) {
+                val parsed = draft.stagePairingUri(raw, runtime::config)
+                val lan = (parsed as? PairingParseResult.Success)?.draft as? PairingDraft.Lan
+                if (lan != null) onLanPairing(lan)
+                onResultChange("")
+            }
             PairingImportControls(
                 draft = draft,
                 active = active,
-                onStageClipboard = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
-                        ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                    draft.stagePairingUri(text, runtime::config)
-                    onResultChange("")
-                },
-                onStageManual = {
-                    draft.stagePairingUri(draft.pairingInput, runtime::config)
-                    onResultChange("")
-                },
+                onStageClipboard = { stagePairing(clipboardPairingText(context)) },
+                onStageManual = { stagePairing(draft.pairingInput) },
                 onDiscardDraft = {
                     draft.reset(runtime.config())
                     onResultChange("")
@@ -106,8 +103,7 @@ internal fun SettingsRelayConnectionCard(
                             if (typed == null) onResultChange(inputError)
                             else {
                                 onResultChange("")
-                                draft.pendingPairing = null
-                                onSaveAndStart(typed)
+                                onConfirmRemote(typed, draft.pendingPairing?.label)
                             }
                         }
                     },
@@ -167,6 +163,7 @@ internal fun PairingImportControls(
             label = "配对链接（agentmonitor://pair?...）",
             placeholder = "agentmonitor://pair?v=1&url=https%3A%2F%2F...",
             keyboardType = KeyboardType.Uri,
+            password = true,
         )
         MonitorActionButton(
             label = "解析并填入待确认草稿",

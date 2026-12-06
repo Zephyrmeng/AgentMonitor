@@ -247,7 +247,11 @@ internal fun buildStatusNotificationContent(
     isSamplePreview: Boolean = false,
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = LocalDate.now(zone),
+    connectionStatus: ConnectionStatus? = null,
 ): StatusNotificationContent {
+    if (!isSamplePreview && connectionStatus != null && connectionStatus.phase != ConnectionPhase.CONNECTED) {
+        return disconnectedStatusContent(connectionStatus, zone, today)
+    }
     val link = DisplayMapper.link(transport, snapshot)
     val counts = snapshot?.let(::effectiveSnapshotCounts)
     val tone = statusNotificationTone(snapshot, transport)
@@ -378,4 +382,20 @@ internal class StatusSessionGuard {
         if (generation != null && activeGeneration != generation) return inactiveValue
         block()
     }
+}
+
+internal fun disconnectedStatusContent(
+    status: ConnectionStatus,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = LocalDate.now(zone),
+): StatusNotificationContent {
+    val time = status.lastVerifiedAt?.let { "最后更新 ${DisplayMapper.displayMinutes(it.toString(), zone, today)}" }
+        ?: "尚未同步"
+    return StatusNotificationContent(
+        title = status.phase.badge,
+        subText = if (status.stale) "数据已过期" else "电脑连接",
+        tone = StatusNotificationTone.MUTED,
+        focusLine = StatusLine(status.phase.label),
+        secondaryLine = StatusLine(time),
+    )
 }

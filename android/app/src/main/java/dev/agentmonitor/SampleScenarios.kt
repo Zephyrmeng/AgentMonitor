@@ -146,3 +146,6 @@ object SampleScenarios {
         }
     }
 }
+
+internal fun shouldHandleSampleDismiss(receivedGeneration: Long, currentGeneration: Long): Boolean =
+    receivedGeneration == currentGeneration

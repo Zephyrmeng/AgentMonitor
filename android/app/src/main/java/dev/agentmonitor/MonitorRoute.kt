@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 
 internal sealed class MonitorRoute(val action: String) {
+    data object ResumeMonitoring : MonitorRoute("dev.agentmonitor.action.RESUME_MONITORING")
     data object Overview : MonitorRoute(ACTION_OPEN_OVERVIEW)
     data object Attention : MonitorRoute(ACTION_OPEN_ATTENTION)
     data object StatusSmart : MonitorRoute(ACTION_OPEN_STATUS)
@@ -12,7 +13,7 @@ internal sealed class MonitorRoute(val action: String) {
         init { require(SnapshotValidator.id.matches(runId)) }
     }
 
-    fun toIntent(context: Context, eventId: String? = null): Intent = Intent(context, MainActivity::class.java).also {
+    fun toIntent(context: Context, eventId: String? = null): Intent = Intent(context, if (this == ResumeMonitoring) ResumeMonitoringActivity::class.java else MainActivity::class.java).also {
         it.action = action
         // Identifier participates in PendingIntent identity, including two different run cards.
         if (this is RunDetail) {
@@ -35,7 +36,7 @@ internal sealed class MonitorRoute(val action: String) {
     private fun opensLiveData(): Boolean = this == StatusSmart || this is RunDetail
 
     fun destination(liveSnapshot: MonitorSnapshot?): RouteDestination = when (this) {
-        Overview -> RouteDestination(Tab.OVERVIEW)
+        Overview, ResumeMonitoring -> RouteDestination(Tab.OVERVIEW)
         Attention -> RouteDestination(Tab.ATTENTION)
         StatusSmart -> {
             val summary = liveSnapshot?.summary

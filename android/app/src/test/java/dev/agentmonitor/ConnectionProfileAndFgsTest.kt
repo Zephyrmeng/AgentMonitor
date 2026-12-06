@@ -1,0 +1,254 @@
+package dev.agentmonitor
+
+import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import javax.crypto.spec.SecretKeySpec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ConnectionProfileAndFgsTest {
+    private val remoteToken = "fixture_viewer"
+    private val lanToken = "amv_" + "A".repeat(43)
+    private val time = Instant.parse("2026-12-06T03:04:05Z")
+    private val cipher = AesGcmCredentialCipher { SecretKeySpec(ByteArray(32) { 7 }, "AES") }
+    private val remote = ConnectionProfile("remote", ConnectionMode.REMOTE, "Remote fixture", "https://relay.example.test/")
+    private val lan = ConnectionProfile(
+        "lan", ConnectionMode.LAN, "Desktop fixture", "https://192.0.2.2:8765/",
+        deviceId = "12345678-1234-4abc-8def-123456789012", spkiFingerprint = "sha256:" + "A".repeat(43),
+        phoneId = "phone_fixture", serviceName = "Desktop fixture",
+    )
+
+    @Test
+    fun aesGcmUsesFreshIvRejectsTamperingAndBindsCiphertextToProfileCredential() {
+        val storage = TestStorage()
+        val secure = SecureCredentialStore(storage, cipher)
+        assertTrue(secure.save("first", lanToken))
+        val first = requireNotNull(storage.read("first"))
+        assertTrue(secure.save("first", lanToken))
+        val second = requireNotNull(storage.read("first"))
+        assertNotEquals(first.substringBefore('.'), second.substringBefore('.'))
+        assertFalse(second.contains(lanToken))
+        assertEquals(lanToken, secure.read("first"))
+        storage.write(mapOf("substitute" to second))
+        assertNull(secure.read("substitute"))
+        val tampered = second.replaceRange(second.indexOf('.') + 1, second.indexOf('.') + 2,
+            if (second[second.indexOf('.') + 1] == 'A') "B" else "A")
+        storage.write(mapOf("first" to tampered))
+        assertNull(secure.read("first"))
+        assertFalse(secure.save("bad", "AmC1-key_material"))
+        assertNull(storage.read("bad"))
+    }
+
+    @Test
+    fun legacyRemoteMigrationRetainsOriginSnapshotAndAlertIdsAfterVerifiedReadback() {
+        val baseline = Raw.snapshot(3, 2, "authority.legacy")
+        val storage = TestStorage(mutableMapOf(
+            "viewer_token" to remoteToken,
+            "relay_origin" to remote.endpoint,
+            "snapshot" to baseline,
+            "received_at" to time.toString(),
+        ))
+        val vault = TestStorage()
+        val profiles = profiles(storage, vault)
+        profiles.migrateLegacy(setOf("old.event"))
+        val migrated = requireNotNull(profiles.state.value.active)
+        assertEquals(ConnectionMode.REMOTE, migrated.mode)
+        assertEquals(ConnectionProfileStore.LEGACY_REMOTE, migrated.profileId)
+        assertEquals(remote.endpoint, storage.read("relay_origin"))
+        assertEquals(remote.endpoint, migrated.endpoint)
+        assertEquals(remoteToken, profiles.token(migrated))
+        assertEquals(2L, migrated.cursorSeq)
+        assertEquals(time.toString(), migrated.lastUpdatedAt)
+        assertEquals(baseline, profiles.readCache(migrated.profileId).snapshot)
+        assertNull(storage.read("viewer_token"))
+        assertFalse(profiles.markFirstAlert("authority.legacy", "old.event"))
+    }
+
+    @Test
+    fun migrationPreservesPlaintextUntilCiphertextCanActuallyBeReadAndCommitted() {
+        val storage = TestStorage(mutableMapOf("viewer_token" to remoteToken, "relay_origin" to remote.endpoint))
+        val vault = TestStorage().apply { readOverride = { "damaged" } }
+        val profiles = profiles(storage, vault)
+        profiles.migrateLegacy(emptySet())
+        assertEquals(remoteToken, storage.read("viewer_token"))
+        assertNull(profiles.state.value.active)
+        vault.readOverride = null
+        storage.failNextWrite = true
+        profiles.migrateLegacy(emptySet())
+        assertEquals(remoteToken, storage.read("viewer_token"))
+        assertEquals(remote.endpoint, storage.read("relay_origin"))
+        profiles.migrateLegacy(emptySet())
+        assertNull(storage.read("viewer_token"))
+        assertEquals(remoteToken, profiles.token(requireNotNull(profiles.state.value.active)))
+    }
+
+    @Test
+    fun switchingProfilesKeepsTheirOwnSnapshotTimelineAndDurableAuthorityAlertDedup() {
+        val storage = TestStorage()
+        val vault = TestStorage()
+        val profiles = profiles(storage, vault)
+        assertTrue(profiles.saveAndActivate(remote, remoteToken))
+        val remoteSnapshot = received("authority.remote", 2)
+        val remoteTimeline = listOf(timeline("remote.event", 2))
+        profiles.writeCache(remote.profileId, remoteSnapshot, remoteTimeline, durable = true)
+        assertTrue(profiles.markFirstAlert("authority.remote", "shared.event"))
+
+        assertTrue(profiles.saveAndActivate(lan, lanToken))
+        profiles.writeCache(lan.profileId, received("authority.lan", 4), listOf(timeline("lan.event", 4)), durable = true)
+        assertTrue(profiles.markFirstAlert("authority.lan", "shared.event"))
+        assertEquals(lan.profileId, profiles.state.value.activeProfileId)
+        assertEquals(lanToken, profiles.token(requireNotNull(profiles.state.value.active)))
+
+        val restarted = profiles(storage, vault)
+        assertTrue(restarted.activate(remote.profileId))
+        val restored = restarted.readCache(remote.profileId)
+        assertEquals(remoteTimeline, restored.timeline)
+        assertEquals(remoteSnapshot.snapshot, WireProtocol.snapshot(requireNotNull(restored.snapshot)))
+        assertEquals(remoteToken, restarted.token(requireNotNull(restarted.state.value.active)))
+        assertFalse(restarted.markFirstAlert("authority.remote", "shared.event"))
+        assertTrue(restarted.activate(lan.profileId))
+        assertFalse(restarted.markFirstAlert("authority.lan", "shared.event"))
+        assertEquals(4L, restarted.state.value.active?.cursorSeq)
+        assertTrue(restarted.markFirstAlert("authority.new", "shared.event"))
+    }
+
+    @Test
+    fun failedProfileReplacementKeepsPreviouslyCommittedTokenAndSelection() {
+        val storage = TestStorage()
+        val vault = TestStorage()
+        val profiles = profiles(storage, vault)
+        assertTrue(profiles.saveAndActivate(remote, remoteToken))
+        storage.failNextWrite = true
+        assertFalse(profiles.saveAndActivate(remote, "replacement_fixture"))
+        assertEquals(remoteToken, profiles.token(requireNotNull(profiles.state.value.active)))
+        val restarted = profiles(storage, vault)
+        assertEquals(remoteToken, restarted.token(requireNotNull(restarted.state.value.active)))
+    }
+
+    @Test
+    fun leftLanKeepsLastVerifiedTimeAndUsesExpiredStatusWithoutInventingAgentState() {
+        val phase = unreachablePhase(ConnectionMode.LAN, hasRemote = false)
+        val status = ConnectionStatus(phase, time)
+        val notice = disconnectedStatusContent(status, ZoneOffset.UTC, LocalDate.of(2026, 12, 6))
+        assertEquals(ConnectionPhase.LEFT_LAN_NO_REMOTE, phase)
+        assertEquals(ConnectionPhase.UNREACHABLE, unreachablePhase(ConnectionMode.LAN, hasRemote = true))
+        assertEquals(ConnectionPhase.UNREACHABLE, unreachablePhase(ConnectionMode.REMOTE, hasRemote = false))
+        assertTrue(status.stale)
+        assertEquals("数据已过期", notice.subText)
+        assertEquals("最后更新 03:04", notice.secondaryLine?.text)
+        assertTrue(notice.focusLine.text.contains("在外查看需要设置远程连接"))
+    }
+
+    @Test
+    fun timeoutPersistsLastVerifiedSnapshotAndRestoresPausedStatusWithoutChangingAgentRuns() {
+        val storage = TestStorage()
+        val vault = TestStorage()
+        val profiles = profiles(storage, vault)
+        assertTrue(profiles.saveAndActivate(lan, lanToken))
+        val latest = received("authority.lan", 7)
+        profiles.writeCache(lan.profileId, latest, emptyList(), durable = true, phase = ConnectionPhase.STOPPED_TIMEOUT)
+        val restarted = profiles(storage, vault)
+        val phase = restoredPhase(restarted.state.value.active)
+        val cached = restarted.readCache(lan.profileId)
+        val warning = buildStatusNotificationContent(
+            latest.snapshot, TransportState.CONNECTED,
+            connectionStatus = ConnectionStatus(phase, Instant.parse(cached.receivedAt)),
+        )
+        assertEquals(ConnectionPhase.STOPPED_TIMEOUT, phase)
+        assertEquals("监控已暂停", warning.title)
+        assertEquals("数据已过期", warning.subText)
+        assertFalse(warning.focusLine.text.contains("Agent"))
+        assertEquals(latest.snapshot, WireProtocol.snapshot(requireNotNull(cached.snapshot)))
+        assertEquals(lanToken, restarted.token(requireNotNull(restarted.state.value.active)))
+    }
+
+    @Test
+    fun authorizationAndRevocationStayScopedWhileRetainingCredentialsAndHistory() {
+        val storage = TestStorage()
+        val vault = TestStorage()
+        val profiles = profiles(storage, vault)
+        assertTrue(profiles.saveAndActivate(remote, remoteToken))
+        assertTrue(profiles.saveAndActivate(lan, lanToken))
+        for (phase in listOf(ConnectionPhase.AWAITING_AUTHORIZATION, ConnectionPhase.CREDENTIAL_REVOKED,
+            ConnectionPhase.IDENTITY_CHANGED)) {
+            profiles.update(lan.profileId, durable = true) { it.copy(connectionHold = phase) }
+            val restarted = profiles(storage, vault)
+            assertEquals(phase, restoredPhase(restarted.state.value.active))
+            assertEquals(lanToken, restarted.token(requireNotNull(restarted.state.value.active)))
+            assertTrue(restarted.activate(remote.profileId))
+            assertEquals(ConnectionPhase.UNREACHABLE, restoredPhase(restarted.state.value.active))
+        }
+    }
+
+    @Test
+    fun lanTransportOnlyStopsForRevocationPinFailureOrMissingAuthorization() {
+        for (code in listOf(401, 403)) {
+            assertEquals(ConnectionPhase.CREDENTIAL_REVOKED, lanTerminalFailure(HttpStatusException(code, null)))
+        }
+        assertEquals(ConnectionPhase.CREDENTIAL_REVOKED, lanTerminalFailure(LanCredentialRevoked()))
+        assertEquals(ConnectionPhase.IDENTITY_CHANGED, lanTerminalFailure(IOException(LanIdentityException())))
+        assertEquals(ConnectionPhase.AWAITING_AUTHORIZATION, lanTerminalFailure(LanAuthorizationRequired()))
+        assertNull(lanTerminalFailure(HttpStatusException(503, null)))
+        assertNull(lanTerminalFailure(IOException("offline fixture")))
+    }
+
+    @Test
+    fun widgetShowsLastVerifiedTimeAndResumeActionForTimeout() {
+        val stopped = offlineWidgetBanner(ConnectionStatus(ConnectionPhase.STOPPED_TIMEOUT, time))
+        assertEquals("监控已暂停", stopped.health)
+        assertTrue(stopped.badge.label.contains("已过期"))
+        assertEquals(MonitorRoute.ResumeMonitoring, stopped.badge.route)
+        assertTrue(stopped.times.together(false).startsWith("最后更新 "))
+        assertNotEquals("—", stopped.times.data)
+        val left = offlineWidgetBanner(ConnectionStatus(ConnectionPhase.LEFT_LAN_NO_REMOTE, time))
+        assertEquals("数据已过期", left.badge.label)
+        assertEquals(stopped.times, left.times)
+        assertEquals(MonitorRoute.Overview, left.badge.route)
+    }
+
+    @Test
+    fun reverifiedUnchangedSnapshotAdvancesReceiptWithoutChangingRunsOrCursor() {
+        val latest = received("authority.lan", 7)
+        val persisted = mutableListOf<ReceivedSnapshot>()
+        val store = SnapshotStore { local, _, _ -> persisted += local }
+        assertEquals(MergeOutcome.ACCEPTED, store.install(latest.snapshot, latest.receivedAt))
+        store.confirmReceipt(latest.snapshot, time.plusSeconds(10))
+        store.confirmReceipt(received("other.authority", 7).snapshot, time.plusSeconds(12))
+        assertEquals(2, persisted.size)
+        assertEquals(latest.copy(receivedAt = time.plusSeconds(10)), store.current.value)
+    }
+
+    private fun profiles(storage: TestStorage, vault: TestStorage) =
+        ConnectionProfileStore(storage, SecureCredentialStore(vault, cipher))
+
+    private fun received(authority: String, cursor: Int) =
+        ReceivedSnapshot(WireProtocol.snapshot(Raw.snapshot(cursor + 1, cursor, authority)), time)
+
+    private fun timeline(eventId: String, cursor: Long) = TimelineEntry(
+        cursor,
+        WireProtocol.json.decodeFromString<MonitorEvent>(Raw.event(cursor.toInt(), eventId)),
+        time.toString(), isReplay = true, shouldAlert = false,
+    )
+}
+
+private class TestStorage(private val strings: MutableMap<String, String> = mutableMapOf()) : StringStorage {
+    var failNextWrite = false
+    var readOverride: ((String) -> String?)? = null
+
+    override fun read(key: String): String? = readOverride?.invoke(key) ?: strings[key]
+
+    override fun write(changes: Map<String, String?>, durable: Boolean): Boolean {
+        if (failNextWrite) {
+            failNextWrite = false
+            return false
+        }
+        changes.forEach { (key, value) -> if (value == null) strings.remove(key) else strings[key] = value }
+        return true
+    }
+}

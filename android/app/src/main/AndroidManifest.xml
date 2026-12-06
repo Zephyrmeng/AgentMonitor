@@ -28,6 +28,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".ResumeMonitoringActivity" android:exported="false" />
+
         <!-- User-started remote data sync. Android 15+ allows 6 background hours
              per 24 hours. Stop on timeout and resume from a snapshot when the user restarts. -->
         <service
