@@ -5,7 +5,7 @@
 ## 环境与基线核对（2026-12-06）
 
 - **开发机**：macOS 27.2.1 (Darwin 27.2.0 ARM64 Apple Silicon)，Python 3.12.14，`uv 0.12.13`，Temurin JDK 21.0.13.1，Android SDK `android-37.2` + `build-tools` `35/36/37`，AVD `agent_monitor_api37`。
-- **桌面构建环境（独立于源码）**：`/Users/zephyr/Documents/Dev/AgentMonitor-desktop-venv`：`PySide6-Essentials 6.12.1`、`PyInstaller 6.22.3`、`zeroconf 0.154.0`、`cryptography 51.0.1`、`keyring 25.7.0`、`fastapi 0.165.2`、`uvicorn 0.55.0`、`websockets 16.1.1`、`httpx 0.29.0`。
+- **桌面构建环境（独立于源码）**：本地独立 Python 3.12 构建虚拟环境：`PySide6-Essentials 6.12.1`、`PyInstaller 6.22.3`、`zeroconf 0.154.0`、`cryptography 51.0.1`、`keyring 25.7.0`、`fastapi 0.165.2`、`uvicorn 0.55.0`、`websockets 16.1.1`、`httpx 0.29.0`。
 - **已记录外部条件**：
   - 本机无 Apple Developer ID 代码签名证书（`security find-identity` 为 0）及 Windows Authenticode 证书；将构建并验证 ad-hoc 签名 macOS `.app`/`.dmg` 与未签名 Windows 用户级安装程序，正式签名/公证标记为外部阻塞。
   - 本机无本地 Windows VM；将通过 GitHub Actions `windows-latest` 原生构建、安装并执行无 Python PATH 冒烟测试。

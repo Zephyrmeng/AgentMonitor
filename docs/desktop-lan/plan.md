@@ -1,7 +1,7 @@
 # AgentMonitor v0.11.0 局域网优先与双平台桌面客户端执行计划
 
 - **目标版本**：`v0.11.0`（Android `versionName = "0.11.0"`, `versionCode = 20`）
-- **开发分支**：`feat/desktop-lan-v0.11`（基于公开仓 `main` 提交 `9fad4c4`，不改写 `main` 历史，不影响 `/Users/zephyr/Documents/Dev/AgentMonitor` 生产实例）
+- **开发分支**：`feat/desktop-lan-v0.11`（基于公开仓 `main` 提交 `9fad4c4`，不改写 `main` 历史，不影响独立的维护者生产实例）
 - **协作分工**：Antigravity 主控；`gpt-6.2-sol (high)` 负责常规实现/UI/平台适配/打包/文档；`gpt-6.2-astra (high)` 负责安全/TLS/配对/模式切换/Android 权限与独立评审
 - **核心交付范围**：
   1. macOS Apple Silicon & Windows 11 x64 共用核心的 PySide6 桌面客户端（菜单栏/托盘 + 无界面核心 + 稳定无界面 `agent-monitor-hook` helper）。
@@ -16,7 +16,7 @@
 | 检查项 | 任务书调研基线 | 当前实际状态 | 影响与处理 |
 | --- | --- | --- | --- |
 | 公开仓 `HEAD` | `a0e8c1c` | `9fad4c4`（已新增第 2 条提交修复 `test_collector.py` 抖动并升 `setup-java@v5`） | 基于 `9fad4c4` 创建 `feat/desktop-lan-v0.11` |
-| 生产仓 `/Users/zephyr/Documents/Dev/AgentMonitor` | 未单独区分 | `bda7f98` (`v0.10.1`)，有未跟踪 `docs/reviews/`，本机 LaunchAgent 正在运行 | 仅只读复用其 `codex_task_runner.py`，严禁修改或重置 |
+| 维护者既有生产仓 | 未单独区分 | `bda7f98` (`v0.10.1`)，有未跟踪本地评审目录，本机 LaunchAgent 正在运行 | 仅只读复用其任务调度脚本，严禁修改或重置 |
 | 本机硬件与 OS | macOS Apple Silicon | Darwin 27.2.0 / macOS 27.2.1 ARM64，Python 3.12.14，uv 0.12.13，Temurin JDK 21 | 支持本地 macOS `.app` / `.dmg` 构建与实测 |
 | Android 工具链与设备 | API 37 SDK | `android-37.2` + `build-tools` 35/36/37，含 `ACCESS_LOCAL_NETWORK` 与 `DiscoveryRequest.FLAG_SHOW_PICKER`；已有模拟器 `agent_monitor_api37` 与在线真机小米 17 Pro | 优先模拟器验证破坏性/权限/超时场景；真机只读/受控处理 |
 | 代码签名凭据 | 外部条件 | 本机 `security find-identity` 为 0（无 Apple Developer ID 证书，无 Windows Authenticode 证书） | macOS 构建 ad-hoc 签名 `.app`+`.dmg`，Windows 构建未签名用户级安装包，正式签名/公证列为外部阻塞 |
