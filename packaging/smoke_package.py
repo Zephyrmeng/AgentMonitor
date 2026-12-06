@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 
@@ -76,7 +77,17 @@ def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str],
         assert get_runtime(proc, runtime_path) == runtime
 
         # Start monitoring -> core writes real runtime-state.json -> helper enqueues real event -> core delivers to LAN relay
-        assert ipc(runtime, "monitoring/start", "POST")["monitoring"] is True
+        # On cloud VMs (e.g. Azure Hyper-V runners), physical NIC filtering may leave no default NIC until selected via IPC.
+        try:
+            started = ipc(runtime, "monitoring/start", "POST")
+        except HTTPError:
+            ifaces = ipc(runtime, "network/interfaces").get("interfaces", [])
+            ipv4 = next((item["ip"] for item in ifaces if "." in item.get("ip", "")), None)
+            chosen = ipv4 or (ifaces[0]["ip"] if ifaces else "")
+            assert chosen, f"No network interface available for LAN smoke test: {ifaces}"
+            ipc(runtime, "network/interface", "POST", {"ip": chosen})
+            started = ipc(runtime, "monitoring/start", "POST")
+        assert started["monitoring"] is True
         assert state_path.is_file()
         _run_hook(helper, cwd, env, state_path, {
             "hook_event_name": "SessionStart", "session_id": "smoke-active-1", "cwd": str(cwd / "demo"),
@@ -102,7 +113,7 @@ def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str],
             assert outboxes, "Expected profile outbox to exist before upgrade"
             with closing(sqlite3.connect(outboxes[0])) as db:
                 db.execute(
-                    "INSERT INTO queue (id, body) VALUES (?, ?)",
+                    "INSERT INTO queue (id, evictable, body, validated_v1) VALUES (?, 0, ?, 0)",
                     ("upgrade-backlog-1", json.dumps({"event_id": "upgrade-backlog-1", "event_type": "collector.heartbeat"})),
                 )
                 db.commit()
@@ -150,9 +161,14 @@ def get_runtime(process, path):
     raise AssertionError(f"Packaged core did not publish IPC (exit code: {process.poll()})")
 
 
-def ipc(runtime, suffix, method="GET"):
+def ipc(runtime, suffix, method="GET", body=None):
     url = f"http://127.0.0.1:{runtime['port']}/ipc/v1/{suffix}"
-    req = Request(url, method=method, headers={"Authorization": f"Bearer {runtime['bearer']}"})
+    headers = {"Authorization": f"Bearer {runtime['bearer']}"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = Request(url, data=data, method=method, headers=headers)
     with build_opener(ProxyHandler({})).open(req, timeout=4) as response:
         return json.load(response)
 
