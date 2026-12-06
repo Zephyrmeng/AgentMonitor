@@ -1,4 +1,5 @@
 """Agent hooks and legacy migration use only isolated user directories."""
+from contextlib import closing
 from datetime import datetime, timezone
 import base64
 import hashlib
@@ -266,7 +267,7 @@ def test_migration_plan_apply_rollback_without_shared_queue(tmp_path, platform):
     assert profile.mode == "remote" and profile.endpoint == "https://example.test/api/v1/events"
     assert secrets.load(profile.cred_ref) == "test-collector-only"
     assert secrets.load("viewer-" + profile.profile_id) == "test-viewer-only"
-    assert "test-collector-only" not in manager.store.path.read_text()
+    assert "test-collector-only" not in manager.store.path.read_text(encoding="utf-8")
     assert _read(manager.mapping) == _read(legacy / "mapping.json")
     bundle = manager.data_dir / "migration-backups" / result["backup"]
     assert (bundle / "relay-write.secret").is_file()
@@ -327,7 +328,7 @@ def test_migration_backup_contains_committed_wal_rows(tmp_path):
         outbox.db.execute("PRAGMA wal_autocheckpoint=0")
         another = outbox.emit("collector.heartbeat", {"status": "alive"})
         result = manager.apply(confirm_manual_stopped=True)
-        with sqlite3.connect(manager._queue(result["profile_id"])) as db:
+        with closing(sqlite3.connect(manager._queue(result["profile_id"]))) as db:
             assert [row[0] for row in db.execute("SELECT id FROM queue ORDER BY position")] == [
                 pending["event_id"], another["event_id"],
             ]

@@ -157,7 +157,8 @@ def create_private_file(path):
     import msvcrt
 
     with _private_attributes(directory=False) as attrs:
-        handle = _open(path, 0x40020000, 1, 1, 0x00200000, attrs)
+        # GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES for GetFileInformationByHandle.
+        handle = _open(path, 0x40020080, 1, 1, 0x00200000, attrs)
     try:
         verify_private_handle(handle, directory=False)
         return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY | os.O_NOINHERIT)

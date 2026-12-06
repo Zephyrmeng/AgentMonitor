@@ -54,16 +54,16 @@ def test_identity_persist_tamper_and_reset(tmp_path, secrets):
     reopened = load_or_create_identity(tmp_path, secret_store=secrets)
     assert (identity.device_id, identity.fp, identity.cert_der) == (reopened.device_id, reopened.fp, reopened.cert_der)
     path = tmp_path / "identity.json"
-    original = json.loads(path.read_text())
-    assert "PRIVATE KEY" not in path.read_text()
-    path.write_text(json.dumps({**original, "fp": "sha256:" + "A" * 43}))
+    original = json.loads(path.read_text(encoding="utf-8"))
+    assert "PRIVATE KEY" not in path.read_text(encoding="utf-8")
+    path.write_text(json.dumps({**original, "fp": "sha256:" + "A" * 43}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="verification failed"):
         load_or_create_identity(tmp_path, secret_store=secrets)
-    path.write_text(json.dumps({**original, "device_id": str(uuid4())}))
+    path.write_text(json.dumps({**original, "device_id": str(uuid4())}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="verification failed"):
         load_or_create_identity(tmp_path, secret_store=secrets)
 
-    path.write_text(json.dumps(original))
+    path.write_text(json.dumps(original), encoding="utf-8")
     pairings = PairingStore(tmp_path / "pairings.sqlite", device_id=identity.device_id)
     offer = pairings.create_offer()
     credential = pairings.redeem_offer(offer.secret, "Old phone", "127.0.0.1", device_id=identity.device_id)
@@ -334,7 +334,7 @@ def test_profile_switch_bounded_drain_acknowledges_only_old_queue(tmp_path, secr
         with Outbox(old_path) as old_queue, Outbox(new_path) as new_queue:
             observation = old_queue.emit("collector.heartbeat", {"status": "alive"})
             new_queue.enqueue(observation)
-        assert "collector-key-test" not in core.profiles.path.read_text()
+        assert "collector-key-test" not in core.profiles.path.read_text(encoding="utf-8")
         try:
             await core.switch_profile(remote.profile_id)
             assert await asyncio.to_thread(remote_entered.wait, 2)
@@ -401,7 +401,7 @@ def test_hook_helper_neutral_while_stopped_and_routed_when_active(tmp_path, monk
     runtime = RuntimeState(1, condition != "disabled", profile, 1, str(uuid4()), os.getpid(),
                            str(mapping), str(data / "profiles"))
     if condition != "missing":
-        state.write_text(json.dumps(asdict(runtime)) if condition != "corrupt" else "{beta")
+        state.write_text(json.dumps(asdict(runtime)) if condition != "corrupt" else "{beta", encoding="utf-8")
     if condition == "dead":
         monkeypatch.setattr(hook_entry, "is_pid_alive", lambda pid: False)
     record = {"hook_event_name": "SessionStart", "session_id": "test-session", "cwd": str(data)}

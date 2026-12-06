@@ -466,7 +466,7 @@ def test_diagnostics_uses_only_safe_structured_values(tmp_path):
         "agents_connected": ["claude", "amv_syntheticSecret", private],
         "key": "-----BEGIN PRIVATE KEY-----", "token": "opaque-bearer",
     })
-    raw = report.read_text()
+    raw = report.read_text(encoding="utf-8")
     parsed = json.loads(raw)
     assert parsed["status"] == {"mode": None, "agents_connected": ["claude"], "recent_event_count": 1,
                                 "has_error": True}
