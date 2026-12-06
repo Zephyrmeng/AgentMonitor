@@ -140,8 +140,12 @@ def test_windows_command_and_userprofile_resolution(tmp_path, agent_home):
     assert status["status"] == "connected_idle"
     command = _read(manager.manifest)["agents"]["claude"]["command"]
     argv = command.split()
-    assert argv[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand"]
+    assert argv[:8] == [
+        "powershell.exe", "-NoProfile", "-NonInteractive",
+        "-InputFormat", "Text", "-OutputFormat", "Text", "-EncodedCommand",
+    ]
     script = base64.b64decode(argv[-1]).decode("utf-16-le")
+    assert "$ProgressPreference='SilentlyContinue';" in script
     escaped = str(helper).replace("'", "''")
     assert f"& '{escaped}' '--hook-helper' '--source' 'claude_code' '--state' '{state}'" in script
     assert "[Console]::In.ReadBlock(" in script

@@ -104,7 +104,7 @@ def hook_command(args, state_file, source, platform):
         return "'" + escaped + "'"
 
     command = (
-        "$ErrorActionPreference='Stop'; try { "
+        "$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; try { "
         "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); "
         "$OutputEncoding=[Text.UTF8Encoding]::new($false); "
         "$buffer=New-Object 'char[]' 1048577; "
@@ -116,7 +116,7 @@ def hook_command(args, state_file, source, platform):
         "} catch { Write-Output '{}' }"
     )
     encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
-    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
+    return f"powershell.exe -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand {encoded}"
 
 
 def expected_groups(agent, command):
