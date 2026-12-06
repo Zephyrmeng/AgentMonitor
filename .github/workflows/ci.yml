@@ -98,9 +98,11 @@ jobs:
           import xml.etree.ElementTree as ET
           root = ET.parse("/tmp/pytest-macos.xml").getroot()
           for tc in root.findall(".//testcase")[:2000]:
-              fail = tc.find("failure") or tc.find("error")
+              fail = tc.find("failure")
+              if fail is None:
+                  fail = tc.find("error")
               if fail is not None:
-                  msg = (fail.attrib.get("message") or "").splitlines()[0][:240]
+                  msg = (fail.attrib.get("message") or fail.text or "").replace("\r", "").strip().splitlines()[0][:240]
                   print(f"::error title={tc.attrib.get('classname','')}.{tc.attrib.get('name','')}::{msg}")
           PY
           fi

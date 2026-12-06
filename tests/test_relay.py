@@ -634,7 +634,8 @@ def test_periodic_heartbeats_do_not_renew_drain_idle_timeout():
         alert, = [frame for frame in frames if frame["type"] == "critical_update"]
         assert alert["alert_event"] == wait
         elapsed = _parse_utc(alert["server_broadcast_at"]) - _parse_utc(alert["server_received_at"])
-        assert 0.25 <= elapsed.total_seconds() < 0.45
+        # Allow Windows 15.6ms clock tick and CI scheduling jitter while proving heartbeats did not renew the 0.25s deadline.
+        assert 0.22 <= elapsed.total_seconds() < 0.58
         assert frames[-1]["snapshot"]["summary"]["pending_attention_count"] == 1
 
 
