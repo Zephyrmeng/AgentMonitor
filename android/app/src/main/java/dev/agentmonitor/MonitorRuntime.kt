@@ -1,0 +1,491 @@
+package dev.agentmonitor
+
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Process
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class MonitorRuntime(private val app: Application) {
+    private val preferences = app.getSharedPreferences("monitor", Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val sampleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val prefsWriteLock = Any()
+    val notices by lazy { MonitorNotificationManager(app) }
+    private val widgetRefresh = Mutex()
+    @Volatile
+    private var sampleTickerInitialized = false
+    private val sampleTicker by lazy {
+        sampleTickerInitialized = true
+        LiveUpdateTicker(app, sampleScope, notices, appearance.effectiveEffectMode)
+    }
+    @Volatile
+    private var sampleDismissReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var sampleGeneration = 0L
+    private val ongoingSample get() = sampleDismissReceiver != null
+
+    private fun observeSampleDismissal() {
+        if (ongoingSample) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == MonitorNotificationManager.ACTION_DISMISS_SAMPLE_STATUS) {
+                    cancelSampleStatusOnDismiss(
+                        this,
+                        intent.getLongExtra(MonitorNotificationManager.EXTRA_SAMPLE_GENERATION, -1L),
+                    )
+                }
+            }
+        }
+        app.registerReceiver(receiver, IntentFilter(MonitorNotificationManager.ACTION_DISMISS_SAMPLE_STATUS),
+            Context.RECEIVER_NOT_EXPORTED)
+        sampleDismissReceiver = receiver
+    }
+
+    @Synchronized
+    private fun cancelSampleStatusOnDismiss(receiver: BroadcastReceiver, receivedGeneration: Long) {
+        if (receiver === sampleDismissReceiver && shouldHandleSampleDismiss(receivedGeneration, sampleGeneration)) {
+            cancelSampleStatus()
+        }
+    }
+
+    private fun stopSampleTicker() {
+        if (sampleTickerInitialized) sampleTicker.close()
+        sampleDismissReceiver?.let(app::unregisterReceiver)
+        sampleDismissReceiver = null
+    }
+
+    val liveUpdateDiagnostics get() = notices.liveUpdateDiagnostics
+    val appearance: AppearanceController = AppearanceController(
+        AppearancePreferences(preferences),
+        refreshWidget = { scope.launch { refreshWidget() } },
+        cancelSampleStatus = ::cancelSampleStatus,
+        refreshStatusNotification = ::onLiveUpdatePreferencesChanged,
+    )
+    private fun currentLiveConfig() = LiveUpdateConfig(
+        trigger = appearance.liveUpdateTrigger.value,
+        mode = appearance.liveUpdateTextMode.value,
+        rotateInterval = appearance.liveUpdateRotateInterval.value,
+    )
+    private val session = LiveUpdateSession(currentLiveConfig())
+    val liveUpdateConfig = session.config
+    val liveUpdateSessionState = session.sessionState
+
+    fun dismissLiveUpdate() = session.dismiss()
+
+    private fun onLiveUpdatePreferencesChanged(triggerSelected: Boolean) {
+        session.applyPreferences(currentLiveConfig(), resetDismissal = triggerSelected)
+        // Controller setters hold the appearance lock. Post platform work off the lock.
+        sampleScope.launch { refreshOngoingSample() }
+    }
+
+    private val blurObservations = mutableMapOf<Any, Boolean>()
+    private val blurValue = MutableStateFlow<Boolean?>(null)
+    val lastKnownCrossWindowBlur = blurValue.asStateFlow()
+    // Glance can reuse an active composition even if no snapshot or preference changed.
+    private val widgetRefreshCount = MutableStateFlow(0L)
+    val widgetRefreshVersion = widgetRefreshCount.asStateFlow()
+    private val diagnostics = Diagnostics(preferences, scope)
+    val log = diagnostics.records
+    private val connectionValue = MutableStateFlow(TransportState.DISCONNECTED)
+    val connection = connectionValue.asStateFlow()
+    private val reconnectValue = MutableStateFlow(0)
+    val reconnects = reconnectValue.asStateFlow()
+    private val timelineValue = MutableStateFlow<List<TimelineEntry>>(emptyList())
+    val timeline = timelineValue.asStateFlow()
+    private val profileStore = ConnectionProfileStore(
+        PreferenceStrings(preferences),
+        SecureCredentialStore(PreferenceStrings(app.getSharedPreferences("encrypted_credentials", Context.MODE_PRIVATE))),
+    ).apply {
+        migrateLegacy(runCatching { preferences.getStringSet("alert_ids", emptySet()).orEmpty() }.getOrDefault(emptySet()))
+    }
+    val profiles = profileStore.state
+    val lanDiscovery by lazy { LanDiscoveryManager(app) }
+    private val phaseValue = MutableStateFlow(restoredPhase(profiles.value.active))
+    val phase = phaseValue.asStateFlow()
+    private var timedOut = false
+    private var serviceStopping = false
+    private var profileChangeInProgress = false
+
+    private val snapshotPersister = SnapshotPersister(scope) { local, _, isCurrent ->
+        synchronized(prefsWriteLock) {
+            val timeline = timelineValue.value
+            if (isCurrent() && store.current.value === local) profiles.value.activeProfileId?.let {
+                profileStore.writeCache(it, local, timeline)
+            }
+        }
+    }
+
+    val store: SnapshotStore = SnapshotStore(::persistSnapshot)
+
+    init {
+        record("进程启动 PID ${Process.myPid()}")
+        readCache()
+        scope.launch(Dispatchers.IO) {
+            notices.ensureChannels()
+            cancelStaleSampleStatus()
+            notices.refreshDiagnostics()
+        }
+    }
+
+    @Synchronized
+    private fun cancelStaleSampleStatus() {
+        // A system notification can outlive the process that held the sample.
+        if (sampleGeneration == 0L) notices.cancelSampleStatus()
+    }
+
+    fun config(): RelayConfig? {
+        val index = profiles.value
+        val remote = index.active?.takeIf { it.mode == ConnectionMode.REMOTE }
+            ?: index.profiles.firstOrNull { it.profileId == ConnectionProfileStore.LEGACY_REMOTE }
+            ?: index.profiles.firstOrNull { it.mode == ConnectionMode.REMOTE }
+        return remote?.let { profileStore.token(it)?.let { token -> RelayConfig.parse(it.endpoint, token) } }
+    }
+
+    @Synchronized
+    fun monitoringTarget(): Pair<ConnectionProfile, String>? {
+        if (appearance.active.value || profileChangeInProgress) return null
+        val profile = profiles.value.active ?: return null
+        if (profile.connectionHold?.requiresPairingAction == true) return null
+        val token = profileStore.token(profile)
+        if (token == null) {
+            if (profile.mode == ConnectionMode.LAN) setPhase(ConnectionPhase.CREDENTIAL_REVOKED)
+            return null
+        }
+        // Reserve the active profile before returning the endpoint and token to the service.
+        appearance.setActive(true)
+        return profile to token
+    }
+
+    @Synchronized
+    fun configure(value: RelayConfig, label: String? = null): Boolean {
+        if (appearance.active.value || profileChangeInProgress) return false
+        val existing = profiles.value.profiles.firstOrNull {
+            it.mode == ConnectionMode.REMOTE && it.endpoint == value.origin.toString()
+        }
+        val profile = existing ?: ConnectionProfile(
+            UUID.randomUUID().toString(), ConnectionMode.REMOTE, displayEndpoint(value.origin), value.origin.toString(),
+        )
+        val reset = existing != null && profileStore.token(existing) != value.viewerToken
+        return changeProfile(reload = reset) {
+            profileStore.saveAndActivate(profile.copy(displayName = label ?: profile.displayName), value.viewerToken, reset)
+        }
+    }
+
+    @Synchronized
+    fun beginPairing(): Boolean {
+        if (appearance.active.value || profileChangeInProgress) return false
+        profileChangeInProgress = true
+        phaseValue.value = ConnectionPhase.PAIRING
+        return true
+    }
+
+    @Synchronized
+    fun endPairing() {
+        profileChangeInProgress = false
+        if (phaseValue.value == ConnectionPhase.PAIRING) phaseValue.value = restoredPhase(profiles.value.active)
+    }
+
+    @Synchronized
+    fun saveLan(draft: PairingDraft.Lan, selection: LanService?, result: RedeemResult.Success): Boolean {
+        if (appearance.active.value || !profileChangeInProgress) return false
+        val existing = profiles.value.profiles.firstOrNull {
+            it.mode == ConnectionMode.LAN && it.deviceId == draft.deviceId && it.spkiFingerprint == draft.spkiFingerprint
+        }
+        val profile = existing ?: ConnectionProfile(
+            UUID.randomUUID().toString(), ConnectionMode.LAN, draft.name, draft.endpoint.toString(),
+            deviceId = draft.deviceId, spkiFingerprint = draft.spkiFingerprint,
+        )
+        return changeProfile {
+            profileStore.saveAndActivate(
+                profile.copy(
+                    displayName = draft.name, phoneId = result.phoneId, serviceName = selection?.serviceName,
+                    endpoint = (selection?.endpoint ?: draft.endpoint).toString(), connectionHold = null,
+                ),
+                result.viewerToken,
+            )
+        }
+    }
+
+    @Synchronized
+    fun activateProfile(profileId: String): Boolean {
+        if (appearance.active.value || profileChangeInProgress) return false
+        return changeProfile { profileStore.activate(profileId) }
+    }
+
+    @Synchronized
+    fun authorizeLan(selection: LanService): Boolean {
+        if (appearance.active.value || profileChangeInProgress) return false
+        val profile = profiles.value.active ?: return false
+        if (profile.deviceId != selection.deviceId || profile.mode != ConnectionMode.LAN ||
+            profile.connectionHold != ConnectionPhase.AWAITING_AUTHORIZATION
+        ) return false
+        profileStore.update(profile.profileId, durable = true) {
+            it.copy(serviceName = selection.serviceName, endpoint = selection.endpoint.toString(), connectionHold = null)
+        }
+        if (profiles.value.active?.connectionHold != null) return false
+        phaseValue.value = ConnectionPhase.UNREACHABLE
+        return true
+    }
+
+    @Synchronized
+    fun notePairingAuthorizationRequired() {
+        if (profiles.value.active == null && !profileChangeInProgress) {
+            phaseValue.value = ConnectionPhase.AWAITING_AUTHORIZATION
+        }
+    }
+
+    private fun changeProfile(reload: Boolean = false, change: () -> Boolean): Boolean {
+        synchronized(prefsWriteLock) {
+            val old = profiles.value.activeProfileId
+            snapshotPersister.clearPending()
+            persistCurrent(durable = true)
+            if (!change()) return false
+            if (reload || profiles.value.activeProfileId != old) {
+                store.reset()
+                timelineValue.value = emptyList()
+                readCache()
+            }
+        }
+        phaseValue.value = restoredPhase(profiles.value.active)
+        notices.cancelPausedStatus()
+        scope.launch { refreshWidget() }
+        return true
+    }
+
+    @Synchronized
+    fun setActive(active: Boolean) {
+        appearance.setActive(active)
+        if (active) {
+            serviceStopping = false
+            timedOut = false
+            val id = profiles.value.activeProfileId
+            if (id != null) profileStore.update(id) {
+                if (it.connectionHold == ConnectionPhase.STOPPED_TIMEOUT) it.copy(connectionHold = null) else it
+            }
+            setPhase(ConnectionPhase.SYNCING)
+            notices.cancelPausedStatus()
+        } else session.applyPreferences(currentLiveConfig(), resetDismissal = true)
+    }
+
+    @Synchronized
+    fun setPhase(next: ConnectionPhase) {
+        if (serviceStopping) return
+        if (phaseValue.value == next) return
+        phaseValue.value = next
+        if (next.requiresPairingAction || next == ConnectionPhase.CONNECTED) {
+            profiles.value.activeProfileId?.let { id ->
+                profileStore.update(id, durable = next.requiresPairingAction) {
+                    if (next == ConnectionPhase.CONNECTED) it.copy(lastConnectedAt = Instant.now().toString())
+                    else it.copy(connectionHold = next)
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun beginServiceStop(timeout: Boolean) {
+        serviceStopping = true
+        timedOut = timeout || timedOut
+        if (timedOut) {
+            if (phaseValue.value != ConnectionPhase.STOPPED_TIMEOUT) record("系统后台同步时限已到，监控已暂停")
+            phaseValue.value = ConnectionPhase.STOPPED_TIMEOUT
+            profiles.value.activeProfileId?.let { id ->
+                profileStore.update(id, durable = true) { it.copy(connectionHold = ConnectionPhase.STOPPED_TIMEOUT) }
+            }
+        } else if (phaseValue.value in setOf(ConnectionPhase.CONNECTED, ConnectionPhase.SYNCING, ConnectionPhase.RECONNECTING)) {
+            phaseValue.value = ConnectionPhase.UNREACHABLE
+        }
+        setConnection(TransportState.DISCONNECTED)
+    }
+
+    @Synchronized
+    private fun finishServiceStop() {
+        synchronized(prefsWriteLock) {
+            snapshotPersister.clearPending()
+            persistCurrent(durable = true, phase = ConnectionPhase.STOPPED_TIMEOUT.takeIf { timedOut })
+        }
+        if (phase.value.requiresPairingAction || timedOut) notices.publishPausedStatus(status())
+        setActive(false)
+        serviceStopping = false
+        record("监控服务结束")
+        diagnostics.requestFlush()
+    }
+
+    fun status() = ConnectionStatus(phase.value, store.current.value?.receivedAt)
+
+    private fun persistCurrent(durable: Boolean, phase: ConnectionPhase? = null) {
+        val id = profiles.value.activeProfileId ?: return
+        val local = store.current.value
+        if (local != null) profileStore.writeCache(id, local, timelineValue.value, durable, phase)
+        else if (phase != null) profileStore.update(id, durable = durable) { it.copy(connectionHold = phase) }
+    }
+
+    @Synchronized
+    fun setSampleScenario(scenario: SampleScenario) = appearance.setSampleScenario(scenario)
+
+    @Synchronized
+    fun sendSampleStatusNotification(ongoing: Boolean = false): Boolean {
+        val sample = appearance.sampleBundle.value ?: return false
+        val generation = ++sampleGeneration
+        val config = liveUpdateConfig.value
+        val snapshot = sample.received.snapshot
+        val chips = buildLiveUpdateChips(snapshot, sample.transport, config.mode)
+        if (!ongoing) {
+            stopSampleTicker()
+            return notices.publishSampleStatus(
+                snapshot, sample.transport, liveUpdateConfig = config, generation = generation, precomputedChips = chips,
+            )
+        }
+        observeSampleDismissal()
+        val initialCall = AtomicBoolean(true)
+        val postedNow = sampleTicker.update(config, chips) { chip ->
+            val isInitial = initialCall.getAndSet(false)
+            // A user-dismissed sample must stay dismissed on later ticks or power broadcasts.
+            val mayPost = isInitial || notices.samplePosted()
+            val posted = mayPost && notices.publishSampleStatus(
+                snapshot, sample.transport, true, config, chip, generation, precomputedChips = chips,
+            )
+            // Never acquire MonitorRuntime lock synchronously inside sampleTicker's lock.
+            if (!posted && !isInitial) sampleScope.launch { cancelSampleStatusIfCurrent(generation) }
+            posted
+        }
+        if (!postedNow) cancelSampleStatus()
+        return postedNow
+    }
+
+    @Synchronized
+    private fun ongoingSampleGeneration(): Long? = if (ongoingSample) sampleGeneration else null
+
+    @Synchronized
+    private fun cancelSampleStatusIfCurrent(generation: Long) {
+        if (ongoingSample && sampleGeneration == generation) cancelSampleStatus()
+    }
+
+    private fun refreshOngoingSample() {
+        val generation = ongoingSampleGeneration() ?: return
+        val posted = notices.samplePosted()
+        synchronized(this) {
+            if (!ongoingSample || sampleGeneration != generation) return
+            if (posted) sendSampleStatusNotification(ongoing = true) else cancelSampleStatus()
+        }
+    }
+
+    fun refreshLiveUpdateDiagnostics() {
+        sampleScope.launch {
+            val wasAllowed = liveUpdateDiagnostics.value.canPostPromoted
+            notices.refreshDiagnostics()
+            if (wasAllowed != liveUpdateDiagnostics.value.canPostPromoted) refreshOngoingSample()
+        }
+    }
+
+    @Synchronized
+    fun cancelSampleStatus() {
+        stopSampleTicker()
+        notices.cancelSampleStatus()
+    }
+
+    @Synchronized
+    fun alert(event: MonitorEvent): Boolean = !serviceStopping && notices.alert(event,
+        appearance.turnEndedAlertLevel.value, appearance.taskCompletedAlertLevel.value, store.current.value?.snapshot)
+
+    // An Activity may be recreated or another window may still have a valid observation.
+    @Synchronized
+    fun updateActivitySignals(owner: Any, signals: SystemEffectSignals?) {
+        val previous = blurValue.value
+        blurObservations.remove(owner)
+        signals?.crossWindowBlurEnabled?.let { blurObservations[owner] = it }
+        blurValue.value = blurObservations.values.lastOrNull()
+        if (previous != blurValue.value) scope.launch { refreshWidget() }
+    }
+
+    @Synchronized
+    fun setConnection(state: TransportState) {
+        if ((!serviceStopping || state == TransportState.DISCONNECTED) && connectionValue.value != state) {
+            connectionValue.value = state
+            record(state.label)
+        }
+    }
+
+    @Synchronized
+    fun addReconnect() {
+        reconnectValue.value += 1
+        record("重连 #${reconnectValue.value}")
+    }
+
+    private fun persistSnapshot(local: ReceivedSnapshot, outcome: MergeOutcome, changedAuthority: Boolean) {
+        if (outcome == MergeOutcome.RESET_ACCEPTED) {
+            timelineValue.value = emptyList()
+            snapshotPersister.clearPending()
+        }
+        snapshotPersister.enqueue(local, clearAlerts = false, immediate = changedAuthority)
+    }
+
+
+    @Synchronized
+    fun mergeTimeline(entries: List<TimelineEntry>) {
+        if (entries.isEmpty()) return
+        timelineValue.value = mergeTimelineEntries(timelineValue.value, entries)
+        store.current.value?.let { snapshotPersister.enqueue(it, clearAlerts = false, immediate = false) }
+    }
+
+    fun markFirstAlert(eventId: String): Boolean =
+        profileStore.markFirstAlert(store.current.value?.snapshot?.authorityId, eventId)
+
+    fun record(message: String) = diagnostics.record(message)
+
+    fun latency(surface: String, observedAt: String?) {
+        val source = DisplayMapper.instant(observedAt) ?: return
+        val delay = Duration.between(source, Instant.now())
+        if (delay.isNegative) {
+            record("$surface · 设备与源时钟有偏差")
+        } else {
+            record("$surface · ${delay.toMillis()} ms")
+        }
+    }
+
+    suspend fun refreshWidget(): Boolean = withContext(Dispatchers.Default) {
+        widgetRefresh.withLock {
+            val widgets = listOf(AgentStatusGlanceWidget(), AgentCompactGlanceWidget())
+            val updated = refreshInstalledWidgets(
+                widgets,
+                ids = { GlanceAppWidgetManager(app).getGlanceIds(it.javaClass) },
+                update = { widget, id -> widget.update(app, id) },
+                onFailure = { record("Widget ${it.javaClass.simpleName} 更新请求失败") },
+            )
+            if (updated) widgetRefreshCount.value++
+            updated
+        }
+    }
+
+    fun completeServiceStop(job: Job?) {
+        scope.launch(Dispatchers.IO) { job?.join(); finishServiceStop(); refreshWidget() }
+    }
+
+    private fun readCache() {
+        val id = profiles.value.activeProfileId ?: return
+        val cache = profileStore.readCache(id)
+        if (cache.snapshot == null && cache.receivedAt == null) return
+        if (store.restoreCache(cache.snapshot, cache.receivedAt, persist = false) == MergeOutcome.ACCEPTED) {
+            timelineValue.value = cache.timeline
+        } else record("本地快照无法恢复")
+    }
+}

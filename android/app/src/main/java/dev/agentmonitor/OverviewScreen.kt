@@ -2,10 +2,8 @@ package dev.agentmonitor
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -104,7 +102,10 @@ internal fun OverviewScreen(
     onOpenAttention: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onLoadSample: () -> Unit,
-    onSettings: () -> Unit,
+    profile: ConnectionProfile?,
+    phase: ConnectionPhase,
+    onConnect: () -> Unit,
+    onRetry: () -> Unit,
     onRun: (String) -> Unit,
     onScrollCompactChange: (Boolean) -> Unit = {},
 ) {
@@ -165,26 +166,18 @@ internal fun OverviewScreen(
             if (sampleScenario != SampleScenario.NONE) item("sample", contentType = "sample-banner") {
                 SampleModeBanner(sampleScenario, onOpenPreview, onExitSample)
             }
-            item("summary", contentType = "summary-deck") {
-                OverviewSummary(snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics)
+            if (sampleScenario == SampleScenario.NONE) item("connection", contentType = "connection") {
+                OverviewConnectionCard(profile, ConnectionStatus(phase, received?.receivedAt), active,
+                    onConnect, onRetry, onLoadSample)
+            }
+            if (profile != null || sampleScenario != SampleScenario.NONE) {
+                item("summary", contentType = "summary-deck") {
+                    OverviewSummary(snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics)
+                }
             }
             if (shouldShowUsageSummary(snapshot)) {
                 item("usage-summary", contentType = "usage-summary") {
                     UsageSummaryCard(requireNotNull(snapshot?.usageSummary))
-                }
-            }
-            if (snapshot == null) item("empty", contentType = "empty-snapshot") {
-                MonitorSection("尚无监控快照") {
-                    Text("开启监控后，这里会显示 Mac 上的项目和任务状态。")
-                    Row(
-                        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        MonitorActionButton("前往设置配置中继", onSettings, Modifier.weight(1f).fillMaxHeight())
-                        if (!active) MonitorActionButton(
-                            "加载演示样张", onLoadSample, Modifier.weight(1f).fillMaxHeight(), primary = false,
-                        )
-                    }
                 }
             }
             items(uiSections, key = { it.header.key }, contentType = { "project-card" }) { section ->
@@ -242,6 +235,40 @@ private fun OverviewFilterEmptyCard(
                     modifier = Modifier.padding(top = 2.dp),
                     primary = false,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewConnectionCard(
+    profile: ConnectionProfile?,
+    status: ConnectionStatus,
+    active: Boolean,
+    onConnect: () -> Unit,
+    onRetry: () -> Unit,
+    onLoadSample: () -> Unit,
+) {
+    if (profile == null) {
+        MonitorSection("连接你的电脑") {
+            Text("查看电脑上的项目、任务和待处理提醒。")
+            if (status.phase == ConnectionPhase.AWAITING_AUTHORIZATION) Text(status.phase.label)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MonitorActionButton("连接电脑", onConnect, Modifier.weight(1f))
+                MonitorActionButton("体验演示", onLoadSample, Modifier.weight(1f), primary = false)
+            }
+        }
+    } else if (status.phase != ConnectionPhase.CONNECTED) {
+        MonitorSection("${profile.displayName} · ${profile.mode.label}") {
+            Text(status.phase.label)
+            Text(listOfNotNull("数据已过期".takeIf { status.stale }, status.lastUpdateLabel()).joinToString(" · "))
+            when (status.phase) {
+                ConnectionPhase.AWAITING_AUTHORIZATION -> MonitorActionButton("重新选择电脑", onConnect, Modifier.fillMaxWidth())
+                ConnectionPhase.IDENTITY_CHANGED, ConnectionPhase.CREDENTIAL_REVOKED ->
+                    MonitorActionButton("重新配对", onConnect, Modifier.fillMaxWidth())
+                ConnectionPhase.STOPPED_TIMEOUT, ConnectionPhase.UNREACHABLE, ConnectionPhase.LEFT_LAN_NO_REMOTE ->
+                    if (!active) MonitorActionButton("恢复监控", onRetry, Modifier.fillMaxWidth())
+                else -> Unit
             }
         }
     }

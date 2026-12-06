@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
@@ -29,11 +30,20 @@ class MonitorForegroundService : Service() {
     private val notices get() = monitor.notices
     private lateinit var ticker: LiveUpdateTicker
     private var monitoring = false
+    private var observationJob: Job? = null
+    private var timedOut = false
     private var statusSessionGeneration: Long? = null
 
     private data class WidgetRefreshSignal(
         val snapshot: MonitorSnapshot?,
         val projection: WidgetDisplayProjection,
+        val status: ConnectionStatus,
+    )
+
+    private data class StatusSource(
+        val snapshot: MonitorSnapshot?,
+        val transport: TransportState,
+        val status: ConnectionStatus,
     )
 
     private val sessionReceiver = object : BroadcastReceiver() {
@@ -63,8 +73,8 @@ class MonitorForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (monitoring) return START_NOT_STICKY
-        val config = monitor.config()
-        if (config == null) {
+        val target = monitor.monitoringTarget()
+        if (target == null) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -74,12 +84,14 @@ class MonitorForegroundService : Service() {
             ServiceCompat.startForeground(
                 this, MonitorNotificationManager.STATUS_ID,
                 notices.foregroundStatus(monitor.store.current.value?.snapshot, monitor.connection.value,
-                    liveUpdateConfig = monitor.liveUpdateConfig.value),
+                    liveUpdateConfig = monitor.liveUpdateConfig.value,
+                    connectionStatus = monitor.status().copy(phase = ConnectionPhase.SYNCING)),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
         } catch (_: RuntimeException) {
             notices.endStatusSession(statusSession)
             statusSessionGeneration = null
+            monitor.setActive(false)
             monitor.record("系统拒绝启动前台同步服务")
             stopSelf()
             return START_NOT_STICKY
@@ -89,9 +101,10 @@ class MonitorForegroundService : Service() {
         monitor.setActive(true)
         monitor.record("用户启动监控会话")
         notificationScope.launch { notices.refreshDiagnostics() }
-        serviceScope.launch {
+        observationJob = serviceScope.launch {
             try {
-                RelayStreamClient(this@MonitorForegroundService, config, ::alert).run()
+                RelayStreamClient(this@MonitorForegroundService, target.first, target.second, ::alert).run()
+                stopSelf()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -99,16 +112,17 @@ class MonitorForegroundService : Service() {
                 stopSelf()
             }
         }
-        val source = combine(monitor.store.current, monitor.connection) { received, transport ->
-            received?.snapshot to transport
+        val source = combine(monitor.store.current, monitor.connection, monitor.phase) { received, transport, phase ->
+            StatusSource(received?.snapshot, transport, ConnectionStatus(phase, received?.receivedAt))
         }
         notificationScope.launch {
             var previous = monitor.store.current.value?.snapshot
             val promotionAccess = monitor.liveUpdateDiagnostics.map { it.canPostPromoted }.distinctUntilChanged()
-            combine(source, monitor.liveUpdateSessionState, promotionAccess) { (snapshot, transport), session, _ ->
-                Triple(snapshot, transport, session.config)
+            combine(source, monitor.liveUpdateSessionState, promotionAccess) { data, session, _ ->
+                data to session.config
             }
-                .collect { (snapshot, transport, liveConfig) ->
+                .collect { (data, liveConfig) ->
+                    val (snapshot, transport, status) = data
                     val observedAt = newEventTime(previous, snapshot)
                     previous = snapshot
                     val chips = buildLiveUpdateChips(snapshot, transport, liveConfig.mode)
@@ -116,7 +130,7 @@ class MonitorForegroundService : Service() {
                     ticker.update(liveConfig, chips) { chip ->
                         val result = notices.publishStatusDetailed(
                             snapshot, transport, liveConfig, chip, precomputedChips = chips,
-                            sessionGeneration = statusSession,
+                            sessionGeneration = statusSession, connectionStatus = status,
                         )
                         notified = result.notified
                         result.active
@@ -127,14 +141,15 @@ class MonitorForegroundService : Service() {
         serviceScope.launch {
             var previous = monitor.store.current.value?.snapshot
             source
-                .map { (snapshot, transport) ->
-                    WidgetRefreshSignal(snapshot, buildWidgetProjection(snapshot, transport))
+                .map { (snapshot, transport, status) ->
+                    WidgetRefreshSignal(snapshot, buildWidgetProjection(snapshot, transport), status)
                 }
-                .distinctUntilChangedBy { it.projection }
+                .distinctUntilChangedBy { Triple(it.projection, it.status.phase, it.status.lastUpdateLabel()) }
                 .coalesceWidgetUpdates(
                     debounceMs = 450L,
                     isUrgent = { prior, current ->
-                        shouldFlushWidgetImmediately(prior?.projection, current.projection)
+                        prior?.status?.phase != current.status.phase ||
+                            shouldFlushWidgetImmediately(prior.projection, current.projection)
                     },
                 )
                 .collect { (snapshot, _) ->
@@ -157,8 +172,10 @@ class MonitorForegroundService : Service() {
 
     // Android 15+ signals the 6-hour cumulative background dataSync limit.
     override fun onTimeout(startId: Int, fgsType: Int) {
-        monitor.record("dataSync 后台额度已到，监控停止")
+        timedOut = true
         stopSelf()
+        observationJob?.cancel()
+        monitor.beginServiceStop(timeout = true)
     }
 
     override fun onDestroy() {
@@ -171,13 +188,10 @@ class MonitorForegroundService : Service() {
         serviceScope.cancel()
         if (monitoring) {
             monitoring = false
-            monitor.setConnection(TransportState.DISCONNECTED)
-            monitor.setActive(false)
-            monitor.record("监控服务结束")
-            monitor.requestPersistenceFlush()
+            monitor.beginServiceStop(timeout = timedOut)
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             notices.clearDiagnostics(MonitorNotificationManager.STATUS_ID)
-            monitor.refreshWidgetAfterStop()
+            monitor.completeServiceStop(observationJob)
         }
         super.onDestroy()
     }

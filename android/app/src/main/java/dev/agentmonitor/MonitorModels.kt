@@ -293,3 +293,20 @@ data class MonitorSnapshot(
     @Volatile
     internal var wireValidated: Boolean = false
 }
+
+@Serializable
+internal enum class ConnectionPhase(val label: String, val badge: String = label) {
+    UNCONFIGURED("尚未连接电脑", "未连接"),
+    AWAITING_AUTHORIZATION("请选择电脑，授权手机访问局域网服务", "待授权"),
+    PAIRING("正在验证电脑并配对", "配对中"),
+    SYNCING("正在同步电脑状态", "同步中"),
+    CONNECTED("已连接", "已连接"),
+    RECONNECTING("正在重新连接", "重连中"),
+    UNREACHABLE("当前无法连接", "连接中断"),
+    IDENTITY_CHANGED("电脑身份已变更，请核对电脑后重新配对", "身份变更"),
+    CREDENTIAL_REVOKED("此手机的配对凭据已失效，请重新配对", "需重新配对"),
+    STOPPED_TIMEOUT("系统后台同步时限已到，监控已暂停", "监控已暂停"),
+    LEFT_LAN_NO_REMOTE("已离开电脑所在网络；在外查看需要设置远程连接", "已离开局域网");
+
+    val requiresPairingAction get() = this == AWAITING_AUTHORIZATION || this == IDENTITY_CHANGED || this == CREDENTIAL_REVOKED
+}

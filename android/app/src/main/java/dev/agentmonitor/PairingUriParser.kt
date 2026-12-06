@@ -8,15 +8,9 @@ import java.net.URISyntaxException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.time.Instant
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-
-@Immutable
-internal data class PairingDraft(
-    val config: RelayConfig,
-    val hostDisplay: String,
-    val label: String?,
-)
 
 @Immutable
 internal sealed interface PairingParseResult {
@@ -31,19 +25,19 @@ internal object PairingUriParser {
     private const val MIN_TOKEN_LENGTH = 8
     private const val MAX_TOKEN_LENGTH = 256
     private const val MAX_LABEL_CODE_POINTS = 40
-    private const val COLLECTOR_TOKEN_PREFIX = "amc_"
-    private val knownSingleKeys = setOf("v", "url", "token", "label")
+    private val remoteKeys = setOf("v", "url", "token", "label")
     private val multiWhitespace = Regex("\\s+")
 
     fun extractFromIntent(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_VIEW) return null
-        val raw = intent.dataString?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return raw.takeIf { it.regionMatches(0, "agentmonitor://", 0, "agentmonitor://".length, ignoreCase = true) }
+        val raw = intent.dataString ?: return null
+        return raw.takeIf { it.trimStart().startsWith("agentmonitor://", ignoreCase = true) }
     }
 
     fun parse(
         rawInput: String,
         allowDebugLoopback: Boolean = BuildConfig.DEBUG,
+        now: Instant = Instant.now(),
     ): PairingParseResult {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) {
@@ -79,7 +73,7 @@ internal object PairingUriParser {
             return PairingParseResult.Failure("配对码入口无效，仅支持 agentmonitor://pair。")
         }
         val rawQuery = uri.rawQuery?.takeIf { it.isNotEmpty() }
-            ?: return PairingParseResult.Failure("配对码缺少参数（需包含 v=1、url 与 token）。")
+            ?: return PairingParseResult.Failure("配对码缺少参数。")
 
         val params = mutableMapOf<String, String>()
         for (segment in rawQuery.split('&')) {
@@ -88,20 +82,20 @@ internal object PairingUriParser {
             if (eq <= 0) return PairingParseResult.Failure("配对码参数格式无效，缺少键值分隔符。")
             val key = decodePercent(segment.substring(0, eq), plusAsSpace = false)
                 ?: return PairingParseResult.Failure("配对码参数名百分号编码损坏。")
-            if (key !in knownSingleKeys) {
-                return PairingParseResult.Failure("配对码包含不支持的参数 $key，已拒绝导入。")
-            }
             if (key in params) {
-                return PairingParseResult.Failure("配对码包含重复参数 $key，已拒绝导入。")
+                return PairingParseResult.Failure("配对码包含重复参数，已拒绝导入。")
             }
             val value = decodePercent(segment.substring(eq + 1), plusAsSpace = key == "label")
-                ?: return PairingParseResult.Failure("配对码参数 $key 的编码损坏。")
+                ?: return PairingParseResult.Failure("配对码参数的编码损坏。")
             params[key] = value
         }
 
-        val version = params["v"] ?: return PairingParseResult.Failure("配对码缺少版本号参数 v=1。")
-        if (version != "1") {
-            return PairingParseResult.Failure("不支持的配对码版本（v=$version），当前仅支持 v=1。")
+        when (params["v"]) {
+            "2" -> return parseLanPairing(params, rawInput, now)
+            "1" -> if (!remoteKeys.containsAll(params.keys)) {
+                return PairingParseResult.Failure("配对码包含不支持的参数，已拒绝导入。")
+            }
+            else -> return PairingParseResult.Failure("配对码版本无效，支持 v=1 和 v=2。")
         }
 
         val rawUrl = params["url"].orEmpty()
@@ -127,8 +121,7 @@ internal object PairingUriParser {
         if (rawToken.any { it.code !in 33..126 }) {
             return PairingParseResult.Failure("只读 Token 含非法字符，仅允许无空格可见 ASCII 字符。")
         }
-        if (rawToken.startsWith(COLLECTOR_TOKEN_PREFIX, ignoreCase = true) ||
-            rawToken.startsWith("amc1-", ignoreCase = true)
+        if (isCollectorToken(rawToken)
         ) {
             return PairingParseResult.Failure("不允许在只读配对码中使用采集器写密钥（amc_*），请改用只读查看密钥（amv_*）。")
         }
@@ -175,7 +168,7 @@ internal object PairingUriParser {
         }
 
         return PairingParseResult.Success(
-            PairingDraft(
+            PairingDraft.Remote(
                 config = validatedConfig,
                 hostDisplay = hostDisplay,
                 label = cleanLabel,
@@ -220,9 +213,10 @@ internal object PairingUriParser {
                     i++
                 }
                 else -> {
-                    val utf8 = ch.toString().toByteArray(StandardCharsets.UTF_8)
+                    val end = i + Character.charCount(raw.codePointAt(i))
+                    val utf8 = raw.substring(i, end).toByteArray(StandardCharsets.UTF_8)
                     bytes.write(utf8, 0, utf8.size)
-                    i++
+                    i = end
                 }
             }
         }

@@ -64,6 +64,15 @@ class SnapshotStore(
         MergeOutcome.ACCEPTED
     }
 
+    internal fun confirmReceipt(snapshot: MonitorSnapshot, receivedAt: Instant) {
+        val local = synchronized(lock) {
+            val current = value.value ?: return
+            if (current.snapshot != snapshot || receivedAt <= current.receivedAt) return
+            ReceivedSnapshot(current.snapshot, receivedAt).also { value.value = it }
+        }
+        onInstalled(local, MergeOutcome.ACCEPTED, false)
+    }
+
     // Only the freshly fetched HTTP baseline may cross an authority or rollback boundary.
     internal fun replaceAuthoritySnapshot(incoming: MonitorSnapshot, receivedAt: Instant): MergeOutcome =
         commit(incoming, receivedAt, trustWireValidated = true, persist = true) { previous ->

@@ -82,6 +82,7 @@ private data class WidgetStatus(
     val backgroundRes: Int,
     val showCounts: Boolean,
     val fontScale: Float,
+    val connection: ConnectionStatus?,
 )
 
 @Composable
@@ -90,6 +91,7 @@ private fun widgetStatus(context: Context): WidgetStatus {
     val sample by monitor.appearance.sampleBundle.collectAsState()
     val current by monitor.store.current.collectAsState()
     val transport by monitor.connection.collectAsState()
+    val phase by monitor.phase.collectAsState()
     val mode by monitor.appearance.effectiveEffectMode.collectAsState()
     val style by monitor.appearance.widgetBackdropStyle.collectAsState()
     val showCounts by monitor.appearance.widgetShowCounts.collectAsState()
@@ -103,6 +105,7 @@ private fun widgetStatus(context: Context): WidgetStatus {
         snapshot, DisplayMapper.link(display.transport, snapshot), sample != null,
         resolveWidgetBackdropRes(style, resolveWidgetBackground(mode, signals)),
         showCounts, context.resources.configuration.fontScale,
+        if (sample == null) ConnectionStatus(phase, current?.receivedAt) else null,
     )
 }
 
@@ -112,10 +115,13 @@ internal fun MonitorWidgetContent(context: Context, format: WidgetFormat) {
     val size = LocalSize.current
     val density = context.resources.displayMetrics.density
     val metrics = WidgetMetrics(size.width.value, size.height.value, status.fontScale, status.showCounts, density)
-    val online = status.link == LinkHealth.ONLINE
-    val health = widgetHealth(status.link, status.isSample)
-    val times = widgetTimes(status.snapshot)
-    val badge = resolveWidgetBadge(status.snapshot, status.link)
+    val offline = status.connection?.takeIf { it.phase != ConnectionPhase.CONNECTED }
+    val banner = offline?.let(::offlineWidgetBanner)
+    val online = offline == null && status.link == LinkHealth.ONLINE
+    val health = banner?.health ?: widgetHealth(status.link, status.isSample)
+    val times = banner?.times ?: widgetTimes(status.snapshot)
+    val badge = banner?.badge ?: resolveWidgetBadge(status.snapshot, status.link)
+    val route = if (offline?.phase == ConnectionPhase.STOPPED_TIMEOUT) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview
     val header = remember(metrics, format, health, times, badge, context) {
         planWidgetHeader(metrics, format, health, online, times, badge.label, widgetTextMeasurer(context))
     }
@@ -127,7 +133,7 @@ internal fun MonitorWidgetContent(context: Context, format: WidgetFormat) {
     val showOverview = plan.overviewMode != OverviewMode.NONE
     Column(
         GlanceModifier.fillMaxSize().background(ImageProvider(status.backgroundRes))
-            .open(context, MonitorRoute.Overview)
+            .open(context, route)
             .padding(horizontal = plan.horizontalPaddingDp.dp, vertical = plan.verticalPaddingDp.dp),
     ) {
         WidgetHeader(context, header, density, health, online, times, badge)
@@ -145,6 +151,23 @@ internal fun MonitorWidgetContent(context: Context, format: WidgetFormat) {
         }
         Spacer(GlanceModifier.defaultWeight())
     }
+}
+
+internal data class OfflineWidgetBanner(val health: String, val times: WidgetTimes, val badge: WidgetBadge)
+
+internal fun offlineWidgetBanner(status: ConnectionStatus): OfflineWidgetBanner {
+    val resume = status.phase == ConnectionPhase.STOPPED_TIMEOUT
+    val label = when {
+        resume && status.stale -> "已过期 · 恢复"
+        resume -> "恢复监控"
+        status.stale -> "数据已过期"
+        else -> "打开应用"
+    }
+    return OfflineWidgetBanner(
+        status.phase.badge,
+        WidgetTimes(DisplayMapper.displayMinutes(status.lastVerifiedAt?.toString()), "—", sameMinute = true, verified = true),
+        WidgetBadge(label, R.color.stale, if (resume) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview),
+    )
 }
 
 internal fun GlanceModifier.open(context: Context, route: MonitorRoute): GlanceModifier =

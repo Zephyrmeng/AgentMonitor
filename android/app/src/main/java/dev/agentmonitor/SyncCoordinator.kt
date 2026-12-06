@@ -92,7 +92,10 @@ internal class SyncCoordinator(
                 record(if (changed) "权威流已切换，已重建基线" else "同权威流已重建基线")
             }
             MergeOutcome.ACCEPTED -> Unit
-            MergeOutcome.REJECTED_STALE_VERSION -> require(snapshot == previous)
+            MergeOutcome.REJECTED_STALE_VERSION -> {
+                require(snapshot == previous)
+                store.confirmReceipt(snapshot, now())
+            }
             else -> throw IllegalArgumentException("Invalid HTTP baseline")
         }
         if (historyCursor == null && initialHandoffCursor == null) initialHandoffCursor = snapshot.cursorSeq
@@ -186,6 +189,8 @@ internal class SyncCoordinator(
                 require(frame.cursorSeq == replayCursor && replayEnd == frame.cursorSeq && historyCursor == frame.cursorSeq)
                 if (frame.snapshot.snapshotVersion > current.snapshotVersion) {
                     require(store.installValidated(frame.snapshot, now()) == MergeOutcome.ACCEPTED) { "Invalid handoff snapshot" }
+                } else {
+                    store.confirmReceipt(frame.snapshot, now())
                 }
                 cachedTail = null
                 initialHandoffCursor = null
