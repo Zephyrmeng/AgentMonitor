@@ -103,7 +103,8 @@ Full capability details, packaging layout, and migration rules are tracked in [d
 
 If you want read-only monitoring over 4G/5G away from your LAN, you can run the optional single-authority Docker relay on your own Linux server behind HTTPS/TLS and add it as a **Remote** profile in the desktop app and Android app:
 
-- **Relay deployment (Docker Compose, Caddy/Nginx, systemd)**: [deploy/relay/README.md](deploy/relay/README.md)
+- **Full step-by-step remote relay runbook (Human & AI Agent friendly, 中文)**: [docs/remote-relay-runbook.md](docs/remote-relay-runbook.md)
+- **Relay deployment quick reference (Docker Compose, Caddy/Nginx, systemd)**: [deploy/relay/README.md](deploy/relay/README.md)
 - **Manual setup & rollback guide**: [docs/manual-setup-guide.md](docs/manual-setup-guide.md)
 - **Migrating from manual `v0.10.x` CLI/LaunchAgent installs**: Open desktop **Settings → Legacy Migration** to preview a backup plan, cleanly stop and detach the managed LaunchAgent, retire legacy `collector.hook_cli` entries targeting the legacy outbox, and copy your remote profile and pending queue with rollback support (note: manual foreground scripts restarted outside launchd cannot be blocked externally).
 - **Uninstalling cleanly on macOS / Windows**: First click **Disable Hooks & Clean Background Config** inside desktop Settings before dragging `AgentMonitor.app` to Trash (macOS) or running the Windows uninstaller; user history and backups are preserved by default unless you choose to remove them.

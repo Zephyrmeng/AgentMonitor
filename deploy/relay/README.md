@@ -5,6 +5,8 @@ This directory provides two production-hardened deployment paths for the **stric
 1. **Docker Compose + Caddy / Nginx** (recommended fastest path)
 2. **Linux `systemd` + Nginx** (bare-metal / VM path)
 
+> Need a full step-by-step operational runbook covering DNS pre-checks, exact expected outputs, desktop/Android setup, 5G verification, credential rotation, and troubleshooting (structured for both humans and AI agents)? See [docs/remote-relay-runbook.md](../../docs/remote-relay-runbook.md).
+
 ---
 
 ## 1. Deployment Invariants

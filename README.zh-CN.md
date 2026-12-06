@@ -103,7 +103,8 @@
 
 如果希望在 4G/5G 外出时也能只读查看状态，可以在自己的 Linux 服务器部署单权威 HTTPS 中继，并在桌面端与手机端添加为独立的 **远程中继** 连接配置（与局域网队列完全隔离）：
 
-- **服务器中继部署（Docker Compose / Caddy / Nginx / systemd）**：[deploy/relay/README.md](deploy/relay/README.md)
+- **远程服务器完整操作手册（适合人 / AI Agent 逐步执行与验收）**：[docs/remote-relay-runbook.md](docs/remote-relay-runbook.md)
+- **服务器中继部署速查（Docker Compose / Caddy / Nginx / systemd）**：[deploy/relay/README.md](deploy/relay/README.md)
 - **手工接入与回滚指南**：[docs/manual-setup-guide.md](docs/manual-setup-guide.md)
 - **从旧版 `v0.10.x` 手工安装平滑迁移**：在桌面端 **设置 → 旧版迁移** 中预览迁移计划，程序会先私密备份旧配置与未发送队列，核验并停用受管 LaunchAgent、备份并清理指向旧队列的 `collector.hook_cli` 旧条目后再导入独立远程配置，并支持在迁移队列清空后安全回滚（注：无法从外部阻止事后再次手动启动未托管前台脚本）。
 - **干净卸载顺序**：在将 macOS 应用拖入废纸篓或运行 Windows 卸载程序前，请先在桌面端设置中执行 **撤销接入并清理后台配置**；卸载默认保留用户数据与备份，不静默删除历史。
