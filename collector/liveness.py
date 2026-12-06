@@ -143,6 +143,8 @@ def probe_live_codex_jsonl(*, timeout: float = 2.0, runner=None) -> set[str] | N
         return None
     cmd = list(LSOF_COMMAND)
     if runner is None:
+        if os.name == "nt":
+            return None  # No native lsof proof of writable rollout files.
         outcome = _run_lsof_default(cmd, float(timeout))
     else:
         try:

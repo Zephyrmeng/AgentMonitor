@@ -165,7 +165,7 @@ def _collect_jsonl_files(
     for sub in ("sessions", "archived_sessions"):
         sub_path = base_dir / sub
         try:
-            st = os.lstat(sub_path)
+            st = os.stat(sub_path, follow_symlinks=False)
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
                 continue
             resolved = sub_path.resolve(strict=True)
@@ -180,7 +180,7 @@ def _collect_jsonl_files(
         if depth > _MAX_SCAN_DEPTH:
             continue
         try:
-            dir_st = os.lstat(cur_dir)
+            dir_st = os.stat(cur_dir, follow_symlinks=False)
         except OSError:
             continue
         dir_key = (dir_st.st_dev, dir_st.st_ino)
@@ -196,9 +196,11 @@ def _collect_jsonl_files(
                     try:
                         if entry.is_symlink():
                             continue
-                        st = entry.stat(follow_symlinks=False)
+                        st = os.stat(entry.path, follow_symlinks=False)
                     except OSError:
                         continue
+                    if getattr(st, "st_file_attributes", 0) & 0x400:
+                        continue  # Windows reparse point (including junctions).
                     if stat.S_ISDIR(st.st_mode):
                         if depth < _MAX_SCAN_DEPTH:
                             stack.append((Path(entry.path), depth + 1))

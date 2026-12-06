@@ -170,20 +170,8 @@ def create_app(
     @app.get("/api/v1/events")
     async def events(request: Request, response: Response):
         require(request)
-        try:
-            cursor = parse_cursor(request.query_params.get("after_cursor", "0"))
-            limit = parse_cursor(request.query_params.get("limit", "100"))
-            tail = request.query_params.get("tail", "false").lower()
-            if not 1 <= limit <= 200 or tail not in ("true", "false", "1", "0"):
-                raise ValueError
-            tail = tail in ("true", "1")
-            if tail and cursor:
-                raise ValueError
-        except ValueError:
-            raise HTTPException(422, "Invalid pagination parameters") from None
         response.headers["Vary"] = FEATURE_HEADER
-        page = await request.app.state.relay.history(cursor, limit, tail, request.query_params.get("authority_id"))
-        return project_envelope(page, parse_features(request.headers))
+        return await read_history(request)
 
     @app.post("/api/v1/commands")
     async def commands(request: Request):
@@ -219,34 +207,116 @@ def create_app(
         except RecoveryUnavailable:
             await ws.close(code=1013)
             return
-        client_sent_data = False
         try:
-            async with create_task_group() as group:
-                async def send():
-                    try:
-                        await send_frames(ws, frames, queue)
-                    except (WebSocketDisconnect, OSError):
-                        pass
-                    finally:
-                        group.cancel_scope.cancel()
-
-                group.start_soon(send)
-                client_sent_data = (await ws.receive())["type"] == "websocket.receive"
-                group.cancel_scope.cancel()
-            if client_sent_data:
+            if await _viewer_traffic(ws, frames, queue):
                 await ws.close(code=1008)
         except (WebSocketDisconnect, OSError):
             pass
         finally:
-            state.subscribers.discard(queue)
+            state.unsubscribe(queue)
 
     return app
 
 
-async def send_frames(ws: WebSocket, initial, queue: asyncio.Queue):
+async def read_history(request: Request):
+    try:
+        cursor = parse_cursor(request.query_params.get("after_cursor", "0"))
+        limit = parse_cursor(request.query_params.get("limit", "100"))
+        tail = request.query_params.get("tail", "false").lower()
+        if not 1 <= limit <= 200 or tail not in ("true", "false", "1", "0"):
+            raise ValueError
+        tail = tail in ("true", "1")
+        if tail and cursor:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Invalid pagination parameters") from None
+    page = await request.app.state.relay.history(cursor, limit, tail, request.query_params.get("authority_id"))
+    return project_envelope(page, parse_features(request.headers))
+
+
+class ViewerSession:
+    def __init__(self):
+        self.task = None
+        self.revoked = False
+        self.closed = asyncio.Event()
+
+    def begin_revocation(self):
+        self.revoked = True
+        self.task.cancel()
+
+
+async def _viewer_traffic(ws, frames, queue, *, revocable=False):
+    client_sent_data = False
+    async with create_task_group() as group:
+        async def send():
+            try:
+                await send_frames(ws, frames, queue, cooperative_replay=revocable)
+            except (WebSocketDisconnect, OSError):
+                pass
+            finally:
+                group.cancel_scope.cancel()
+
+        group.start_soon(send)
+        client_sent_data = (await ws.receive())["type"] == "websocket.receive"
+        group.cancel_scope.cancel()
+    return client_sent_data
+
+
+async def serve_viewer_stream(ws: WebSocket, *, authorization_gate, authenticate):
+    """Register LAN sessions while holding the same gate used to revoke them."""
+    param = ws.query_params.get("after_cursor")
+    try:
+        cursor = parse_cursor(param) if param is not None else None
+    except ValueError:
+        await ws.close(code=1008)
+        return
+    state = ws.app.state.relay
+    session = ViewerSession()
+    queue = None
+    try:
+        async with authorization_gate:
+            phone_id = await authenticate()
+            if phone_id is None:
+                await ws.close(code=1008)
+                return
+            await ws.accept()
+            try:
+                frames, queue = await state.subscribe(cursor, ws.query_params.get("authority_id"),
+                                                      phone_id=phone_id, session=session)
+            except RecoveryUnavailable:
+                await ws.close(code=1013)
+                return
+            session.task = asyncio.create_task(
+                _viewer_traffic(ws, frames, queue, revocable=True)
+            )
+        try:
+            client_sent_data = await session.task
+        except asyncio.CancelledError:
+            if not session.revoked:
+                raise
+        else:
+            if client_sent_data and not session.revoked:
+                await ws.close(code=1008)
+    except (WebSocketDisconnect, OSError):
+        pass
+    finally:
+        try:
+            if session.revoked:
+                await ws.close(code=1008)
+        except (WebSocketDisconnect, OSError, RuntimeError):
+            pass
+        finally:
+            if queue is not None:
+                state.unsubscribe(queue)
+            session.closed.set()
+
+
+async def send_frames(ws: WebSocket, initial, queue: asyncio.Queue, *, cooperative_replay=False):
     features = parse_features(ws.headers)
     for frame in initial:
         await ws.send_json(project_envelope(frame, features))
+        if cooperative_replay:
+            await asyncio.sleep(0)
     while (frame := await queue.get()) is not None:
         await ws.send_json(project_envelope(frame, features))
     await ws.close(code=1013)

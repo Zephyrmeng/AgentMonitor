@@ -72,6 +72,7 @@ class Relay:
         self.reducer = store.restore_reducer(stale_seconds=stale_seconds)
         self.lock = asyncio.Lock()
         self.subscribers: set[asyncio.Queue] = set()
+        self._phone_subscribers = {}
         self.subscriber_queue_size = subscriber_queue_size
         self.drain_defer_timeout_seconds = drain_defer_timeout_seconds
         self._deferred_wait_alerts: dict[tuple, DeferredWait] = {}
@@ -322,14 +323,41 @@ class Relay:
                             break
                         queue.put_nowait(frame)
 
-    async def subscribe(self, after_cursor: int | None, authority_id=None):
+    async def subscribe(self, after_cursor: int | None, authority_id=None, *, phone_id=None, session=None):
         async with self.lock:
             self._recover_locked()
             reason = self._reset_reason(after_cursor, authority_id)
             snapshot = self._latest_snapshot_locked()
             queue = asyncio.Queue(maxsize=self.subscriber_queue_size)
             self.subscribers.add(queue)
+            if phone_id is not None:
+                self._phone_subscribers[queue] = (phone_id, session)
             return self._initial_frames(after_cursor, reason, snapshot), queue
+
+    def unsubscribe(self, queue):
+        self.subscribers.discard(queue)
+        self._phone_subscribers.pop(queue, None)
+
+    async def begin_phone_revocation(self, phone_id: str):
+        async with self.lock:
+            targets = [(queue, session) for queue, (subscriber, session)
+                       in self._phone_subscribers.items() if subscriber == phone_id]
+            for queue, session in targets:
+                self.unsubscribe(queue)
+                if session is None:
+                    self._disconnect(queue)
+                else:
+                    session.begin_revocation()
+                    while not queue.empty():
+                        queue.get_nowait()
+            return targets
+
+    async def finish_phone_revocation(self, targets) -> int:
+        await asyncio.gather(*(session.closed.wait() for _, session in targets if session is not None))
+        return len(targets)
+
+    async def revoke_phone(self, phone_id: str) -> int:
+        return await self.finish_phone_revocation(await self.begin_phone_revocation(phone_id))
 
     def _initial_frames(self, cursor, reason, snapshot):
         # The captured end and registered queue form one cut. The log is append-only.
