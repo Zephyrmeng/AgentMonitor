@@ -406,7 +406,14 @@ class DesktopCore:
         profile = self.store.get(profile_id)
         if old != profile or self.settings["active_profile_id"] != profile_id:
             if self.monitoring:
-                await self._start_profile(profile)
+                try:
+                    await self._start_profile(profile)
+                except RuntimeError as exc:
+                    if "switch deadline" in str(exc):
+                        self.last_error = "Previous network request did not stop in time; monitoring paused safely."
+                        raise IPCError(409, "switch_fenced", self.last_error,
+                                       "Wait a moment and retry switching.", True) from None
+                    raise
             else:
                 self.controller._publish(active_profile_id=profile_id)
             try:

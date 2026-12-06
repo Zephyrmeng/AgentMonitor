@@ -52,7 +52,7 @@ def check_structure():
         "AgentStatusGlanceWidget": "GlanceAppWidget()",
         "AgentCompactGlanceWidget": "GlanceAppWidget()",
         "MonitorForegroundService": "onTimeout(",
-        "MonitorApplication": "widget.update(app, id)",
+        "MonitorRuntime": "widget.update(app, id)",
         "RelayStreamClient": "after_cursor",
         "MainActivity": ("setContent", "AttentionScreen(", "DiagnosticsScreen(", "PreviewOverlay(",
                          "slideInHorizontally(", "slideOutHorizontally("),
@@ -66,7 +66,7 @@ def check_structure():
         "RunDetailScreen": ("@Composable", "RunTechnicalDetails("),
         "SettingsModels": "fun statusDisplaySummary(",
         "SettingsSections": ("@Composable", "MoreStatusDisplaySettings("),
-        "SettingsScreen": ("@Composable", "DiagnosticsSummary("),
+        "SettingsScreen": ("@Composable", "ConnectionSettings(", "onOpenDiagnostics"),
         "DiagnosticsScreen": "@Composable",
         "PreviewOverlay": ("@Composable", "animateEnterExit("),
     }.items():

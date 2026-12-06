@@ -356,8 +356,12 @@ def test_stalled_remote_transport_cannot_overlap_lan_delivery(tmp_path):
                 assert (await ipc.post("profiles/switch", json={"profile_id": remote})).is_success
                 assert (await ipc.post("monitoring/start")).is_success
                 assert await asyncio.to_thread(started.wait, 2)
-                assert (await ipc.post("profiles/switch", json={"profile_id": lan})).is_success
+                fenced = await ipc.post("profiles/switch", json={"profile_id": lan})
+                assert fenced.status_code == 409 and fenced.json()["code"] == "switch_fenced"
+                assert not (await ipc.get("status")).json()["monitoring"]
                 assert core.lan.app.state.relay.store.cursor == 0
+                assert (await ipc.post("profiles/switch", json={"profile_id": lan})).is_success
+                assert (await ipc.post("monitoring/start")).is_success
                 await _hook(core, "UserPromptSubmit", "lan-after-switch")
                 assert (await ipc.post("monitoring/stop")).is_success
                 blocked_rollback = await ipc.post("migration/rollback")

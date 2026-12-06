@@ -64,6 +64,16 @@ jobs:
           printf 'amc_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/collector_token.secret
           printf 'amv_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/viewer_tokens.secret
           docker compose -f deploy/relay/docker-compose.yml config --quiet
+          docker run --rm --name am-ci-relay -d -p 127.0.0.1:18765:8765 \
+            -e AGENT_MONITOR_COLLECTOR_TOKEN="$(cat deploy/relay/secrets/collector_token.secret)" \
+            -e AGENT_MONITOR_VIEWER_TOKENS="$(cat deploy/relay/secrets/viewer_tokens.secret)" \
+            agent-monitor-relay:ci
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18765/healthz | grep -q '"read_only":true'; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:18765/healthz | grep -q '"read_only":true'
+          docker stop am-ci-relay || true
           rm -rf deploy/relay/secrets
 
   python-collector-macos:
@@ -168,6 +178,7 @@ jobs:
         run: >-
           python -m pytest -q tests/test_platform_adapters.py
           tests/test_desktop_lan_security.py tests/test_pairing.py tests/test_relay.py
+          tests/test_agent_manager_and_migration.py tests/test_desktop_core_ipc.py
           tests/test_desktop_ui.py
           --deselect=tests/test_pairing.py::test_cli_reads_0600_files_renders_qr_and_never_leaks_token
           --deselect=tests/test_pairing.py::test_cli_rejects_insecure_token_file_and_hides_secret_on_error
@@ -208,8 +219,14 @@ jobs:
           architecture: arm64
       - name: Install desktop, build and test dependencies
         run: python -m pip install ".[desktop,desktop-build,dev]"
-      - name: Run offscreen Qt tests
-        run: python -m pytest tests/test_desktop_ui.py -q
+      - name: Run desktop security, IPC, agent, migration & offscreen Qt tests
+        run: >-
+          python -m pytest -q
+          tests/test_platform_adapters.py
+          tests/test_desktop_lan_security.py
+          tests/test_agent_manager_and_migration.py
+          tests/test_desktop_core_ipc.py
+          tests/test_desktop_ui.py
       - name: Build and sign app bundle and DMG
         run: python packaging/macos/build_dmg.py
       - name: Verify local network metadata and isolated helper
