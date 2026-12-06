@@ -8,7 +8,37 @@
 | 任务 ID | 请求模型 | 实际执行模型（回执核验） | 思考强度 | 模式 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `T01-ASTRA-CONTRACT` (`t01-astra-contract-bf337837`) | `gpt-6.2-astra` | `gpt-6.2-astra` (`verified: true`, session `01a24971-4525-7e42-a131-2f4c78e7f824`) | `high` | `read` | `DONE` | 产出完整 P0 架构与安全契约 |
-| `T00-SOL-INVENTORY` | `gpt-6.2-sol` | 运行中（待回执核验） | `high` | `read` | `IN_PROGRESS` | 跨平台 POSIX/Windows 与 Agent 矩阵盘点 |
+| `T00-SOL-INVENTORY` (`t00-sol-inventory-48979b72`) | `gpt-6.2-sol` | `gpt-6.2-sol` (`verified: true`, session `01a24971-4602-7cd1-bf94-fd2e302635b7`) | `high` | `read` | `DONE` | 产出 POSIX/Windows 差异清单、Agent 接入矩阵与打包许可核查 |
+| `T03-T04-CORE` (`t03-t04-core-e8bc2d7a`) | `gpt-6.2-sol` | `gpt-6.2-sol`（25 分钟超时前完成全部 34 文件写入，主控对齐 `/api/v1/pair/redeem` 后全量 594 pytest + 8 harness 实测全绿，已合入 `b1448a3`） | `high` | `write` | `REVIEW` | 已交 Astra 独立安全评审 `REVIEW-T03-T04-CORE` |
+| `T05-T11-ANDROID` (`t05-t11-android-4e5acb57`) | `gpt-6.2-sol` | `gpt-6.2-sol` (`verified: true`, session `01a24979-c377-7a31-a147-edd6cfa3ece6`) | `high` | `write` | `REVIEW` | 已合入 `90300d3`（363 JVM 单测通过）；Astra 评审 `REVIEW-T05-ANDROID` 检出 4 MUST_FIX（#1 已在 `b1448a3` 闭环，#2–#4 待修复） |
+| `REVIEW-T05-ANDROID` (`review-t05-android-e407d4ec`) | `gpt-6.2-astra` | `gpt-6.2-astra` (`verified: true`, session `01a2498f-265c-7a71-a3a2-6b41a075866d`) | `high` | `read` | `DONE` | VERDICT: NEEDS_FIX（4 MUST_FIX + 6 SHOULD_FIX） |
+| `REVIEW-T03-T04-CORE` | `gpt-6.2-astra` | 运行中 | `high` | `read` | `IN_PROGRESS` | 独立安全评审 `b1448a3`（锁/TLS/并发兑换/撤销断流/命名空间 Outbox） |
+| `T07-T10-CORE-IPC` | `gpt-6.2-sol` | 运行中（worktree `am-wt-t07`） | `high` | `write` | `IN_PROGRESS` | Agent 自动接入管理、旧手工安装迁移与无界面核心 IPC 控制面 |
+| `T06-T12-UI-PKG` | `gpt-6.2-sol` | 运行中（worktree `am-wt-t06`） | `high` | `write` | `IN_PROGRESS` | PySide6 4 页桌面 UI/托盘 + macOS/Windows 打包脚本与 CI 扩展 |
+
+## 8. 冻结的本地 GUI ↔ Core IPC 契约（`127.0.0.1:0`）
+
+- 运行文件：`<data_dir>/ipc-runtime.json`（POSIX `0600` / Windows 私密 ACL），内容 `{"port": int, "bearer": str, "pid": int, "launch_id": str, "version": "0.11.0"}`。
+- 安全校验：所有 `/ipc/v1/*` 路由必须验证 `Authorization: Bearer <bearer>`、Host 为 `127.0.0.1:<port>`、且无 `Origin` 头（拒绝浏览器跨域请求）。
+- 核心接口（均返回 JSON；错误统一 `{"code": str, "message": str, "action": str, "retryable": bool}`）：
+  - `GET /ipc/v1/status` → `{monitoring, mode, active_profile_id, device_id, display_name, lan_running, lan_host, lan_port, lan_fp, mdns_active, paired_phone_count, agents_connected, recent_events, last_error, core_pid, restart_count, version}`
+  - `POST /ipc/v1/monitoring/start` / `POST /ipc/v1/monitoring/stop` / `POST /ipc/v1/shutdown`
+  - `GET /ipc/v1/agents` → `{"agents": [{id, name, installed, status, detail, config_path, can_enable, can_repair, can_disable, last_signal_at, guidance}]}`（`status` 取值：`not_installed | not_enabled | awaiting_trust | connected_idle | connected_active | error`）
+  - `POST /ipc/v1/agents/{agent_id}/enable` / `check` / `repair` / `disable`
+  - `GET /ipc/v1/phones` → `{"phones": [{phone_id, device_name, created_at, last_seen_at, revoked_at}], "active_offer": {uri, exp, device_id, name, host, port, fp} | null}`
+  - `POST /ipc/v1/pair/start` → `{"uri": str, "exp": int, "device_id": str, "name": str, "host": str, "port": int, "fp": str}`
+  - `POST /ipc/v1/pair/cancel` → `{"cancelled": true}`
+  - `POST /ipc/v1/phones/{phone_id}/revoke` → `{"revoked": true, "disconnected_streams": int}`
+  - `GET /ipc/v1/network/interfaces` → `{"interfaces": [{name, ip, is_default, is_virtual}], "selected_ip": str, "diagnostics": [str]}`
+  - `POST /ipc/v1/network/interface` (`{"ip": str}`) → `{"selected_ip": str, "lan_port": int}`
+  - `GET /ipc/v1/profiles` → `{"active_profile_id": str, "profiles": [...]}`
+  - `POST /ipc/v1/profiles/switch` (`{"profile_id": str}`) → `{"active_profile_id": str, "mode": str}`
+  - `POST /ipc/v1/profiles/remote` (`{"endpoint": str, "write_token": str, "viewer_token": str?, "label": str?, "test_only": bool?}`) → `{"ok": bool, "profile_id": str?, "detail": str}`
+  - `GET /ipc/v1/migration/detect` / `POST /ipc/v1/migration/plan` / `POST /ipc/v1/migration/apply` / `POST /ipc/v1/migration/rollback`
+  - `GET /ipc/v1/settings` / `POST /ipc/v1/settings` (`{"autostart": bool?, "theme": "system"|"light"|"dark"?, "display_name": str?}`)
+  - `POST /ipc/v1/diagnostics/export` → `{"path": str, "redacted": true}`
+  - `POST /ipc/v1/uninstall-cleanup` → `{"removed_agents": [str], "autostart_removed": bool, "preserved_data": true}`
+  - `GET /ipc/v1/updates/check` → `{"current_version": str, "latest_version": str?, "release_url": str, "update_available": bool}`
 
 ## 已冻结 P0 核心接口契约（Astra T01 审定）
 
