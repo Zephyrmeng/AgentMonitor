@@ -6,7 +6,7 @@
 
 - **本地开发机**：macOS 27.2.1（Darwin 27.2.0 ARM64 Apple Silicon），Python 3.12.14，Temurin JDK 21.0.13.1，Android SDK `android-37.2` + `build-tools 36.0.0`，Android 17 ARM64 模拟器 `agent_monitor_api37`，Codex CLI `codex-cli 0.170.0`。
 - **独立桌面构建环境（位于源码目录外）**：Python 3.12 + `PySide6-Essentials 6.12.1`、`PyInstaller 6.22.3`、`zeroconf 0.154.0`、`cryptography 51.0.1`、`keyring 25.7.0`、`fastapi 0.165.2`、`uvicorn 0.55.0`、`websockets 16.1.1`、`httpx 0.29.0`、`pytest 9.2.0`、`jsonschema 4.26.0`。
-- **最新自动化回归基线（分支 `feat/desktop-lan-v0.11`）**：
+- **最新自动化回归基线（`v0.11.0` 发布基线）**：
   - Python 全量回归：**`631 passed`**
   - Android JVM 单元测试：**`374 passed`**
   - Android APK 权限门禁（`aapt2`）：Debug 与 Release APK 均为精确 **10** 项合并权限（源码 `AndroidManifest.xml` 精确 **7** 项，含按需 `CAMERA` 与可选硬件声明，严格**零 `ACCESS_LOCAL_NETWORK`**）
@@ -15,7 +15,7 @@
   - `ubuntu-24.04`（Python 3.10 & 3.12、Docker relay 镜像构建 + 实时 `/healthz` 检查、Android JDK 21 / API 37.2 + `aapt2` 10 项权限门禁 + `agentmonitor-android-debug` 预览 APK 上传）
   - `macos-15` Apple Silicon（`Python Full Suite & Packaging` 与 `macOS Apple Silicon Desktop Package`）
   - `windows-latest` x64（`Windows x64 Desktop & Installer`：跨平台 pytest、PyInstaller onedir、Inno Setup `.exe` + 便携 `.zip`、无 Python `PATH` 隔离启动与覆盖升级冒烟）
-  - 多平台发布编排（`.github/workflows/release.yml`）：`build-android`（签名 Release APK）+ `build-macos`（`.dmg`）+ `build-windows`（`setup.exe` + 便携 `.zip`）并行构建后由 `publish-release` 汇总统一 `SHA256SUMS.txt`、许可与按平台拆分的 `LGPL_CORRESPONDING_SOURCES-*.txt` 发布至 GitHub Releases（当前仍在 `feat/desktop-lan-v0.11`，尚未合入 `main` 与打 `v0.11.0` tag）。
+  - 多平台发布编排（`.github/workflows/release.yml`）：已配置维护者 Android Release 签名密钥，随 `v0.11.0` tag 由 `build-android`（`AgentMonitor-v0.11.0-release.apk`，正式签名 Release APK）+ `build-macos`（`AgentMonitor-0.11.0-macos-arm64.dmg`，ad-hoc 签名）+ `build-windows`（`AgentMonitor-0.11.0-windows-x64-setup.exe` 与 `AgentMonitor-0.11.0-windows-x64-portable.zip`，未签名）并行构建，并由 `publish-release` 汇总 9 项附件（含 `macos-signature.txt`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`LGPL_CORRESPONDING_SOURCES-macos-arm64.txt`、`LGPL_CORRESPONDING_SOURCES-windows-x64.txt`）与统一 `SHA256SUMS.txt` 发布至 GitHub Releases。
 - **既有 CI 实跑参考（`feat/desktop-lan-v0.11`，提交 `4246c0c`）**：
   - Run URL：`https://github.com/Zephyrmeng/AgentMonitor/actions/runs/47612988494`（7/7 作业全绿，含 `agentmonitor-windows-x64` 与 `agentmonitor-macos-arm64` 打包产物与无 Python `PATH` 冒烟）。
 - **本轮实测通过 —— 实体 macOS Apple Silicon（`/Applications/AgentMonitor.app`）**：
@@ -32,10 +32,10 @@
   - 此前真机捕获并已修复的两个缺陷：
     1. `LanPinningClient.kt`：`redeemPairingOffer` 在主线程关闭 TLS socket 触发 `NetworkOnMainThreadException` → 已修复切离主线程关闭。
     2. `OnboardingConnectSheet.kt`：`decorFitsSystemWindows = false` 下的软键盘底部留白与状态栏重叠 → 已修复安全区与 IME 边距适配。
-- **仍诚实标注的未完成项（严禁外推）**：
+- **仍诚实标注的未完成项与支持边界（严禁外推）**：
   - **物理 Windows 11 `x64` 真机人工交互待补**：目前仅通过 GitHub Actions `windows-latest` 原生构建、Inno Setup 用户级打包、跨平台单测与无 Python `PATH` 启动/覆盖升级冒烟，尚未在实体 Windows 11 桌面完成人工交互与真实 Agent 联调；
-  - **正式代码签名证书尚未配置**：Apple Developer ID 签名/公证与 Windows Authenticode 证书尚未配置（当前桌面预览包为 ad-hoc / 未签名），Android 正式签名 Release APK 待维护者使用正式 Keystore 签发；
-  - **正式发布尚未触发**：尚未合入 `main` 与打 `v0.11.0` tag 发布正式 GitHub Releases（当前仍在 `feat/desktop-lan-v0.11` 准备发布）。
+  - **桌面端正式代码签名证书待配**：Apple Developer ID 签名/公证与 Windows Authenticode 证书尚未配置（`v0.11.0` macOS `.dmg` 为 ad-hoc 签名，Windows 安装程序与便携包为未签名）；Android 端已配置维护者正式 Release 签名密钥（`apksigner` SHA-256 证书指纹 `bf734aa4cd17267c3772670e0b6a3ba3bbe3463bc254abfbe3b56720c417609a`），随 `v0.11.0` tag 经 `release.yml` 签发正式 `AgentMonitor-v0.11.0-release.apk`；
+  - **不支持平台边界**：Intel Mac（`x86_64`）、Windows ARM64、Windows 10 与 WSL2 未构建也未验证，`v0.11.0` 不承诺支持。
 
 ## 2. 实测性能、延迟与资源占用
 
@@ -84,12 +84,11 @@
 | U02 | 离开局域网且无远程 / 切 5G 远程 | `PASS` | `HYPEROS_DEVICE_VERIFIED`, `UNIT_TESTED`, `EMULATOR_VERIFIED` | 实体小米 17 Pro 实测关闭 Wi-Fi 切 5G 诚实离线/过期提示、恢复 Wi-Fi 免重配自动重连，以及外出 5G 切换远程中继并扫码连入自建中继；相关配置切换与清理均覆盖单测 |
 | U03 | 明暗主题、高 DPI、文字放大与视觉图标 | `PASS`（macOS + 小米 17 Pro 已实机通过；物理 Windows 11 界面待补） | `MAC_INSTALL_VERIFIED`, `HYPEROS_DEVICE_VERIFIED`, `EMULATOR_VERIFIED`, `UNIT_TESTED` | macOS 实测 Soft Glass 桌面界面与新版 84% 纯平哑光 Dock / 菜单栏图标；实体小米 17 Pro 实测新版 84% 哑光桌面图标与超级岛单色图标；Android 17 模拟器验证浅色/深色 + `font_scale=1.30` 零截断；物理 Windows 11 界面复核待补 |
 | R01 | 日志、截图、诊断包脱敏 | `PASS` | `MAC_INSTALL_VERIFIED`, `UNIT_TESTED`, `CI_PASSED` | Mac 打包导出 `diagnostics.json` ZIP 与 `test_desktop_core_ipc.py` 实测无凭据、无私钥、无本机用户名路径、无项目正文；`check_public_export.py` 全仓扫描通过 |
-| R02 | 发布材料一致性 | `PASS`（合入 `main`、正式签名与打 tag 待维护者执行） | `CI_PASSED`, `MAC_INSTALL_VERIFIED`, `PACKAGED_SMOKE` | 版本号统一 `0.11.0`（Android `versionCode = 20`）、Python `631 passed`、Android `374 passed`、Debug & Release APK 精确 10 合并权限（源码 7 项，严格零 `ACCESS_LOCAL_NETWORK`）、`android_test_harness.py --self-check` 与 `check_public_export.py` 全绿；跨平台 84% 纯平哑光图标套件、双语 README 双端合成演示图与文档、许可与 `THIRD_PARTY_NOTICES.md` 对齐，诚实保留未打 tag 与未验证边界 |
+| R02 | 发布材料一致性 | `PASS`（桌面正式签名见阻塞 #1/#2） | `CI_PASSED`, `MAC_INSTALL_VERIFIED`, `PACKAGED_SMOKE` | 版本号统一 `0.11.0`（Android `versionCode = 20`）、已配置维护者 Android Release 签名密钥用于随 `v0.11.0` tag 签发 `AgentMonitor-v0.11.0-release.apk`、Python `631 passed`、Android `374 passed`、Debug & Release APK 精确 10 合并权限（源码 7 项，严格零 `ACCESS_LOCAL_NETWORK`）、`android_test_harness.py --self-check` 与 `check_public_export.py` 全绿；跨平台 84% 纯平哑光图标套件、双语 README 与 `release.yml` 9+1 产物清单、许可与 `THIRD_PARTY_NOTICES.md` 对齐，诚实保留桌面未签名与未验证平台边界 |
 
 ## 4. 外部阻塞集中清单
 
-1. **缺少 Apple Developer ID 证书与 notarization 凭据** → 影响验收 ID：`A01`（正式公证分发）、`P03`（Developer ID 覆盖更新后隐私授权保留）、`R02`（正式签名） → 已完成及证据：本地 Apple Silicon 已实测干净卸载态 `.dmg` 拖入 `/Applications/AgentMonitor.app` 全新安装、84% 纯平哑光图标与 ad-hoc 覆盖升级保留本地 `0600` 密钥与配对（无 Keychain 锁死），CI `macos-15` 通过 → 最少外部动作：在 macOS 钥匙串导入 Developer ID Application 证书并配置 `AGENT_MONITOR_CODESIGN_IDENTITY` 及 `xcrun notarytool` 凭据后重跑 `packaging/macos/build_dmg.py` 并提交公证 → 恢复任务 ID：`T12`、`T08`（P03 正式签名更新项）。
-2. **缺少 Windows Authenticode 代码签名证书** → 影响验收 ID：`A02`（SmartScreen 信任）、`R02`（正式签名） → 已完成及证据：GitHub Actions `windows-latest` 已构建未签名 `AgentMonitor-0.11.0-windows-x64-setup.exe` 与便携 `.zip` 并通过无 Python `PATH` 启动与覆盖升级冒烟（已合入默认启动、可选桌面图标与 84% `.ico` 图标） → 最少外部动作：配置代码签名证书并在签发流水线对 `.exe` 与内部二进制执行 `signtool` 签名 → 恢复任务 ID：`T12`。
+1. **缺少 Apple Developer ID 证书与 notarization 凭据** → 影响验收 ID：`A01`（正式公证分发）、`P03`（Developer ID 覆盖更新后隐私授权保留）、`R02`（桌面正式签名） → 已完成及证据：本地 Apple Silicon 已实测干净卸载态 `.dmg` 拖入 `/Applications/AgentMonitor.app` 全新安装、84% 纯平哑光图标与 ad-hoc 覆盖升级保留本地 `0600` 密钥与配对（无 Keychain 锁死），CI `macos-15` 通过 → 最少外部动作：在 macOS 钥匙串导入 Developer ID Application 证书并配置 `AGENT_MONITOR_CODESIGN_IDENTITY` 及 `xcrun notarytool` 凭据后重跑 `packaging/macos/build_dmg.py` 并提交公证 → 恢复任务 ID：`T12`、`T08`（P03 正式签名更新项）。
+2. **缺少 Windows Authenticode 代码签名证书** → 影响验收 ID：`A02`（SmartScreen 信任）、`R02`（桌面正式签名） → 已完成及证据：GitHub Actions `windows-latest` 已构建未签名 `AgentMonitor-0.11.0-windows-x64-setup.exe` 与 `AgentMonitor-0.11.0-windows-x64-portable.zip` 并通过无 Python `PATH` 启动与覆盖升级冒烟（已合入默认启动、可选桌面图标与 84% `.ico` 图标） → 最少外部动作：配置代码签名证书并在签发流水线对 `.exe` 与内部二进制执行 `signtool` 签名 → 恢复任务 ID：`T12`。
 3. **本机无物理 Windows 11 `x64` 桌面与真机 Agent 运行环境** → 影响验收 ID：`A02`（人工交互体验）、`A03`（Windows 真实 Agent → 手机）、`U03`（Windows 桌面界面复核）、`T09` 交互项 → 已完成及证据：GitHub Actions `windows-latest` 已通过跨平台测试（含 Win32 锁、DPAPI、PowerShell Hook 包装、Qt 离屏 UI、Inno Setup 安装与无 Python `PATH` 覆盖升级冒烟） → 最少外部动作：在实体 Windows 11 `x64` 机器运行 `AgentMonitor-0.11.0-windows-x64-setup.exe`，复核安装向导、单击托盘唤醒、桌面界面、启用 Codex/Claude Code/Antigravity 并与手机完成局域网实测 → 恢复任务 ID：`T09`。
-4. **正式 Keystore 签名 Release APK 实机签发复验与系统撤权边缘项待发布阶段补验** → 影响验收 ID：`P01`（系统撤权恢复实机专项）、`R02`（正式签名 Release APK 复验） → 已完成及证据：实体小米 17 Pro（`25098PN5AC`，HyperOS 4 / Android 17）已实机通过应用内 CameraX + ZXing 离线扫码两步配对、局域网实时流与 HyperOS 4 超级岛/小组件、Wi-Fi↔5G 离线/过期与免重配自动重连、外出 5G 切换远程中继并扫码连入自建中继，以及新版 84% 哑光桌面图标与超级岛单色图标；Debug & Release APK 均通过精确 10 合并权限校验 → 最少外部动作：维护者使用正式 Release Keystore 构建签名 APK 并安装至实体机复核安装与系统撤权恢复路径 → 恢复任务 ID：`T12`、`T11`。
-5. **尚未合入 `main` 与创建公开 `v0.11.0` GitHub Release / Tag** → 影响验收 ID：公开发布交付 → 已完成及证据：源码、CI 流水线、多平台 `.github/workflows/release.yml`、双语 README 与文档、Python `631 passed` / Android `374 passed` 及 Mac + 小米 17 Pro 实机验证均已准备在 `feat/desktop-lan-v0.11` → 最少外部动作：维护者评审 PR 后合入 `main`，确认签名密钥 Secrets 后打 `v0.11.0` tag 触发正式 Release 发布 → 恢复任务 ID：`T12`（正式发布）。
+4. **正式签名 Release APK 实体机侧载与系统撤权边缘项复核** → 影响验收 ID：`P01`（系统撤权恢复实机专项） → 已完成及证据：维护者 Android Release 签名密钥已配置并随 `v0.11.0` tag 由 `release.yml` 签发 `AgentMonitor-v0.11.0-release.apk`（`apksigner` 校验与 10 项合并权限门禁均纳入流水线）；实体小米 17 Pro（`25098PN5AC`，HyperOS 4 / Android 17）已实机通过应用内 CameraX + ZXing 离线扫码两步配对、局域网实时流与 HyperOS 4 超级岛/小组件、Wi-Fi↔5G 离线/过期与免重配自动重连、外出 5G 切换远程中继并扫码连入自建中继，以及新版 84% 哑光桌面图标与超级岛单色图标 → 最少外部动作：从 `v0.11.0` Release 下载 `AgentMonitor-v0.11.0-release.apk`（先卸载旧 debug 预览包）安装至实体机，补做系统撤权恢复边缘项复核 → 恢复任务 ID：`T11`。

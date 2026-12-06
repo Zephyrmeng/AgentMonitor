@@ -36,26 +36,26 @@
 
 ## 下载安装
 
-> **发布前预览状态（`v0.11.0`）**：当前仍在开发分支 `feat/desktop-lan-v0.11` 准备发布，**尚未合入 `main` 与打 `v0.11.0` tag 发布正式 GitHub Releases**。公开 [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) 页面目前尚无二进制附件（`v0.10.2` 为 `main` 分支源码基线）；预览包由 CI 流水线自动产出（**下载 GitHub Actions Artifacts 需先登录 GitHub 账号**），待合入 `main` 并打 tag 后通过 `.github/workflows/release.yml` 统一发布多平台正式版。
+前往 [GitHub Releases（`v0.11.0`）](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) 直接下载 macOS、Windows 与 Android 各端正式安装包，并对照随附的 `SHA256SUMS.txt` 校验完整性（同页附带 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`macos-signature.txt` 与双平台 `LGPL_CORRESPONDING_SOURCES-*.txt`）。
 
 > **界面语言说明（`v0.11.0`）**：桌面端与 Android 客户端当前界面均为**简体中文（`zh-CN`）**，双语界面本地化计划于 `v0.12.0` 提供。
 
-| 平台 | 支持架构 | 产物形式 | 当前状态与签名 |
+| 平台 | 支持架构 | 官方 Release 产物 | 当前状态与签名 |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon（`arm64`） | `AgentMonitor-0.11.0-macos-arm64.dmg` | 已在本地 Apple Silicon 实机与 CI `macos-15` 通过；当前为 **ad-hoc 签名**（Apple Developer ID 签名与公证待证书） |
-| **Windows** | Windows 11（`x64`） | `AgentMonitor-0.11.0-windows-x64-setup.exe` 与便携 `.zip` | 已在 CI `windows-latest` 构建并冒烟通过；当前**未签名**（Authenticode 证书与物理 Windows 11 人工交互待补） |
-| **Android** | Android 13–17（API 33–37） | `app-debug.apk`（CI 预览）/ `app-release.apk`（`v0.11.0`，`versionCode = 20`） | CI 上传预览包 `agentmonitor-android-debug`（debug 签名；日后切正式签名 Release APK 需先卸载重装）。正式签名 Release APK 待维护者签名后发布至 [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) |
+| **macOS** | Apple Silicon（`arm64`） | `AgentMonitor-0.11.0-macos-arm64.dmg` | 已在本地 Apple Silicon 实机与 CI `macos-15` 通过；当前为 **ad-hoc 签名**（Apple Developer ID 签名与公证待凭据） |
+| **Windows** | Windows 11（`x64`） | `AgentMonitor-0.11.0-windows-x64-setup.exe` 与 `AgentMonitor-0.11.0-windows-x64-portable.zip` | 已在 CI `windows-latest` 构建并冒烟通过；当前**未签名**（Authenticode 证书与物理 Windows 11 人工交互待补） |
+| **Android** | Android 13–17（API 33–37） | `AgentMonitor-v0.11.0-release.apk`（`versionCode = 20`） | **正式签名 Release APK**（已发布至 [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases/latest)，`apksigner` SHA-256 证书指纹 `bf734aa4cd17267c3772670e0b6a3ba3bbe3463bc254abfbe3b56720c417609a`）；若此前安装过旧 CI 预览 `app-debug.apk`，需先卸载后再安装 |
 
-正式版发布后请对照 `SHA256SUMS.txt` 校验完整性。切勿为运行预览包而全局关闭 Gatekeeper、SmartScreen、系统安全扫描或防火墙。
+安装前请对照 `SHA256SUMS.txt` 校验文件完整性。切勿为运行未签名或 ad-hoc 构建而全局关闭 Gatekeeper、SmartScreen、系统安全扫描或防火墙。
 
 <details>
-<summary><strong>未签名 / ad-hoc 预览包首次启动单应用放行指南（macOS 15+ / Windows 11 / Android）</strong></summary>
+<summary><strong>macOS 15+ ad-hoc / Windows 11 未签名 / Android 侧载单应用放行指南</strong></summary>
 
-请仅通过系统自带的单应用放行流程启动预览构建，**保持全局安全防护开启**：
+请仅通过系统自带的单应用放行流程完成首次启动或侧载安装，**保持全局安全防护开启**：
 
-- **macOS 15+**：打开 `.dmg` 并将 `AgentMonitor.app` 拖入 `/Applications`（应用程序）后启动一次；若弹出 Gatekeeper 提示，先点 **完成（Done）**，再打开 **系统设置 → 隐私与安全性 → 安全性**，在 `AgentMonitor` 条目旁点击 **仍要打开（Open Anyway）**。
-- **Windows 11**：若 Microsoft Defender SmartScreen 提示，点击 **更多信息（More info）→ 仍要运行（Run anyway）**。
-- **Android / HyperOS**：安装预览版 `app-debug.apk` 时，仅允许当前浏览器或文件管理器安装未知来源应用，并保持系统安全扫描开启；日后切换正式签名 Release APK 需先卸载预览版。
+- **macOS 15+（ad-hoc）**：打开 `AgentMonitor-0.11.0-macos-arm64.dmg` 并将 `AgentMonitor.app` 拖入 `/Applications`（应用程序）后启动一次；若弹出 Gatekeeper 提示，先点 **完成（Done）**，再打开 **系统设置 → 隐私与安全性 → 安全性**，在 `AgentMonitor` 条目旁点击 **仍要打开（Open Anyway）**。
+- **Windows 11（未签名）**：若运行 `AgentMonitor-0.11.0-windows-x64-setup.exe` 或便携包时弹出 Microsoft Defender SmartScreen 提示，点击 **更多信息（More info）→ 仍要运行（Run anyway）**。
+- **Android / HyperOS（侧载）**：安装 `AgentMonitor-v0.11.0-release.apk` 时，仅允许当前浏览器或文件管理器安装未知来源应用，并保持系统安全扫描开启；若此前装过旧 CI 预览 `app-debug.apk`，需先卸载旧预览包再安装正式签名包。
 
 </details>
 
@@ -90,7 +90,7 @@
 
 - **严格单向只读**：本地观察 Hook 恒定中性返回 `{}`；内嵌局域网服务与可选远程中继均对控制端点返回 `403 READ_ONLY_V1`，手机配对层直接拒绝写入凭据 `amc_*`。
 - **局域网证书固定与可撤销配对**：每台电脑持有独立 ECDSA P-256 身份与 SPKI SHA-256 证书固定，配对码 5 分钟有效且单次消费（`v=2`），按手机独立签发查看凭据并支持即时撤销（活动 WebSocket 立即以 `1008` 断开）。
-- **最小权限与密钥隔离**：Android 源码精确 **7** 项权限（Debug 与 Release 合并 APK 均为精确 **10** 项），`CAMERA` 仅在离线扫码时按需申请，严格**零 `ACCESS_LOCAL_NETWORK`**、零 GMS；手机凭据存入 Android Keystore，macOS ad-hoc 预览包采用经校验的 `0600` 本地密钥存储，覆盖升级不丢配对且无 Keychain 锁死。
+- **最小权限与密钥隔离**：Android 源码精确 **7** 项权限（Debug 与 Release 合并 APK 均为精确 **10** 项），`CAMERA` 仅在离线扫码时按需申请，严格**零 `ACCESS_LOCAL_NETWORK`**、零 GMS；手机凭据存入 Android Keystore，macOS ad-hoc 签名构建采用经校验的 `0600` 本地密钥存储，覆盖升级不丢配对且无 Keychain 锁死。
 - **独立队列与停服围栏**：局域网与远程中继各自维护独立 `profiles/<id>/outbox.sqlite` 队列并在切换时执行排空围栏；点击停止监控或退出时立即置 `collection_enabled = false`，后续 Hook 直接中性返回不入队。
 
 ---

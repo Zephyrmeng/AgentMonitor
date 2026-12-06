@@ -36,26 +36,26 @@ All screenshots below use **synthetic demo data** only — no private repository
 
 ## Download
 
-> **Pre-release status (`v0.11.0`)**: Work is currently preparing on branch `feat/desktop-lan-v0.11` and has **not yet been merged to `main` or tagged as `v0.11.0`**. The public [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) page has no binary assets yet (`v0.10.2` is the source baseline on `main`). Multi-platform preview builds are produced by CI workflows (**downloading GitHub Actions Artifacts requires signing in to GitHub**); formal multi-platform Releases via `.github/workflows/release.yml` will be published after merging to `main` and tagging `v0.11.0`.
+Download the official `v0.11.0` packages for macOS, Windows, and Android directly from [GitHub Releases (`v0.11.0`)](https://github.com/Zephyrmeng/AgentMonitor/releases/latest), and verify every download against the attached `SHA256SUMS.txt` (published alongside `LICENSE`, `THIRD_PARTY_NOTICES.md`, `macos-signature.txt`, and platform-specific `LGPL_CORRESPONDING_SOURCES-*.txt`).
 
 > **UI language note (`v0.11.0`)**: Both the desktop and Android clients currently ship with a **Simplified Chinese (`zh-CN`) UI**; bilingual localization is planned for `v0.12.0`. Control names below pair English descriptions with their exact Chinese UI labels (e.g., `开启监控 (Start Monitoring)`).
 
-| Platform | Target | Package | Status & Signing |
+| Platform | Target | Official Release Asset | Status & Signing |
 | --- | --- | --- | --- |
 | **macOS** | Apple Silicon (`arm64`) | `AgentMonitor-0.11.0-macos-arm64.dmg` | Real-device verified on Apple Silicon & CI `macos-15`; **ad-hoc signed** (Developer ID signing & Apple notarization pending credentials) |
-| **Windows** | Windows 11 (`x64`) | `AgentMonitor-0.11.0-windows-x64-setup.exe` & portable `.zip` | Built & smoke-tested on CI `windows-latest`; **unsigned** (Authenticode certificate & physical Windows 11 interactive check pending) |
-| **Android** | Android 13–17 (API 33–37) | `app-debug.apk` (CI preview) / `app-release.apk` (`v0.11.0`, `versionCode = 20`) | Preview APK (`agentmonitor-android-debug`) uploaded by CI (debug-signed; switching to signed Release APK later requires uninstall/reinstall). Signed Release APK pending maintainer signing on [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) |
+| **Windows** | Windows 11 (`x64`) | `AgentMonitor-0.11.0-windows-x64-setup.exe` & `AgentMonitor-0.11.0-windows-x64-portable.zip` | Built & smoke-tested on CI `windows-latest`; **unsigned** (Authenticode certificate & physical Windows 11 manual interactive check pending) |
+| **Android** | Android 13–17 (API 33–37) | `AgentMonitor-v0.11.0-release.apk` (`versionCode = 20`) | **Signed Release APK** published on [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) (verifiable with `apksigner`, SHA-256 cert `bf734aa4cd17267c3772670e0b6a3ba3bbe3463bc254abfbe3b56720c417609a`); uninstall any older CI preview `app-debug.apk` first before installing |
 
-Verify published release assets against `SHA256SUMS.txt` once tagged. Never disable Gatekeeper, SmartScreen, system security scanning, or firewalls globally to run preview builds.
+Always verify downloaded assets against `SHA256SUMS.txt` before installing. Never disable Gatekeeper, SmartScreen, system security scanning, or firewalls globally to run unsigned or ad-hoc builds.
 
 <details>
-<summary><strong>First-launch guide for unsigned / ad-hoc preview builds (macOS 15+, Windows 11, Android / HyperOS)</strong></summary>
+<summary><strong>First-launch single-app allow guide (macOS 15+ ad-hoc / Windows 11 unsigned / Android sideloading)</strong></summary>
 
 Allow only this single app through your OS's standard prompt while keeping global protections enabled:
 
-- **macOS 15+**: Mount the `.dmg`, drag `AgentMonitor.app` to `/Applications`, and launch it once. When Gatekeeper alerts, click **Done / 完成**, then open **System Settings → Privacy & Security → Security** and click **Open Anyway / 仍要打开** for `AgentMonitor`.
-- **Windows 11**: If Microsoft Defender SmartScreen prompts on the preview installer, click **More info / 更多信息 → Run anyway / 仍要运行**.
-- **Android / HyperOS**: When installing preview `app-debug.apk`, allow unknown-app installation only for your browser or file manager while keeping system security scanning on. Switching later to the signed Release APK requires uninstalling the preview build first.
+- **macOS 15+ (ad-hoc)**: Mount `AgentMonitor-0.11.0-macos-arm64.dmg`, drag `AgentMonitor.app` to `/Applications`, and launch it once. When Gatekeeper alerts, click **Done / 完成**, then open **System Settings → Privacy & Security → Security** and click **Open Anyway / 仍要打开** for `AgentMonitor`.
+- **Windows 11 (unsigned)**: If Microsoft Defender SmartScreen prompts on `AgentMonitor-0.11.0-windows-x64-setup.exe` or the portable package, click **More info / 更多信息 → Run anyway / 仍要运行**.
+- **Android / HyperOS (sideloading)**: When installing `AgentMonitor-v0.11.0-release.apk`, allow unknown-app installation only for your browser or file manager while keeping system security scanning on. If you previously installed an older CI preview `app-debug.apk`, uninstall it first before installing the signed Release APK.
 
 </details>
 
@@ -90,7 +90,7 @@ No cloud account, Python runtime, Git checkout, or terminal commands are needed 
 
 - **Strictly one-way & read-only**: Local observation hooks always return neutral `{}`; both the embedded LAN server and optional remote relay reject command endpoints with `403 READ_ONLY_V1`, and Android rejects write-scoped `amc_*` collector tokens during pairing.
 - **SPKI-pinned LAN identity & revocable pairing**: Each computer holds a persistent ECDSA P-256 identity with SPKI SHA-256 certificate pinning, 5-minute single-use pairing offers (`v=2`), and per-phone viewer tokens revocable immediately (active WebSocket closes with `1008`).
-- **Least-privilege permissions & isolated secrets**: Android declares exact **7** manifest permissions (**10** merged in Debug & Release APKs), requests `CAMERA` strictly on demand for offline QR decoding, requests **zero `ACCESS_LOCAL_NETWORK`** and **zero GMS**, and stores phone credentials in Android Keystore. On macOS, ad-hoc preview builds persist local keys with verified `0600` permissions so drag-and-drop upgrades keep pairings without Keychain CDHash lockout.
+- **Least-privilege permissions & isolated secrets**: Android declares exact **7** manifest permissions (**10** merged in Debug & Release APKs), requests `CAMERA` strictly on demand for offline QR decoding, requests **zero `ACCESS_LOCAL_NETWORK`** and **zero GMS**, and stores phone credentials in Android Keystore. On macOS, ad-hoc signed builds persist local keys with verified `0600` permissions so drag-and-drop upgrades keep pairings without Keychain CDHash lockout.
 - **Profile-isolated queues & fenced stop/switch**: LAN and Remote Relay maintain separate `profiles/<id>/outbox.sqlite` queues with drain fencing during mode switches; clicking Stop or Quit immediately sets `collection_enabled = false` so hooks drop events cleanly.
 
 ---
