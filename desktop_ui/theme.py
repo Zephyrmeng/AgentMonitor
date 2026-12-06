@@ -444,25 +444,53 @@ def apply_theme(app: QApplication, theme: str) -> SoftGlassPalette:
     return p
 
 
+def _round_pen(color: str, width: float) -> QPen:
+    return QPen(QColor(color), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+
+
+def _pulse_path(start: tuple[float, float], segs: tuple[tuple, ...], end: tuple[float, float]) -> QPainterPath:
+    path = QPainterPath(QPointF(*start))
+    for lx, ly, cx, cy, ex, ey in segs:
+        path.lineTo(lx, ly)
+        path.quadTo(cx, cy, ex, ey)
+    path.lineTo(*end)
+    return path
+
+
+_MONO_PULSE = ((6.1, 13.1, 7.1, 13.1, 7.6, 12.0), (8.9, 9.1, 9.6, 7.6, 10.3, 9.1), (13.1, 16.1, 13.8, 17.6, 14.5, 16.1), (15.8, 14.2, 16.3, 13.1, 17.4, 13.1))
+_COLOR_PULSE = ((41.2, 55.3, 43.6, 55.3, 44.8, 53.1), (47.8, 47.1, 49.5, 43.7, 51.1, 47.2), (56.9, 63.4, 58.5, 66.9, 60.2, 63.5), (63.2, 57.5, 64.4, 55.3, 66.8, 55.3))
+
+
 def pulse_icon(template: bool = False) -> QIcon:
     icon = QIcon()
-    for size in (20, 40, 64, 128):
+    sizes = (16, 18, 20, 32, 36, 40) if template else (16, 20, 24, 32, 48, 64, 128, 256)
+    for size in sizes:
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.scale(size / 32, size / 32)
-        stroke_color = QColor("#111111" if template else "#1455C8")
-        painter.setPen(QPen(stroke_color, 2.5))
-        painter.drawEllipse(QRectF(3, 3, 26, 26))
-        pen = painter.pen()
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        pulse = QPainterPath(QPointF(7, 17))
-        for x, y in ((12, 17), (14, 12), (17, 21), (19, 15), (22, 17), (25, 17)):
-            pulse.lineTo(x, y)
-        painter.drawPath(pulse)
+        if template:
+            painter.scale(size / 24.0, size / 24.0)
+            painter.setPen(_round_pen("#111111", 2.0))
+            for start, span in ((124, 28), (79, 22), (28, 28)):
+                painter.drawArc(QRectF(3.4, 3.5, 17.2, 17.2), start * 16, span * 16)
+            painter.setPen(_round_pen("#111111", 2.1))
+            painter.drawPath(_pulse_path((2.8, 13.1), _MONO_PULSE, (21.2, 13.1)))
+            painter.setPen(_round_pen("#111111", 2.0))
+            painter.drawLine(QPointF(9.9, 19.7), QPointF(14.1, 19.7))
+        else:
+            painter.scale(size / 72.0, size / 72.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#323548"))
+            painter.drawRoundedRect(QRectF(2.0, 2.0, 68.0, 68.0), 17.0, 17.0)
+            painter.translate(36.0, 36.0); painter.scale(0.79, 0.79); painter.translate(-54.0, -54.0)
+            for color, start, span in (("#579DF8", 126, 28), ("#F6A641", 79, 22), ("#4BCE8B", 26, 28)):
+                painter.setPen(_round_pen(color, 5.3))
+                painter.drawArc(QRectF(33.4, 33.3, 41.2, 41.2), start * 16, span * 16)
+            painter.setPen(_round_pen("#FFFFFF", 5.2))
+            painter.drawPath(_pulse_path((35.0, 55.3), _COLOR_PULSE, (73.0, 55.3)))
+            painter.setPen(_round_pen("#7D86A3", 4.3))
+            painter.drawLine(QPointF(49.55, 72.65), QPointF(58.45, 72.65))
         painter.end()
         icon.addPixmap(pixmap)
     icon.setIsMask(template)

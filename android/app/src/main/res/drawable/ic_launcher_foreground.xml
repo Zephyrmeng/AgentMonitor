@@ -3,36 +3,33 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Adaptive icon visible viewport is centered 72x72; scale by 0.67 so optical ratio matches 1:1 preview. -->
-    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.67" android:scaleY="0.67">
+    <!-- Adaptive icon visible viewport is centered 72x72; 0.84 scale gives balanced optical margin. -->
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.84" android:scaleY="0.84">
         <path
-            android:pathData="M54,24.5 A29.5,29.5 0 1,1 54,83.5 A29.5,29.5 0 1,1 54,24.5 Z"
-            android:fillColor="#1D2133" />
-        <path
-            android:pathData="M33.2,50.5 A21.2,21.2 0 0,1 44.2,35.2"
-            android:strokeColor="#58A6FF"
-            android:strokeWidth="3.2"
+            android:pathData="M35.48,44.87 A20.60,20.60 0 0,1 41.89,37.23"
+            android:strokeColor="#579DF8"
+            android:strokeWidth="5.3"
             android:strokeLineCap="round" />
         <path
-            android:pathData="M49.2,33.4 A21.2,21.2 0 0,1 58.8,33.4"
-            android:strokeColor="#F5A54A"
-            android:strokeWidth="3.2"
+            android:pathData="M50.07,33.68 A20.60,20.60 0 0,1 57.93,33.68"
+            android:strokeColor="#F6A641"
+            android:strokeWidth="5.3"
             android:strokeLineCap="round" />
         <path
-            android:pathData="M63.8,35.2 A21.2,21.2 0 0,1 74.8,50.5"
-            android:strokeColor="#4CD08E"
-            android:strokeWidth="3.2"
+            android:pathData="M66.11,37.23 A20.60,20.60 0 0,1 72.52,44.87"
+            android:strokeColor="#4BCE8B"
+            android:strokeWidth="5.3"
             android:strokeLineCap="round" />
         <path
-            android:pathData="M36.5,56 H44.2 L49.2,44.5 L58.8,66.5 L63.8,56 H71.5"
+            android:pathData="M35.0,55.3 L41.2,55.3 Q43.6,55.3 44.8,53.1 L47.8,47.1 Q49.5,43.7 51.1,47.2 L56.9,63.4 Q58.5,66.9 60.2,63.5 L63.2,57.5 Q64.4,55.3 66.8,55.3 L73.0,55.3"
             android:strokeColor="#FFFFFF"
-            android:strokeWidth="3.0"
+            android:strokeWidth="5.2"
             android:strokeLineCap="round"
             android:strokeLineJoin="round" />
         <path
-            android:pathData="M48.9,73.9 H59.1"
-            android:strokeColor="#7E8AA4"
-            android:strokeWidth="2.8"
+            android:pathData="M49.55,72.65 H58.45"
+            android:strokeColor="#7D86A3"
+            android:strokeWidth="4.3"
             android:strokeLineCap="round" />
     </group>
 </vector>
