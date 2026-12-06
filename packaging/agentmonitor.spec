@@ -43,11 +43,16 @@ analysis = Analysis(
 analysis.scripts = [row for row in analysis.scripts if row[0] != "pyi_rth_pyside6"]
 pyz = PYZ(analysis.pure)
 mac = sys.platform == "darwin"
+win = sys.platform == "win32"
+mac_icon = root / "packaging/assets/AgentMonitor.icns"
+win_icon = root / "packaging/assets/AgentMonitor.ico"
 identity = os.environ.get("AGENT_MONITOR_CODESIGN_IDENTITY") if mac else None
 options = dict(exclude_binaries=True, console=False, upx=False,
                target_arch="arm64" if mac else None, codesign_identity=identity)
-app = EXE(pyz, analysis.scripts, [], name="AgentMonitor", **options)
+app = EXE(pyz, analysis.scripts, [], name="AgentMonitor",
+          icon=str(win_icon) if win else None, **options)
 helper = EXE(pyz, analysis.scripts, [], name="agent-monitor-hook", **options)
 bundle = COLLECT(app, helper, analysis.binaries, analysis.datas, name="AgentMonitor", upx=False)
 if mac:
-    BUNDLE(bundle, name="AgentMonitor.app", bundle_identifier="dev.agentmonitor.desktop")
+    BUNDLE(bundle, name="AgentMonitor.app", icon=str(mac_icon),
+           bundle_identifier="dev.agentmonitor.desktop")

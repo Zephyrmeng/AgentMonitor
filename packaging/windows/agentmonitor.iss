@@ -25,16 +25,21 @@ WizardStyle=modern
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll,*.pyd
 RestartApplications=no
+SetupIconFile=..\assets\AgentMonitor.ico
 UninstallDisplayIcon={app}\AgentMonitor.exe
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\AgentMonitor"; Filename: "{app}\AgentMonitor.exe"
+Name: "{autodesktop}\AgentMonitor"; Filename: "{app}\AgentMonitor.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\AgentMonitor.exe"; Description: "Open AgentMonitor"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "{app}\AgentMonitor.exe"; Description: "Open AgentMonitor"; Flags: postinstall nowait skipifsilent
 
 [Code]
 var

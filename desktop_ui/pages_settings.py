@@ -2,24 +2,36 @@
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QFormLayout, QHBoxLayout, QLineEdit, QMessageBox,
+    QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit,
 )
 
-from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.controls import SoftGlassComboBox, SoftGlassSwitch
+from desktop_ui.ipc_transport import Endpoint
+from desktop_ui.motion import AnimatedCollapsible
 from desktop_ui.widgets import button, card, diagnostic_text, label, page, section_header
 
 
 RELEASES = "https://github.com/Zephyrmeng/AgentMonitor/releases"
+REMOTE_PROBE_ERRORS = {
+    "The relay did not accept the collector credential for V1 events.":
+        "连接测试未通过：远程中继拒绝了写入凭据，请核对写入凭据（amc_*）。",
+    "The relay did not accept the viewer credential.":
+        "连接测试未通过：远程中继拒绝了查看凭据，请核对只读查看凭据（amv_*）。",
+    "Could not reach the relay. Verify the endpoint and HTTPS configuration.":
+        "连接测试未通过：无法访问远程中继，请检查 HTTPS 地址、端口与证书配置。",
+}
 
 
 class SettingsPage:
-    def __init__(self, perform):
+    def __init__(self, perform, on_toggle_diagnostics=None):
         self.perform = perform
-        self.widget, layout = page("设置", "管理桌面应用、远程自托管连接与旧安装迁移。", chip_text="桌面配置")
+        self._on_toggle_diagnostics = on_toggle_diagnostics or (lambda _: None)
+        self.widget, layout = page("设置", "管理桌面应用、远程自托管连接与维护诊断。", chip_text="桌面配置")
         self._settings = None
-        self._plan = None
-        self._migration_id = None
+        self._active_profile_id = None
+        self._remote_profile = None
+        self._echoed_endpoint = ""
+        self._just_saved_remote_id = None
         self.feedback = label("", style="muted")
         self.feedback.hide()
         layout.addWidget(self.feedback)
@@ -68,27 +80,18 @@ class SettingsPage:
         self.remote_feedback = label("", style="muted")
         self.remote_feedback.hide()
         remote_box.addWidget(self.remote_feedback)
-        layout.addWidget(remote_card)
 
-        layout.addLayout(section_header("迁移旧的手工安装"))
-        migration_card, migration_box = card(spacing=10)
-        self.migration_status = label("先检测旧安装，再预览计划。迁移会先保存备份。", style="muted")
-        migration_box.addWidget(self.migration_status)
-        mig_row1 = QHBoxLayout()
-        mig_row1.setSpacing(8)
-        mig_row1.addWidget(button("检测旧安装", self.detect), stretch=1)
-        self.preview = button("预览计划", self.plan)
-        self.preview.setEnabled(False)
-        mig_row1.addWidget(self.preview, stretch=1)
-        migration_box.addLayout(mig_row1)
-        mig_row2 = QHBoxLayout()
-        mig_row2.setSpacing(8)
-        self.apply = button("备份并迁移", self.migrate, primary=True)
-        self.apply.setEnabled(False)
-        mig_row2.addWidget(self.apply, stretch=1)
-        mig_row2.addWidget(button("回滚迁移", self.rollback), stretch=1)
-        migration_box.addLayout(mig_row2)
-        layout.addWidget(migration_card)
+        remote_actions = QHBoxLayout()
+        remote_actions.setSpacing(8)
+        self.switch_remote_btn = button("立即切换为远程中继", self._switch_to_remote)
+        self.switch_remote_btn.hide()
+        self.delete_remote_btn = button("删除此远程配置", self._confirm_delete_remote, danger=True)
+        self.delete_remote_btn.hide()
+        remote_actions.addWidget(self.switch_remote_btn)
+        remote_actions.addWidget(self.delete_remote_btn)
+        remote_actions.addStretch()
+        remote_box.addLayout(remote_actions)
+        layout.addWidget(remote_card)
 
         layout.addLayout(section_header("维护与诊断"))
         maint_card, maint_box = card(spacing=10)
@@ -105,6 +108,18 @@ class SettingsPage:
         self.diagnostic_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.diagnostic_path.hide()
         maint_box.addWidget(self.diagnostic_path)
+
+        self.drawer = button("▸ 诊断信息 / Diagnostics", self._on_toggle_diagnostics)
+        self.drawer.setProperty("drawer", True)
+        self.drawer.setCheckable(True)
+        maint_box.addWidget(self.drawer)
+        self.diagnostics = QPlainTextEdit()
+        self.diagnostics.setReadOnly(True)
+        self.diagnostics.setAccessibleName("诊断信息")
+        self.diagnostics.setMaximumHeight(180)
+        self.diag_collapse = AnimatedCollapsible(self.diagnostics, max_expanded_height=180, parent=self.widget)
+        maint_box.addWidget(self.diag_collapse)
+
         maint_box.addWidget(label("在 macOS 上，直接把应用移到废纸篓不会清理 Agent 接入。", style="muted"))
         maint_box.addWidget(button("卸载前清理接入与后台配置", self.cleanup, danger=True))
         layout.addWidget(maint_card)
@@ -130,6 +145,32 @@ class SettingsPage:
             self.theme.setCurrentIndex(max(0, index))
         if not self.display_name.isModified():
             self.display_name.setText(settings.get("display_name") or "")
+
+    def render_profiles(self, data):
+        self._active_profile_id = data.get("active_profile_id")
+        remotes = [item for item in data.get("profiles", []) if item.get("mode") == "remote" and item.get("profile_id")]
+        active_remote = next((item for item in remotes if item["profile_id"] == self._active_profile_id), None)
+        chosen = active_remote or (
+            next((item for item in remotes if item["profile_id"] == self._just_saved_remote_id), None)
+            if self._just_saved_remote_id else None
+        ) or (remotes[0] if remotes else None)
+        self._remote_profile = chosen
+        if chosen and not self.endpoint.hasFocus() and not self.endpoint.isModified():
+            saved_origin = chosen.get("endpoint") or ""
+            if not self.endpoint.text().strip() or self.endpoint.text().strip() == self._echoed_endpoint:
+                self.endpoint.setText(saved_origin)
+                self._echoed_endpoint = saved_origin
+        self.delete_remote_btn.setVisible(chosen is not None)
+        target_switch = self._just_saved_remote_id or (chosen["profile_id"] if chosen else None)
+        self.switch_remote_btn.setVisible(
+            bool(self._just_saved_remote_id and target_switch and target_switch != self._active_profile_id)
+        )
+
+    def focus_remote_form(self, *, focus_viewer: bool = False):
+        if focus_viewer and self.endpoint.text().strip():
+            self.viewer_token.setFocus()
+        else:
+            self.endpoint.setFocus()
 
     def _save_autostart(self):
         value = self.autostart.isChecked()
@@ -158,65 +199,92 @@ class SettingsPage:
         self.perform(Endpoint.SAVE_SETTINGS, body=setting, on_success=saved)
 
     def _save_remote(self):
-        body = {"endpoint": self.endpoint.text().strip(), "write_token": self.write_token.text()}
-        if not body["endpoint"] or not body["write_token"]:
+        endpoint = self.endpoint.text().strip()
+        writer = self.write_token.text()
+        viewer = self.viewer_token.text()
+        if not endpoint or not writer:
             self._set_remote_feedback("请填写服务地址和写入凭据。")
             return
-        if self.viewer_token.text():
-            body["viewer_token"] = self.viewer_token.text()
+        if writer.lower().startswith(("amv_", "amv1-")) or (
+            viewer and (viewer == writer or viewer.lower().startswith(("amc_", "amc1-")))
+        ):
+            self._set_remote_feedback("凭据类型不匹配：写入凭据（amc_*）与只读查看凭据（amv_*）须区分填写且不可相同。")
+            return
+        body = {"endpoint": endpoint, "write_token": writer}
+        if viewer:
+            body["viewer_token"] = viewer
 
         def saved(result):
             if result.get("ok") is not True:
-                self._set_remote_feedback("连接测试未通过，请检查地址和凭据。")
-                return
-            self._set_remote_feedback("连接测试通过，配置已保存。可在「手机与连接」中切换。")
-            self.write_token.clear()
-            self.viewer_token.clear()
-
-        self.perform(Endpoint.REMOTE, body=body, on_success=saved,
-                     on_error=lambda: self._set_remote_feedback("连接测试失败，请查看窗口上方的提示。"))
-
-    def detect(self):
-        def detected(result):
-            self._plan = None
-            migration = result.get("migration")
-            if isinstance(migration, dict):
-                self._migration_id = migration.get("profile_id")
-            self.apply.setEnabled(False)
-            self.preview.setEnabled(result.get("detected") is True)
-            self.migration_status.setText("检测完成，可以预览计划。" if self.preview.isEnabled()
-                                          else "没有发现可迁移的旧安装。")
-        self.perform(Endpoint.MIGRATION_DETECT, on_success=detected)
-
-    def plan(self):
-        self._preview_plan()
-
-    def _preview_plan(self, confirmed=False):
-        self._plan = None
-        self.apply.setEnabled(False)
-
-        def preview(result):
-            self._plan = result
-            if result.get("requires_confirmation") and not confirmed:
-                self.migration_status.setText("请先停止旧的手工安装，再继续预览。")
-                self._confirmed(
-                    "确认已停止旧安装",
-                    "请停止旧的手工发送程序，并关闭它的登录启动。确认已经完成这两项操作？",
-                    lambda: self._preview_plan(confirmed=True),
+                detail = str(result.get("detail") or "")
+                self._set_remote_feedback(
+                    REMOTE_PROBE_ERRORS.get(detail, "连接测试未通过，请检查服务地址和凭据。")
                 )
                 return
-            self.apply.setEnabled(result.get("can_apply") is True and bool(result.get("plan_id")))
-            if self.apply.isEnabled():
-                self.migration_status.setText(
-                    "迁移会备份旧配置和待发送活动，将副本导入新的远程连接，并保留旧数据以便回滚。"
-                    "请在「状态」中停止桌面监控后再继续。详细计划可在诊断信息中查看。")
+            saved_id = result.get("profile_id")
+            self._just_saved_remote_id = saved_id
+            self._echoed_endpoint = endpoint
+            if saved_id and self._remote_profile is None:
+                self._remote_profile = {"profile_id": saved_id, "endpoint": endpoint}
+            self.endpoint.setModified(False)
+            self.write_token.clear()
+            self.viewer_token.clear()
+            self.delete_remote_btn.setVisible(bool(saved_id))
+            if saved_id and saved_id != self._active_profile_id:
+                self.switch_remote_btn.show()
+                self._set_remote_feedback("连接测试通过，远程配置已保存。可点击下方「立即切换为远程中继」。")
             else:
-                self.migration_status.setText("当前计划无法执行，请展开诊断信息查看原因。")
+                self.switch_remote_btn.hide()
+                self._set_remote_feedback("连接测试通过，远程配置已更新。")
 
-        self.perform(Endpoint.MIGRATION_PLAN, body={"confirm_manual_stopped": confirmed}, on_success=preview)
+        def failed(*args):
+            err = args[0] if args else None
+            if getattr(err, "code", "") == "invalid_request":
+                self._set_remote_feedback("服务地址或凭据格式无效：请填写 https:// 域名，并区分写入凭据与只读查看凭据。")
+            else:
+                self._set_remote_feedback("连接测试失败，请查看窗口上方的提示。")
+
+        self.perform(Endpoint.REMOTE, body=body, on_success=saved, on_error=failed)
+
+    def _switch_to_remote(self):
+        target = self._just_saved_remote_id or (self._remote_profile or {}).get("profile_id")
+        if not target:
+            return
+
+        def switched(_):
+            self._just_saved_remote_id = None
+            self.switch_remote_btn.hide()
+            self._set_remote_feedback("已切换为远程中继。若已保存查看凭据，可在「手机与连接」生成配对二维码。")
+
+        self.perform(Endpoint.PROFILE_SWITCH, body={"profile_id": target}, on_success=switched)
+
+    def _confirm_delete_remote(self):
+        target = (self._remote_profile or {}).get("profile_id")
+        if not target:
+            return
+        origin = (self._remote_profile or {}).get("endpoint") or "当前远程中继"
+        self._confirmed(
+            "删除此远程配置",
+            f"确认删除「{origin}」的远程配置与本地保存的凭据？若当前正在使用远程中继，将自动停止远程投递并切回局域网模式。",
+            lambda: self._delete_remote(target),
+        )
+
+    def _delete_remote(self, profile_id: str):
+        def deleted(_):
+            self._just_saved_remote_id = None
+            self._remote_profile = None
+            self._echoed_endpoint = ""
+            self.endpoint.setModified(False)
+            self.endpoint.clear()
+            self.switch_remote_btn.hide()
+            self.delete_remote_btn.hide()
+            self._set_remote_feedback("已删除远程中继配置，当前连接方式已安全切回局域网。")
+
+        self.perform(Endpoint.PROFILE_DELETE, item=profile_id, on_success=deleted)
 
     def _confirmed(self, title, message, action):
         dialog = QMessageBox(self.widget)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setWindowTitle(title)
         dialog.setText(message)
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
@@ -224,31 +292,6 @@ class SettingsPage:
         dialog.finished.connect(lambda result: action() if result == QMessageBox.StandardButton.Yes else None)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
-
-    def migrate(self):
-        def apply():
-            plan_id = (self._plan or {}).get("plan_id")
-            if plan_id:
-                self.perform(Endpoint.MIGRATION_APPLY, body={"plan_id": plan_id}, on_success=migrated)
-
-        def migrated(result):
-            self._migration_id = result.get("migration_id") or result.get("backup_id")
-            self._plan = None
-            self.apply.setEnabled(False)
-            self.preview.setEnabled(False)
-            self.migration_status.setText("迁移完成，已保留备份。")
-        self._confirmed("备份并迁移", "确认按预览计划备份和迁移旧安装？", apply)
-
-    def rollback(self):
-        def rollback():
-            body = {"migration_id": self._migration_id} if self._migration_id else {}
-            self.perform(Endpoint.MIGRATION_ROLLBACK, body=body, on_success=rolled_back)
-
-        def rolled_back(_):
-            self.apply.setEnabled(False)
-            self.preview.setEnabled(False)
-            self.migration_status.setText("回滚完成。重新检测可查看当前安装。")
-        self._confirmed("回滚迁移", "确认使用备份还原旧安装？", rollback)
 
     def check_updates(self):
         self.perform(Endpoint.UPDATES, on_success=self._show_updates)
@@ -278,5 +321,5 @@ class SettingsPage:
     def cleanup(self):
         def cleanup():
             self.perform(Endpoint.CLEANUP, on_success=lambda _: self._set_feedback(
-                "清理流程已完成，请在诊断信息中查看详情。"))
+                "清理流程已完成，可在上方诊断信息中查看详情。"))
         self._confirmed("卸载前清理", "移除 Agent 接入和登录后台配置，并保留本地数据。确认继续？", cleanup)

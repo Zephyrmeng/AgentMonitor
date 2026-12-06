@@ -83,10 +83,10 @@ class UiAppearanceAndSampleTest {
         )
         val zone = ZoneId.of("Asia/Shanghai")
         val yesterday = LocalDate.of(2026, 12, 4)
-        for ((day, expected) in listOf(yesterday to "截至 23:58 · Mac 23:57",
-            yesterday.plusDays(1) to "截至 12-04 23:58 · Mac 12-04 23:57")) {
+        for ((day, expected) in listOf(yesterday to "截至 23:58 · 电脑 23:57",
+            yesterday.plusDays(1) to "截至 12-04 23:58 · 电脑 12-04 23:57")) {
             assertEquals(expected, DisplayMapper.dualTimeLine(snapshot.dataAsOf, snapshot.macLastSeenAt, zone, day))
-            val widgetLine = expected.replace("截至", "数据").replace("Mac", "心跳")
+            val widgetLine = expected.replace("截至", "数据").replace("电脑", "心跳")
             val times = widgetTimes(snapshot, zone, day)
             assertEquals(widgetLine, times.together(false))
             assertEquals(widgetLine.split(" · "), listOf(times.dataLabel(false), times.macLabel(false)))
@@ -346,7 +346,7 @@ class UiAppearanceAndSampleTest {
             )
             val online = transport == TransportState.CONNECTED && link == LinkHealth.ONLINE
             assertEquals((if (preview) "样张 · " else "") + title, content.title)
-            assertEquals((if (online) "Mac 在线 · " else "") + "18:00 同步", content.subText)
+            assertEquals((if (online) "电脑在线 · " else "") + "18:00 同步", content.subText)
             val state = if (online) "待审批" else "上次待审批"
             val symbol = if (online) "▲" else "○"
             assertEquals("$symbol $state · 核验首页主结论与暗色对比度 · Agent Monitor", content.focusLine.text)

@@ -1,5 +1,9 @@
 # macOS Collector & Client Setup Guide
 
+> [!IMPORTANT]
+> **Regular macOS and Windows users should install the Agent Monitor desktop app from the [README](../README.md#download) ([简体中文](../README.zh-CN.md#下载安装)) instead.**
+> This manual CLI / LaunchAgent guide is only for headless or custom developer setups. **Do NOT run this manual collector alongside `AgentMonitor.app` on the same machine** — running both simultaneously causes duplicate collectors and duplicate event delivery.
+
 This guide covers setting up the **strictly read-only** macOS collector (shared by Claude Code, Codex, and Antigravity), terminal QR pairing (compatible with in-app offline QR scanning or system scanners), optional read-only Agent hooks, and local Android builds.
 
 > **Security notice**: Collector hooks only observe lifecycle events and return neutral `{}`. They never approve, reject, or interrupt any running coding agent.
@@ -88,7 +92,9 @@ printf '{"hook_event_name":"SessionStart","session_id":"smoke-01","cwd":"/tmp/de
   .venv/bin/python -IB -m collector.hook_cli claude_code "$STATE/outbox.sqlite" "$STATE/mapping.json"
 ```
 
-## 3. Terminal Pairing QR Code (Mac → Android)
+## 3. Terminal Pairing QR Code (Headless Mac → Android)
+
+> If you use the macOS / Windows desktop app instead of this headless setup, generate the remote `v=1` QR code directly inside desktop **`手机与连接` (Devices)** after saving your remote profile — no terminal command is required.
 
 Generate a read-only `agentmonitor://pair?v=1&...` QR code directly in your terminal using your **viewer** (`amv_*`) token file (`amc_*` write tokens are rejected on both Mac and Android). Agent Monitor Android supports **on-demand offline in-app QR scanning** (CameraX + ZXing Core, Apache-2.0, zero GMS — `CAMERA` is requested only when you tap **Open Camera to Scan QR**), and still lets you scan with your phone's system scanner or paste the URI manually without granting camera permission:
 

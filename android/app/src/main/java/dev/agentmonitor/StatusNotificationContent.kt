@@ -238,7 +238,7 @@ private fun notificationSubtitle(snapshot: MonitorSnapshot?, link: LinkHealth, z
         DisplayMapper.instant(snapshot?.dataAsOf)?.atZone(zone)?.toLocalDate() ==
         DisplayMapper.instant(snapshot?.macLastSeenAt)?.atZone(zone)?.toLocalDate()
     val times = if (sameDay) "$dataTime 同步" else "数据 $dataTime · 心跳 $macTime"
-    return if (link == LinkHealth.ONLINE) "Mac 在线 · $times" else times
+    return if (link == LinkHealth.ONLINE) "电脑在线 · $times" else times
 }
 
 internal fun buildStatusNotificationContent(

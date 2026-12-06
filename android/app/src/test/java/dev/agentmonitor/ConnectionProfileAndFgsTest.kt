@@ -260,6 +260,71 @@ class ConnectionProfileAndFgsTest {
         assertTrue(store.state.value.profiles.isEmpty())
     }
 
+    @Test
+    fun deleteProfileRemovesInactiveProfileCacheAndCredentialWhileProtectingActiveProfile() {
+        val storage = TestStorage()
+        val vault = TestStorage()
+        val store = profiles(storage, vault)
+        assertTrue(store.saveAndActivate(remote, remoteToken))
+        store.writeCache(remote.profileId, received("authority.remote", 3), listOf(timeline("remote.ev", 3)), durable = true)
+        val savedRemote = requireNotNull(store.state.value.active)
+        val remoteRef = requireNotNull(savedRemote.credentialRef)
+        assertNotEquals(CredentialRead.Missing, SecureCredentialStore(vault, cipher).readChecked(remoteRef))
+
+        assertTrue(store.saveAndActivate(lan, lanToken))
+        val savedLan = requireNotNull(store.state.value.active)
+        val lanRef = requireNotNull(savedLan.credentialRef)
+
+        // Active profile cannot be deleted; its credential and selection remain untouched.
+        assertFalse(store.deleteProfile(lan.profileId))
+        assertEquals(lan.profileId, store.state.value.activeProfileId)
+        assertEquals(lanToken, store.token(savedLan))
+        assertFalse(store.deleteProfile("non-existent"))
+
+        // If persistence fails while deleting an inactive profile, credential is preserved.
+        storage.failNextWrite = true
+        assertFalse(store.deleteProfile(remote.profileId))
+        assertEquals(remoteToken, store.token(savedRemote))
+
+        // Deleting inactive remote profile removes profile, cache, and credential while keeping active LAN intact.
+        assertTrue(store.deleteProfile(remote.profileId))
+        assertEquals(listOf(lan.profileId), store.state.value.profiles.map { it.profileId })
+        assertEquals(lan.profileId, store.state.value.activeProfileId)
+        assertEquals(CredentialRead.Missing, SecureCredentialStore(vault, cipher).readChecked(remoteRef))
+        assertNull(store.readCache(remote.profileId).snapshot)
+        assertNull(store.readCache(remote.profileId).receivedAt)
+        assertTrue(store.readCache(remote.profileId).timeline.isEmpty())
+        assertEquals(lanToken, SecureCredentialStore(vault, cipher).read(lanRef))
+    }
+
+    @Test
+    fun quickRemoteSwitchTargetMatchesDegradedLanPhasesOnlyWhenRemoteProfileExists() {
+        val bothLanActive = ConnectionProfiles(profiles = listOf(lan, remote), activeProfileId = lan.profileId)
+        val lanOnly = ConnectionProfiles(profiles = listOf(lan), activeProfileId = lan.profileId)
+        val remoteActive = ConnectionProfiles(profiles = listOf(lan, remote), activeProfileId = remote.profileId)
+
+        for (degraded in listOf(
+            ConnectionPhase.LEFT_LAN_NO_REMOTE,
+            ConnectionPhase.UNREACHABLE,
+            ConnectionPhase.RECONNECTING,
+            ConnectionPhase.AWAITING_AUTHORIZATION,
+            ConnectionPhase.STOPPED_TIMEOUT,
+        )) {
+            assertEquals(remote, findQuickRemoteSwitchTarget(bothLanActive, degraded))
+            assertNull(findQuickRemoteSwitchTarget(lanOnly, degraded))
+            assertNull(findQuickRemoteSwitchTarget(remoteActive, degraded))
+        }
+        for (nonSwitchPhase in listOf(
+            ConnectionPhase.CONNECTED,
+            ConnectionPhase.SYNCING,
+            ConnectionPhase.PAIRING,
+            ConnectionPhase.IDENTITY_CHANGED,
+            ConnectionPhase.CREDENTIAL_REVOKED,
+        )) {
+            assertNull(findQuickRemoteSwitchTarget(bothLanActive, nonSwitchPhase))
+        }
+    }
+
     private fun profiles(storage: TestStorage, vault: TestStorage) =
         ConnectionProfileStore(storage, SecureCredentialStore(vault, cipher))
 

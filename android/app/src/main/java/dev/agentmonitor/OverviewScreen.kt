@@ -86,6 +86,25 @@ private val collapsedProjectsSaver = listSaver<Set<String>, String>(save = { it.
 internal fun toggleCollapsedProject(collapsed: Set<String>, projectId: String): Set<String> =
     if (projectId in collapsed) collapsed - projectId else collapsed + projectId
 
+enum class LiveUpdateNoticeKind { PERMISSION_REQUIRED, DISMISSED_SESSION }
+
+internal fun resolveOverviewLiveUpdateNotice(
+    active: Boolean,
+    sampleScenario: SampleScenario,
+    persistedTrigger: LiveUpdateTrigger,
+    diagnostics: LiveUpdateDiagnostics,
+    sessionState: LiveUpdateSessionState,
+): LiveUpdateNoticeKind? {
+    if (!active || sampleScenario != SampleScenario.NONE || persistedTrigger == LiveUpdateTrigger.OFF) {
+        return null
+    }
+    return when {
+        diagnostics.apiSupported && !diagnostics.canPostPromoted -> LiveUpdateNoticeKind.PERMISSION_REQUIRED
+        sessionState.dismissGeneration > 0L -> LiveUpdateNoticeKind.DISMISSED_SESSION
+        else -> null
+    }
+}
+
 @Composable
 internal fun OverviewScreen(
     received: ReceivedSnapshot?,
@@ -107,6 +126,15 @@ internal fun OverviewScreen(
     onConnect: () -> Unit,
     onRetry: () -> Unit,
     onRun: (String) -> Unit,
+    canSwitchToRemote: Boolean = false,
+    switchingRemote: Boolean = false,
+    switchError: String? = null,
+    onSwitchRemote: () -> Unit = {},
+    onConfigureRemote: () -> Unit = {},
+    onProfileClick: (() -> Unit)? = null,
+    liveUpdateNotice: LiveUpdateNoticeKind? = null,
+    onOpenLiveUpdatePermission: () -> Unit = {},
+    onRestoreLiveUpdate: () -> Unit = {},
     onScrollCompactChange: (Boolean) -> Unit = {},
 ) {
     val snapshot = received?.snapshot
@@ -167,13 +195,41 @@ internal fun OverviewScreen(
                 SampleModeBanner(sampleScenario, onOpenPreview, onExitSample)
             }
             if (sampleScenario == SampleScenario.NONE) item("connection", contentType = "connection") {
-                OverviewConnectionCard(profile, ConnectionStatus(phase, received?.receivedAt), active,
-                    onConnect, onRetry, onLoadSample)
+                OverviewConnectionCard(
+                    profile = profile,
+                    status = ConnectionStatus(phase, received?.receivedAt),
+                    active = active,
+                    canSwitchToRemote = canSwitchToRemote,
+                    switchingRemote = switchingRemote,
+                    switchError = switchError,
+                    onConnect = onConnect,
+                    onRetry = onRetry,
+                    onSwitchRemote = onSwitchRemote,
+                    onConfigureRemote = onConfigureRemote,
+                    onLoadSample = onLoadSample,
+                )
             }
             if (profile != null || sampleScenario != SampleScenario.NONE) {
                 item("summary", contentType = "summary-deck") {
-                    OverviewSummary(snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics)
+                    OverviewSummary(
+                        snapshot = snapshot,
+                        transport = transport,
+                        queue = queue,
+                        filter = filter,
+                        onFilter = onFilter,
+                        onOpenAttention = onOpenAttention,
+                        onOpenDiagnostics = onOpenDiagnostics,
+                        activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
+                        onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
+                    )
                 }
+            }
+            if (liveUpdateNotice != null) item("live-update-notice", contentType = "live-update-notice") {
+                OverviewLiveUpdateNoticeStrip(
+                    kind = liveUpdateNotice,
+                    onOpenPermission = onOpenLiveUpdatePermission,
+                    onRestore = onRestoreLiveUpdate,
+                )
             }
             if (shouldShowUsageSummary(snapshot)) {
                 item("usage-summary", contentType = "usage-summary") {
@@ -241,12 +297,57 @@ private fun OverviewFilterEmptyCard(
 }
 
 @Composable
+private fun OverviewLiveUpdateNoticeStrip(
+    kind: LiveUpdateNoticeKind,
+    onOpenPermission: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    val colors = LocalSoftGlassColors.current
+    val (message, actionLabel, action) = when (kind) {
+        LiveUpdateNoticeKind.PERMISSION_REQUIRED -> Triple(
+            "未开启系统实时更新权限，锁屏与状态栏胶囊暂未显示。",
+            "开启实时通知权限",
+            onOpenPermission,
+        )
+        LiveUpdateNoticeKind.DISMISSED_SESSION -> Triple(
+            "实时状态胶囊已在本次会话中收起。",
+            "恢复实时胶囊",
+            onRestore,
+        )
+    }
+    V3GroupedCard {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                message,
+                Modifier.weight(1f),
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            MonitorActionButton(
+                label = actionLabel,
+                onClick = action,
+                primary = false,
+            )
+        }
+    }
+}
+
+@Composable
 private fun OverviewConnectionCard(
     profile: ConnectionProfile?,
     status: ConnectionStatus,
     active: Boolean,
+    canSwitchToRemote: Boolean,
+    switchingRemote: Boolean,
+    switchError: String?,
     onConnect: () -> Unit,
     onRetry: () -> Unit,
+    onSwitchRemote: () -> Unit,
+    onConfigureRemote: () -> Unit,
     onLoadSample: () -> Unit,
 ) {
     if (profile == null) {
@@ -262,14 +363,45 @@ private fun OverviewConnectionCard(
         MonitorSection("${profile.displayName} · ${profile.mode.label}") {
             Text(status.phase.label)
             Text(listOfNotNull("数据已过期".takeIf { status.stale }, status.lastUpdateLabel()).joinToString(" · "))
-            when (status.phase) {
-                ConnectionPhase.AWAITING_AUTHORIZATION -> MonitorActionButton("重新选择电脑", onConnect, Modifier.fillMaxWidth())
-                ConnectionPhase.IDENTITY_CHANGED, ConnectionPhase.CREDENTIAL_REVOKED ->
-                    MonitorActionButton("重新配对", onConnect, Modifier.fillMaxWidth())
-                ConnectionPhase.STOPPED_TIMEOUT, ConnectionPhase.UNREACHABLE, ConnectionPhase.LEFT_LAN_NO_REMOTE ->
-                    if (!active) MonitorActionButton("恢复监控", onRetry, Modifier.fillMaxWidth())
-                else -> Unit
+            if (canSwitchToRemote) {
+                MonitorActionButton(
+                    if (switchingRemote) "正在切换…" else "切换到远程中继",
+                    onSwitchRemote,
+                    Modifier.fillMaxWidth(),
+                    enabled = !switchingRemote,
+                )
+                if (status.phase == ConnectionPhase.AWAITING_AUTHORIZATION) {
+                    MonitorActionButton(
+                        "重新选择电脑", onConnect, Modifier.fillMaxWidth(),
+                        primary = false, enabled = !switchingRemote,
+                    )
+                } else if (!active && status.phase in setOf(
+                        ConnectionPhase.STOPPED_TIMEOUT, ConnectionPhase.UNREACHABLE, ConnectionPhase.LEFT_LAN_NO_REMOTE,
+                    )
+                ) {
+                    MonitorActionButton(
+                        "恢复监控", onRetry, Modifier.fillMaxWidth(),
+                        primary = false, enabled = !switchingRemote,
+                    )
+                }
+            } else {
+                when (status.phase) {
+                    ConnectionPhase.LEFT_LAN_NO_REMOTE -> {
+                        MonitorActionButton("配置远程中继", onConfigureRemote, Modifier.fillMaxWidth())
+                        if (!active) {
+                            MonitorActionButton("恢复监控", onRetry, Modifier.fillMaxWidth(), primary = false)
+                        }
+                    }
+                    ConnectionPhase.AWAITING_AUTHORIZATION ->
+                        MonitorActionButton("重新选择电脑", onConnect, Modifier.fillMaxWidth())
+                    ConnectionPhase.IDENTITY_CHANGED, ConnectionPhase.CREDENTIAL_REVOKED ->
+                        MonitorActionButton("重新配对", onConnect, Modifier.fillMaxWidth())
+                    ConnectionPhase.STOPPED_TIMEOUT, ConnectionPhase.UNREACHABLE ->
+                        if (!active) MonitorActionButton("恢复监控", onRetry, Modifier.fillMaxWidth())
+                    else -> Unit
+                }
             }
+            switchError?.let { V3ErrorBannerBox(it, maxLines = 3) }
         }
     }
 }

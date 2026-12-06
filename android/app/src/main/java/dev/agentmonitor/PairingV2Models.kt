@@ -3,6 +3,7 @@ package dev.agentmonitor
 import androidx.compose.runtime.Immutable
 import java.time.Instant
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Immutable
 internal sealed interface PairingDraft {
@@ -49,6 +50,9 @@ internal fun displayEndpoint(endpoint: HttpUrl) = endpoint.host.let { host ->
     val address = if (':' in host) "[$host]" else host
     if (endpoint.port == HttpUrl.defaultPort(endpoint.scheme)) address else "$address:${endpoint.port}"
 }
+
+internal fun displayEndpoint(rawEndpoint: String): String =
+    rawEndpoint.toHttpUrlOrNull()?.let(::displayEndpoint) ?: rawEndpoint.trim().trimEnd('/').ifEmpty { "—" }
 
 internal fun lanEndpoint(host: String, port: Int): HttpUrl? {
     if (host.isEmpty() || host.any {

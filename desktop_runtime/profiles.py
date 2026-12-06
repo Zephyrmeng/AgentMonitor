@@ -24,6 +24,10 @@ def routing_lock(state_path, *, timeout=2.0):
     return RoutingLock(Path(state_path).with_name("routing.lock"), timeout=timeout)
 
 
+def delivery_lock(data_dir):
+    return ProcessLock(Path(data_dir) / "delivery.lock")
+
+
 def core_lease_path(state_path, state):
     return Path(state_path).with_name(f"core-{state.core_pid}-{state.launch_id}.lock")
 
@@ -169,6 +173,17 @@ class ProfileStore:
             if profile.profile_id == profile_id:
                 return profile
         raise ValueError("Desktop profile not found")
+
+    def delete(self, profile_id):
+        with routing_lock(self.data_dir / "runtime-state.json"):
+            profiles = {item.profile_id: item for item in self.list_profiles()}
+            existing = profiles.pop(profile_id, None)
+            if existing is None:
+                return False
+            if existing.mode == "lan":
+                raise ValueError("Cannot delete a LAN desktop profile")
+            atomic_write(self.path, json.dumps([asdict(item) for item in profiles.values()]))
+            return True
 
 
 class _ProfileSender:

@@ -84,6 +84,11 @@ internal class MonitorRuntime(private val app: Application) {
 
     fun dismissLiveUpdate() = session.dismiss()
 
+    fun restoreLiveUpdate() {
+        notices.invalidateStatusCache()
+        session.applyPreferences(currentLiveConfig(), resetDismissal = true)
+    }
+
     private fun onLiveUpdatePreferencesChanged(triggerSelected: Boolean) {
         session.applyPreferences(currentLiveConfig(), resetDismissal = triggerSelected)
         // Controller setters hold the appearance lock. Post platform work off the lock.
@@ -226,10 +231,13 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     @Synchronized
-    fun activateProfile(profileId: String): Boolean {
-        if (appearance.active.value || profileChangeInProgress) return false
-        return changeProfile { profileStore.activate(profileId) }
-    }
+    fun activateProfile(profileId: String): Boolean =
+        !appearance.active.value && !profileChangeInProgress && changeProfile { profileStore.activate(profileId) }
+
+    @Synchronized
+    fun deleteProfile(profileId: String): Boolean =
+        !profileChangeInProgress && profileId != profiles.value.activeProfileId &&
+            synchronized(prefsWriteLock) { profileStore.deleteProfile(profileId) }
 
     @Synchronized
     fun authorizeLan(selection: LanService): Boolean {
@@ -398,10 +406,7 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     @Synchronized
-    fun cancelSampleStatus() {
-        stopSampleTicker()
-        notices.cancelSampleStatus()
-    }
+    fun cancelSampleStatus() { stopSampleTicker(); notices.cancelSampleStatus() }
 
     fun activeAlertScope(): String? =
         store.current.value?.snapshot?.authorityId?.let { "auth:$it" } ?: profiles.value.activeProfileId?.let { "profile:$it" }
@@ -438,19 +443,14 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     @Synchronized
-    fun addReconnect() {
-        reconnectValue.value += 1
-        record("重连 #${reconnectValue.value}")
-    }
+    fun addReconnect() { reconnectValue.value += 1; record("重连 #${reconnectValue.value}") }
 
     private fun persistSnapshot(local: ReceivedSnapshot, outcome: MergeOutcome, changedAuthority: Boolean) {
         if (outcome == MergeOutcome.RESET_ACCEPTED) {
-            timelineValue.value = emptyList()
-            snapshotPersister.clearPending()
+            timelineValue.value = emptyList(); snapshotPersister.clearPending()
         }
         snapshotPersister.enqueue(local, clearAlerts = false, immediate = changedAuthority)
     }
-
 
     @Synchronized
     fun mergeTimeline(entries: List<TimelineEntry>) {

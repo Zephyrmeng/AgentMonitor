@@ -25,10 +25,8 @@ class Endpoint(Enum):
     PROFILES = ("GET", "profiles")
     PROFILE_SWITCH = ("POST", "profiles/switch")
     REMOTE = ("POST", "profiles/remote")
-    MIGRATION_DETECT = ("GET", "migration/detect")
-    MIGRATION_PLAN = ("POST", "migration/plan")
-    MIGRATION_APPLY = ("POST", "migration/apply")
-    MIGRATION_ROLLBACK = ("POST", "migration/rollback")
+    PROFILE_DELETE = ("POST", "profiles/{item}/delete")
+    REMOTE_QR = ("POST", "profiles/{item}/remote-qr")
     SETTINGS = ("GET", "settings")
     SAVE_SETTINGS = ("POST", "settings")
     DIAGNOSTICS = ("POST", "diagnostics/export")
@@ -80,15 +78,14 @@ def request(runtime: Runtime, endpoint: Endpoint, body: dict[str, Any] | None = 
             *, item: str = "", action: str = "") -> IpcResult:
     method, path = endpoint.value
     if (endpoint is Endpoint.AGENT_ACTION and action not in {"enable", "check", "repair", "disable"}
-            or endpoint in {Endpoint.AGENT_ACTION, Endpoint.PHONE_REVOKE} and (
-                not item or item in {".", ".."} or "/" in item or "\\" in item)):
+            or endpoint in {
+                Endpoint.AGENT_ACTION, Endpoint.PHONE_REVOKE,
+                Endpoint.PROFILE_DELETE, Endpoint.REMOTE_QR,
+            } and (not item or item in {".", ".."} or "/" in item or "\\" in item)):
         return IpcResult(error=IpcError("invalid_request", "无法执行此操作"))
     path = path.format(item=quote(item, safe=""), action=action)
-    # Local mutations can include a bounded remote connection test or backup.
-    read_timeout = {
-        Endpoint.REMOTE: 12.0, Endpoint.UPDATES: 8.0,
-        Endpoint.MIGRATION_APPLY: 12.0, Endpoint.MIGRATION_ROLLBACK: 12.0,
-    }.get(endpoint, 4.0)
+    # Local mutations can include a bounded remote connection test.
+    read_timeout = {Endpoint.REMOTE: 12.0, Endpoint.UPDATES: 8.0}.get(endpoint, 4.0)
     try:
         with httpx.Client(trust_env=False, follow_redirects=False,
                           timeout=httpx.Timeout(read_timeout, connect=0.8)) as client:

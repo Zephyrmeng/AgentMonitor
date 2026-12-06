@@ -64,7 +64,7 @@ internal fun offlineBannerLabel(
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String {
     val status = when (link) {
-        LinkHealth.COLLECTOR_STALE -> "○ Mac 心跳已过期"
+        LinkHealth.COLLECTOR_STALE -> "○ 电脑心跳已过期"
         else -> "○ 中继已断开"
     }
     val stamp = when {
@@ -74,6 +74,9 @@ internal fun offlineBannerLabel(
     }
     return if (stamp != null) "$status · 显示上次快照（$stamp）" else "$status · 保留上次快照"
 }
+
+internal fun activeComputerChipLabel(profile: ConnectionProfile?): String? =
+    profile?.let { "${it.displayName} · ${it.mode.label}" }
 
 internal fun attentionStripText(queue: AttentionQueue): String? {
     if (queue.totalCount <= 0L) return null

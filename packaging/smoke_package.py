@@ -223,6 +223,13 @@ def smoke_macos(app: Path):
     assert info["NSLocalNetworkUsageDescription"].strip()
     assert info["NSBonjourServices"] == ["_agentmonitor._tcp"]
     assert info["LSUIElement"] is False and info["NSHighResolutionCapable"] is True
+    icon_name = info.get("CFBundleIconFile", "")
+    assert icon_name, "CFBundleIconFile is missing from macOS Info.plist"
+    icon_file = icon_name if icon_name.endswith(".icns") else f"{icon_name}.icns"
+    assert (app / "Contents/Resources" / icon_file).is_file(), f"Missing app icon resource: {icon_file}"
+    assert (app / "Contents/Resources/macos-signature.txt").is_file(), (
+        "Missing bundled Contents/Resources/macos-signature.txt"
+    )
     with tempfile.TemporaryDirectory(prefix="Agent Monitor 测试 ") as temp:
         cwd = Path(temp)
         stage = cwd / app.name

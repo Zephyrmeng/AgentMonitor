@@ -36,8 +36,8 @@ internal fun detailExplanation(
     val runWaiting = run.workState == WorkState.APPROVAL_REQUESTED || run.workState == WorkState.AWAITING_REPLY
     val status = if (pending != null) {
         val base = when (pending.workState) {
-            WorkState.APPROVAL_REQUESTED -> "等待你在 Mac 确认审批 · 当前协议未上报具体审批内容"
-            WorkState.AWAITING_REPLY -> "等待你在 Mac 回复 · 当前协议未上报具体提问内容"
+            WorkState.APPROVAL_REQUESTED -> "等待你在电脑端确认审批 · 当前协议未上报具体审批内容"
+            WorkState.AWAITING_REPLY -> "等待你在电脑端回复 · 当前协议未上报具体提问内容"
             else -> "状态尚未确认"
         }
         val unpairedNote = if (runWaiting && !currentTurnPaired) "；当前回合等待状态尚未确认" else ""
@@ -46,13 +46,13 @@ internal fun detailExplanation(
         WorkState.APPROVAL_REQUESTED -> "快照标记为待审批，但缺少对应待办明细，当前状态尚未确认"
         WorkState.AWAITING_REPLY -> "快照标记为等待答复，但缺少对应待办明细，当前状态尚未确认"
         WorkState.RUNNING -> when (link) {
-            LinkHealth.ONLINE -> "正在 Mac 执行，等待后续观察事件"
+            LinkHealth.ONLINE -> "正在电脑端执行，等待后续观察事件"
             LinkHealth.UNSYNCED -> "同步中 · 快照记录为运行中，等待确认当前状态"
             LinkHealth.COLLECTOR_STALE, LinkHealth.RELAY_DISCONNECTED -> "快照记录为运行中，等待同步当前状态"
         }
-        WorkState.TURN_ENDED -> "当前回合已结束，可继续在 Mac 查看"
-        WorkState.COMPLETED -> "任务已完成，可继续在 Mac 查看"
-        WorkState.CANCELLED -> "实例已取消，可在 Mac 查看"
+        WorkState.TURN_ENDED -> "当前回合已结束，可继续在电脑端查看"
+        WorkState.COMPLETED -> "任务已完成，可继续在电脑端查看"
+        WorkState.CANCELLED -> "实例已取消，可在电脑端查看"
         WorkState.IDLE -> "实例处于空闲状态，等待后续观察事件"
         WorkState.UNKNOWN -> "状态尚未确认"
         WorkState.FAILED -> null

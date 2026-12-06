@@ -99,7 +99,7 @@ internal fun OnboardingConnectSheet(
     current: ConnectionProfile?,
     active: Boolean,
     onStop: () -> Unit,
-    onConnected: () -> Unit,
+    onConnected: (RelayConfig?) -> Unit,
     onRemoteSettings: () -> Unit,
 ) {
     if (!state.open) return
@@ -200,8 +200,9 @@ internal fun OnboardingConnectSheet(
                     else -> false
                 }
                 if (saved) {
+                    val refreshed = withContext(Dispatchers.IO) { runtime.config() }
                     state.close()
-                    onConnected()
+                    onConnected(refreshed)
                 } else state.error = "保存连接失败，请重试。如已使用配对码，请在电脑上重新生成。"
             } finally {
                 state.busy = false
@@ -289,6 +290,7 @@ internal fun OnboardingConnectSheet(
                                 busy = state.busy,
                                 services = state.services,
                                 selected = selected,
+                                hasDraft = draft != null,
                                 reduceMotion = reduceMotion,
                                 onToggle = {
                                     state.lanListExpanded = !state.lanListExpanded

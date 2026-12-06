@@ -143,7 +143,7 @@ class WidgetLayoutPolicyTest {
         assertTrue(extreme.lineHeightsPx.size >= 2 && extreme.lineHeightsPx.all { it > 0 })
         assertEquals("数 12-04 09:09", splitTimes.dataLabel(extreme.short))
         assertEquals("心 12-03 08:08", splitTimes.macLabel(extreme.short))
-        assertEquals("数据截至12-04 09:09，Mac 最后心跳12-03 08:08", splitTimes.description)
+        assertEquals("数据截至12-04 09:09，电脑最后心跳12-03 08:08", splitTimes.description)
         assertEquals("数 — · 心 —", widgetTimes(null).together(true))
         val same = widgetTimes(
             snapshot.copy(dataAsOf = "2026-12-05T13:17:01Z", macLastSeenAt = "2026-12-05T13:17:58Z"),

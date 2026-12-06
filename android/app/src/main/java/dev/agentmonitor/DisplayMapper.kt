@@ -67,7 +67,7 @@ object DisplayMapper {
     fun dualTimeLine(
         dataAsOf: String?, macLastSeenAt: String?, zone: ZoneId = ZoneId.systemDefault(),
         today: LocalDate = LocalDate.now(zone),
-    ): String = "截至 ${displayMinutes(dataAsOf, zone, today)} · Mac ${displayMinutes(macLastSeenAt, zone, today)}"
+    ): String = "截至 ${displayMinutes(dataAsOf, zone, today)} · 电脑 ${displayMinutes(macLastSeenAt, zone, today)}"
 
     fun work(state: WorkState): String = when (state) {
         WorkState.RUNNING -> "运行中"
@@ -117,8 +117,8 @@ object DisplayMapper {
     }
 
     fun health(health: LinkHealth): String = when (health) {
-        LinkHealth.ONLINE -> "Mac 在线"
-        LinkHealth.COLLECTOR_STALE -> "Mac 心跳已过期"
+        LinkHealth.ONLINE -> "电脑在线"
+        LinkHealth.COLLECTOR_STALE -> "电脑心跳已过期"
         LinkHealth.RELAY_DISCONNECTED -> "中继已断开，显示上次状态"
         LinkHealth.UNSYNCED -> "尚未同步"
     }
@@ -161,7 +161,7 @@ object DisplayMapper {
 
     fun dataLine(snapshot: MonitorSnapshot?): String = "数据截至 ${time(snapshot?.dataAsOf)}"
 
-    fun macLine(snapshot: MonitorSnapshot?): String = "Mac 最近连接 ${time(snapshot?.macLastSeenAt)}"
+    fun macLine(snapshot: MonitorSnapshot?): String = "电脑最近连接 ${time(snapshot?.macLastSeenAt)}"
 
     fun counts(snapshot: MonitorSnapshot?): String = snapshot?.summary?.let {
         "运行 ${it.runningCount} · 失败 ${it.failedCount} · 最近结束 ${it.recentEndedCount}"

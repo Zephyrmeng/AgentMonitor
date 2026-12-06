@@ -305,26 +305,35 @@ open class MainActivity : ComponentActivity() {
                                     },
                                     onSelect = { openRun(it) }, onBack = closeSecondary,
                                 )
-                                MonitorPage.Diagnostics -> DiagnosticsRoute(runtime, current, connection, padding.detail, closeSecondary)
+                                MonitorPage.Diagnostics -> DiagnosticsRoute(
+                                    runtime, current, connection, profiles.active, padding.detail, closeSecondary,
+                                )
                                 is MonitorPage.Primary -> PrimaryTabContent(destination.tab, reduceMotion) {
                                     pageState.SaveableStateProvider(destination.tab.name) {
                                         when (destination.tab) {
-                                            Tab.OVERVIEW -> OverviewScreen(
-                                                received, transport, padding.primary, scenario, active,
+                                            Tab.OVERVIEW -> OverviewRouteHost(
+                                                runtime, received, transport, padding.primary, scenario, active,
                                                 visible = page == destination && !previewBlocked, queue = queue,
-                                                filter = overviewFilter, onFilter = { overviewFilter = it },
-                                                onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE }, onExitSample = exitSample,
-                                                onOpenAttention = { tab = Tab.ATTENTION.name },
+                                                filter = overviewFilter, profiles = profiles, phase = phase,
+                                                onFilter = { overviewFilter = it },
+                                                onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE },
+                                                onExitSample = exitSample, onOpenAttention = { tab = Tab.ATTENTION.name },
                                                 onOpenDiagnostics = { diagnosticsOpen = true }, onLoadSample = loadSample,
-                                                profile = profiles.active, phase = phase,
-                                                onConnect = openConnect, onRetry = ::requestMonitoring, onRun = { openRun(it) },
+                                                onConnect = openConnect, onRetry = ::requestMonitoring, onStop = stopMonitoring,
+                                                onRemoteActivated = { savedConfig ->
+                                                    settingsDraft.reset(savedConfig)
+                                                    if (!runtime.phase.value.requiresPairingAction) requestMonitoring()
+                                                },
+                                                onConfigureRemote = { settingsDraft.remoteExpanded = true; tab = Tab.SETTINGS.name },
+                                                onProfileClick = { if (profiles.profiles.size > 1) tab = Tab.SETTINGS.name else openConnect() },
+                                                onRun = { openRun(it) },
                                                 onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
                                             )
                                             Tab.ATTENTION -> AttentionScreen(
                                                 received?.snapshot, queue, scenario, padding.primary, active,
                                                 visible = page == destination && !previewBlocked,
                                                 onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE }, onExitSample = exitSample,
-                                                onLoadSample = loadSample, onSettings = { tab = Tab.SETTINGS.name },
+                                                onLoadSample = loadSample, onConnect = openConnect,
                                                 onDiagnostics = { diagnosticsOpen = true },
                                                 onOverview = { overviewFilter = RunFilter.ALL; tab = Tab.OVERVIEW.name },
                                                 onRun = ::openRun,
@@ -333,11 +342,12 @@ open class MainActivity : ComponentActivity() {
                                             Tab.SETTINGS -> SettingsScreen(
                                                 runtime, settingsDraft, active, padding.primary, sampleActive, signals,
                                                 settingsActive = page == MonitorPage.Primary(Tab.SETTINGS), previewBlocked = previewBlocked,
-                                                onConfirmRemote = { config, label ->
-                                                    connectSheet.draft = PairingDraft.Remote(config, displayEndpoint(config.origin), label)
-                                                    connectSheet.open = true
+                                                onRemoteConnected = {
+                                                    exitSample()
+                                                    setPath(emptyList())
+                                                    tab = Tab.OVERVIEW.name
+                                                    requestMonitoring()
                                                 },
-                                                onLanPairing = { connectSheet.draft = it; connectSheet.open = true },
                                                 onConnect = openConnect,
                                                 onStart = ::requestMonitoring,
                                                 onStop = stopMonitoring,
@@ -387,8 +397,8 @@ open class MainActivity : ComponentActivity() {
             }
             OnboardingConnectSheet(
                 connectSheet, runtime, profiles.active, active, stopMonitoring,
-                onConnected = {
-                    settingsDraft.reset(runtime.config())
+                onConnected = { savedConfig ->
+                    settingsDraft.reset(savedConfig)
                     exitSample()
                     setPath(emptyList())
                     tab = Tab.OVERVIEW.name
@@ -438,12 +448,12 @@ class ResumeMonitoringActivity : MainActivity()
 @Composable
 private fun DiagnosticsRoute(
     runtime: MonitorRuntime, current: ReceivedSnapshot?, connection: TransportState,
-    contentPadding: PaddingValues, onBack: () -> Unit,
+    activeProfile: ConnectionProfile?, contentPadding: PaddingValues, onBack: () -> Unit,
 ) {
     val retries by runtime.reconnects.collectAsStateWithLifecycle()
     val logs by runtime.log.collectAsStateWithLifecycle()
     val diagnostics by runtime.liveUpdateDiagnostics.collectAsStateWithLifecycle()
-    DiagnosticsScreen(current, connection, retries, logs, diagnostics, contentPadding, onBack)
+    DiagnosticsScreen(current, connection, activeProfile, retries, logs, diagnostics, contentPadding, onBack)
 }
 
 @Composable

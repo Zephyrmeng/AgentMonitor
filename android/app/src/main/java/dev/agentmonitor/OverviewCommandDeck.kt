@@ -73,12 +73,15 @@ internal fun OverviewCommandDeck(
     onFilter: (RunFilter) -> Unit,
     onOpenAttention: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    activeProfile: ConnectionProfile? = null,
+    onProfileClick: (() -> Unit)? = null,
 ) {
     val colors = LocalSoftGlassColors.current
     val reduceMotion = LocalResolvedEffect.current.reduceMotion
     val link = DisplayMapper.link(transport, snapshot)
     val showOffline = showsCachedSnapshot(transport, snapshot)
     val attentionText = remember(queue) { attentionStripText(queue) }
+    val computerLabel = remember(activeProfile) { activeComputerChipLabel(activeProfile) }
 
     MonitorCard(
         cornerRadius = 24.dp,
@@ -87,6 +90,9 @@ internal fun OverviewCommandDeck(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             DeckTopBar(link, snapshot, reduceMotion, onOpenDiagnostics)
+            if (computerLabel != null) {
+                DeckActiveComputerChip(computerLabel, onProfileClick)
+            }
             if (snapshot != null) {
                 val counts = remember(snapshot) { overviewCounts(snapshot) }
                 RunFilterBar(counts, filter, onFilter)
@@ -98,6 +104,35 @@ internal fun OverviewCommandDeck(
                 OverviewConclusionCard(queue, onOpenAttention)
             }
         }
+    }
+}
+
+@Composable
+private fun DeckActiveComputerChip(label: String, onClick: (() -> Unit)?) {
+    val colors = LocalSoftGlassColors.current
+    val tint = LocalResolvedEffect.current.useLightSurfaceTint
+    val pillFill = if (tint) colors.textPrimary.copy(alpha = 0.05f) else colors.staleSoft
+    val pressMod = if (onClick != null) Modifier.springPress(onClick = onClick) else Modifier
+    Row(
+        Modifier.clip(SoftGlassShapes.capsule)
+            .background(pillFill, SoftGlassShapes.capsule)
+            .then(if (!tint) Modifier.border(0.75.dp, colors.lowFxBorder, SoftGlassShapes.capsule) else Modifier)
+            .then(pressMod)
+            .heightIn(min = 28.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            Modifier.weight(1f, fill = false),
+            color = colors.textSecondary,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (onClick != null) MonitorChevron(color = colors.textTertiary)
     }
 }
 

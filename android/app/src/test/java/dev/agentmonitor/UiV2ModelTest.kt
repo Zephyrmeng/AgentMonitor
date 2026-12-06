@@ -318,8 +318,8 @@ class UiV2ModelTest {
         assertEquals("同步中", DisplayMapper.link(TransportState.CONNECTED, firstSync).overviewLabel())
         assertEquals("同步中", DisplayMapper.link(TransportState.UNSYNCED, base).overviewLabel())
         assertEquals("中继已断开", DisplayMapper.link(TransportState.DISCONNECTED, base).overviewLabel())
-        assertEquals("Mac 心跳已过期", LinkHealth.COLLECTOR_STALE.overviewLabel())
-        assertEquals("Mac 在线", LinkHealth.ONLINE.overviewLabel())
+        assertEquals("电脑心跳已过期", LinkHealth.COLLECTOR_STALE.overviewLabel())
+        assertEquals("电脑在线", LinkHealth.ONLINE.overviewLabel())
     }
 
     @Test fun metricsToggleBackToAllAndPreserveFilterSemantics() {

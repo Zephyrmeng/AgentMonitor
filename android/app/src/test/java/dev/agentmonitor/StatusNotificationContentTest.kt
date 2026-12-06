@@ -29,7 +29,7 @@ class StatusNotificationContentTest {
                 "数据 04-01 00:00 · 心跳 04-01 00:00",
         )
         for ((snapshot, times) in cases) {
-            assertEquals("Mac 在线 · $times", card(snapshot).subText)
+            assertEquals("电脑在线 · $times", card(snapshot).subText)
             assertEquals(times, card(snapshot, TransportState.DISCONNECTED).subText)
             assertEquals(times, card(snapshot.copy(linkHealth = LinkHealth.COLLECTOR_STALE)).subText)
         }

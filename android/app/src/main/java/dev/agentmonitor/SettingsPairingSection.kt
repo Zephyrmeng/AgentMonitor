@@ -25,21 +25,21 @@ private val pairingConfirmShape = RoundedCornerShape(14.dp)
 
 @Composable
 internal fun SettingsRelayConnectionCard(
-    runtime: MonitorRuntime,
     draft: SettingsDraftState,
     active: Boolean,
     testing: Boolean,
+    saving: Boolean,
     result: String,
     onResultChange: (String) -> Unit,
+    onDiscardDraft: () -> Unit,
     onTestConnection: (RelayConfig) -> Unit,
-    onConfirmRemote: (RelayConfig, String?) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onLanPairing: (PairingDraft.Lan) -> Unit,
-    onStop: () -> Unit,
+    onSaveRemote: (RelayConfig, String?) -> Unit,
 ) {
     val colors = LocalSoftGlassColors.current
     val inputError = if (BuildConfig.DEBUG) {
         "请输入 HTTPS 中继地址或调试回环地址，并填写只读 Token。"
     } else "请输入 HTTPS 中继地址，并填写只读 Token。"
+    val busy = testing || saving
 
     V3GroupedCard {
         Column(
@@ -62,17 +62,14 @@ internal fun SettingsRelayConnectionCard(
             PairingPendingDraftNotice(
                 draft = draft,
                 active = active,
-                onDiscardDraft = {
-                    draft.reset(runtime.config())
-                    onResultChange("")
-                },
+                onDiscardDraft = onDiscardDraft,
             )
             SoftFilledField(
-                draft.baseUrl, draft::updateBaseUrl, label = "中继地址", enabled = !active,
+                draft.baseUrl, draft::updateBaseUrl, label = "中继地址", enabled = !saving,
                 placeholder = "https://relay.example.com", keyboardType = KeyboardType.Uri,
             )
             SoftFilledField(
-                draft.token, draft::updateToken, label = "只读 Token", password = true, enabled = !active,
+                draft.token, draft::updateToken, label = "只读 Token", password = true, enabled = !saving,
             )
             Row(
                 Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -82,7 +79,7 @@ internal fun SettingsRelayConnectionCard(
                     "测试连接",
                     modifier = Modifier.weight(.42f).fillMaxHeight(),
                     primary = false,
-                    enabled = !testing,
+                    enabled = !busy,
                     onClick = {
                         val typed = RelayConfig.parse(draft.baseUrl, draft.token)
                         if (typed == null) onResultChange(inputError)
@@ -90,17 +87,19 @@ internal fun SettingsRelayConnectionCard(
                     },
                 )
                 MonitorActionButton(
-                    if (active) "停止监控" else "保存并开启监控",
+                    when {
+                        saving -> "正在连接…"
+                        active -> "切换并连接远程中继"
+                        else -> "保存并开启监控"
+                    },
                     modifier = Modifier.weight(.58f).fillMaxHeight(),
+                    enabled = !busy,
                     onClick = {
-                        if (active) onStop()
+                        val typed = RelayConfig.parse(draft.baseUrl, draft.token)
+                        if (typed == null) onResultChange(inputError)
                         else {
-                            val typed = RelayConfig.parse(draft.baseUrl, draft.token)
-                            if (typed == null) onResultChange(inputError)
-                            else {
-                                onResultChange("")
-                                onConfirmRemote(typed, draft.pendingPairing?.label)
-                            }
+                            onResultChange("")
+                            onSaveRemote(typed, draft.pendingPairing?.label)
                         }
                     },
                 )
@@ -151,7 +150,7 @@ private fun PairingPendingDraftNotice(
             )
             Text(
                 text = if (active) {
-                    "当前监控运行中，未覆盖已连接配置。请先点击「停止监控」，核对目标域名无误后再点击「保存并开启监控」。"
+                    "当前监控运行中，未覆盖已连接配置。核对目标域名无误后，点击下方「切换并连接远程中继」即可切换。"
                 } else {
                     "已填入下方草稿（尚未保存生效）。请核对上述目标域名无误后，点击下方「保存并开启监控」确认连接。"
                 },

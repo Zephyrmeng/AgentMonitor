@@ -34,9 +34,9 @@ class LiveUpdateTest {
         val today = LocalDate.of(2026, 12, 5)
         val before = "2026-12-04T15:59:58Z"
         val after = "2026-12-04T16:01:02Z"
-        assertEquals("截至 00:01 · Mac 12-04 23:59", DisplayMapper.dualTimeLine(after, before, zone, today))
+        assertEquals("截至 00:01 · 电脑 12-04 23:59", DisplayMapper.dualTimeLine(after, before, zone, today))
         for (missing in listOf(null, "", "invalid")) {
-            assertEquals("截至 — · Mac 00:01", DisplayMapper.dualTimeLine(missing, after, zone, today))
+            assertEquals("截至 — · 电脑 00:01", DisplayMapper.dualTimeLine(missing, after, zone, today))
         }
     }
 

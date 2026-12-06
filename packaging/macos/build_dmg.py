@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 import platform
 import plistlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,17 +29,20 @@ def build_dmg() -> None:
     identity = os.environ.get("AGENT_MONITOR_CODESIGN_IDENTITY") or "-"
     mode = "ad-hoc" if identity == "-" else "configured signing identity"
     options = [] if identity == "-" else ["--options", "runtime", "--timestamp"]
+    app_signature_text = f"AgentMonitor.app: {mode}\nNotarization: not performed by this build\n"
+    resources = app / "Contents/Resources"
+    resources.mkdir(parents=True, exist_ok=True)
+    (resources / "macos-signature.txt").write_text(app_signature_text, encoding="utf-8")
     subprocess.run(["codesign", "--force", "--deep", "--sign", identity, *options, app], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     signature = DIST / "macos-signature.txt"
-    signature.write_text(f"AgentMonitor.app: {mode}\nNotarization: not performed by this build\n", encoding="utf-8")
+    signature.write_text(app_signature_text, encoding="utf-8")
 
     dmg = DIST / f"AgentMonitor-{VERSION}-macos-arm64.dmg"
     with tempfile.TemporaryDirectory(dir=DIST) as directory:
         stage = Path(directory)
         subprocess.run(["ditto", app, stage / app.name], check=True)
         (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
-        shutil.copy2(signature, stage)
         subprocess.run([
             "hdiutil", "create", "-ov", "-volname", "AgentMonitor",
             "-srcfolder", stage, "-format", "UDZO", dmg,

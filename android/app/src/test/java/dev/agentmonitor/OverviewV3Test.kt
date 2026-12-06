@@ -91,7 +91,7 @@ class OverviewV3Test {
             offlineBannerLabel(LinkHealth.RELAY_DISCONNECTED, withDataAsOf, today, local),
         )
         assertEquals(
-            "○ Mac 心跳已过期 · 显示上次快照（截至 19:41）",
+            "○ 电脑心跳已过期 · 显示上次快照（截至 19:41）",
             offlineBannerLabel(LinkHealth.COLLECTOR_STALE, withDataAsOf, today, local),
         )
         assertEquals(
@@ -256,5 +256,47 @@ class OverviewV3Test {
             assertTrue(contrastRatio(colors.accentPrimary, colors.staleSoft.compositeOver(cardSurface)) >= 4.5f)
             assertTrue(contrastRatio(colors.accentPrimary, colors.attentionSoft.compositeOver(cardSurface)) >= 4.5f)
         }
+    }
+
+    @Test
+    fun overviewActiveComputerChipAndLiveUpdateNoticeStripFollowStrictConditions() {
+        val lanProfile = ConnectionProfile("lan-1", ConnectionMode.LAN, "Workstation-Win", "https://192.168.1.20:8765/")
+        val remoteProfile = ConnectionProfile("rem-1", ConnectionMode.REMOTE, "relay.example.com", "https://relay.example.com/")
+        assertNull(activeComputerChipLabel(null))
+        assertEquals("Workstation-Win · 局域网", activeComputerChipLabel(lanProfile))
+        assertEquals("relay.example.com · 远程中继", activeComputerChipLabel(remoteProfile))
+
+        val unpromoted = LiveUpdateDiagnostics(apiSupported = true, canPostPromoted = false)
+        val promoted = LiveUpdateDiagnostics(apiSupported = true, canPostPromoted = true)
+        val unsupported = LiveUpdateDiagnostics(apiSupported = false, canPostPromoted = false)
+        val normalSession = LiveUpdateSessionState(LiveUpdateConfig(trigger = LiveUpdateTrigger.ALWAYS), dismissGeneration = 0L)
+        val dismissedSession = LiveUpdateSessionState(LiveUpdateConfig(trigger = LiveUpdateTrigger.OFF), dismissGeneration = 1L)
+
+        // Inactive, sample mode, or trigger OFF must never show the strip.
+        assertNull(resolveOverviewLiveUpdateNotice(false, SampleScenario.NONE, LiveUpdateTrigger.ALWAYS, unpromoted, dismissedSession))
+        assertNull(resolveOverviewLiveUpdateNotice(true, SampleScenario.RUNNING_ONLY, LiveUpdateTrigger.ALWAYS, unpromoted, dismissedSession))
+        assertNull(resolveOverviewLiveUpdateNotice(true, SampleScenario.NONE, LiveUpdateTrigger.OFF, unpromoted, dismissedSession))
+
+        // Permission required takes priority when API is supported and promotion is not yet granted.
+        assertEquals(
+            LiveUpdateNoticeKind.PERMISSION_REQUIRED,
+            resolveOverviewLiveUpdateNotice(true, SampleScenario.NONE, LiveUpdateTrigger.ACTIVE_OR_ATTENTION, unpromoted, normalSession),
+        )
+        // Once promoted permission is granted, normal session shows no strip, while dismissed session offers recovery.
+        assertNull(
+            resolveOverviewLiveUpdateNotice(true, SampleScenario.NONE, LiveUpdateTrigger.ACTIVE_OR_ATTENTION, promoted, normalSession),
+        )
+        assertEquals(
+            LiveUpdateNoticeKind.DISMISSED_SESSION,
+            resolveOverviewLiveUpdateNotice(true, SampleScenario.NONE, LiveUpdateTrigger.ACTIVE_OR_ATTENTION, promoted, dismissedSession),
+        )
+        // On older Android where promotion API is unsupported, dismissal recovery still works without false permission prompts.
+        assertNull(
+            resolveOverviewLiveUpdateNotice(true, SampleScenario.NONE, LiveUpdateTrigger.ALWAYS, unsupported, normalSession),
+        )
+        assertEquals(
+            LiveUpdateNoticeKind.DISMISSED_SESSION,
+            resolveOverviewLiveUpdateNotice(true, SampleScenario.NONE, LiveUpdateTrigger.ALWAYS, unsupported, dismissedSession),
+        )
     }
 }

@@ -1,6 +1,5 @@
 package dev.agentmonitor
 
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -115,13 +114,41 @@ internal fun diagnosticsLiveUpdateSummary(liveUpdate: LiveUpdateDiagnostics): Pa
     else -> "未授权" to V3Tone.ATTENTION
 }
 
-private fun diagnosticsRelayHost(context: Context): String? =
-    (context.applicationContext as? MonitorApplication)?.monitor?.config()?.origin?.host
+@Immutable
+internal data class ActiveConnectionDiagnosticSummary(
+    val heroTitle: String,
+    val computerName: String,
+    val modeLabel: String,
+    val endpointLabel: String,
+)
+
+internal fun formatDiagnosticsActiveProfile(
+    profile: ConnectionProfile?,
+    connection: TransportState,
+): ActiveConnectionDiagnosticSummary {
+    if (profile == null) {
+        return ActiveConnectionDiagnosticSummary(
+            heroTitle = connection.label,
+            computerName = "尚未连接",
+            modeLabel = "未配置",
+            endpointLabel = "—",
+        )
+    }
+    val endpoint = displayEndpoint(profile.endpoint)
+    val name = profile.displayName.trim().ifEmpty { endpoint }
+    return ActiveConnectionDiagnosticSummary(
+        heroTitle = name,
+        computerName = name,
+        modeLabel = profile.mode.label,
+        endpointLabel = endpoint,
+    )
+}
 
 @Composable
 internal fun DiagnosticsScreen(
     current: ReceivedSnapshot?,
     connection: TransportState,
+    activeProfile: ConnectionProfile?,
     retries: Int,
     logs: List<String>,
     liveUpdate: LiveUpdateDiagnostics,
@@ -131,14 +158,19 @@ internal fun DiagnosticsScreen(
     val snapshot = current?.snapshot
     val link = DisplayMapper.link(connection, snapshot)
     val context = LocalContext.current
-    val relayHost = remember(context) { diagnosticsRelayHost(context) }
+    val activeSummary = remember(activeProfile, connection) {
+        formatDiagnosticsActiveProfile(activeProfile, connection)
+    }
     var settingsUnavailable by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val gap = Modifier.padding(bottom = SoftGlassSpacing.sectionGap)
     val logTracker = remember { StableLogKeyTracker() }
     val keyedLogs = remember(logs) { logTracker.update(logs) }
-    val connectionFields = remember(connection, link, retries) {
+    val connectionFields = remember(connection, link, retries, activeSummary) {
         listOf(
+            DiagnosticField("当前电脑", activeSummary.computerName),
+            DiagnosticField("连接模式", activeSummary.modeLabel),
+            DiagnosticField("连接地址", activeSummary.endpointLabel),
             DiagnosticField("Android API", DeviceInfo.apiLevel.toString()),
             DiagnosticField("系统构建", DeviceInfo.display, fullWidth = true),
             DiagnosticField("HyperOS／MIUI 属性", DeviceInfo.hyperOs ?: "系统未公开"),
@@ -156,7 +188,7 @@ internal fun DiagnosticsScreen(
             DiagnosticField("游标", snapshot?.cursorSeq?.toString() ?: "—"),
             DiagnosticField("中继生成", DisplayMapper.time(snapshot?.generatedAt)),
             DiagnosticField("数据截至", DisplayMapper.time(snapshot?.dataAsOf)),
-            DiagnosticField("Mac 最近连接", DisplayMapper.time(snapshot?.macLastSeenAt)),
+            DiagnosticField("电脑最近连接", DisplayMapper.time(snapshot?.macLastSeenAt)),
             DiagnosticField("本机接收", DisplayMapper.time(current?.receivedAt)),
         )
     }
@@ -199,7 +231,7 @@ internal fun DiagnosticsScreen(
             }
         }
         item("hero", contentType = "diag-hero") {
-            DiagnosticsHeroCard(link, connection, retries, relayHost, snapshot, gap)
+            DiagnosticsHeroCard(link, activeProfile != null, retries, activeSummary, snapshot, gap)
         }
         item("metrics", contentType = "diag-metrics") {
             DiagnosticsMetricsGrid(snapshot, liveUpdate, gap)
@@ -283,8 +315,8 @@ internal fun DiagnosticsScreen(
 
 @Composable
 private fun DiagnosticsHeroCard(
-    link: LinkHealth, connection: TransportState, retries: Int,
-    relayHost: String?, snapshot: MonitorSnapshot?, modifier: Modifier,
+    link: LinkHealth, hasProfile: Boolean, retries: Int,
+    activeSummary: ActiveConnectionDiagnosticSummary, snapshot: MonitorSnapshot?, modifier: Modifier,
 ) {
     val colors = LocalSoftGlassColors.current
     val tone = when (link) {
@@ -293,23 +325,30 @@ private fun DiagnosticsHeroCard(
         LinkHealth.RELAY_DISCONNECTED -> V3Tone.FAILED
         LinkHealth.UNSYNCED -> V3Tone.MUTED
     }
-    val meta = remember(snapshot?.authorityId) {
+    val meta = remember(hasProfile, activeSummary, snapshot?.authorityId) {
         buildList {
+            if (hasProfile) {
+                add(activeSummary.modeLabel)
+                if (activeSummary.endpointLabel != activeSummary.heroTitle) add(activeSummary.endpointLabel)
+            }
             snapshot?.authorityId?.let { add("authority_id: ${DisplayMapper.alias(it)}") }
-            add("V1 严格只读中继")
+            add("V1 严格只读监控")
         }.joinToString(" · ")
     }
     MonitorCard(modifier = modifier, elevated = true, cornerRadius = 20.dp, insideMargin = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                V3ToneChip("${DisplayMapper.healthSymbol(link)} ${link.overviewLabel()}", tone, prominent = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    V3ToneChip("${DisplayMapper.healthSymbol(link)} ${link.overviewLabel()}", tone, prominent = true)
+                    if (hasProfile) V3MetaChip(activeSummary.modeLabel)
+                }
                 Text(
                     "重连 $retries 次", color = colors.textTertiary,
                     style = tabularStyle(MaterialTheme.typography.labelMedium), fontWeight = FontWeight.SemiBold,
                 )
             }
             Text(
-                relayHost ?: connection.label, color = colors.textPrimary,
+                activeSummary.heroTitle, color = colors.textPrimary,
                 style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )

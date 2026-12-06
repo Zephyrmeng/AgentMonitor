@@ -1,24 +1,26 @@
-"""Soft Glass main window shell with gliding capsule navigation and collapsible diagnostics."""
+"""Soft Glass main window shell with gliding capsule navigation and tray lifecycle."""
 from collections import deque
+import inspect
 import json
+import os
 import sys
 
-from PySide6.QtCore import QTimer, Qt, Slot
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QTimer, Slot
+from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPlainTextEdit,
+    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu,
     QScrollArea, QSystemTrayIcon, QVBoxLayout,
 )
 
 from desktop_ui.ipc_client import CoreState, IpcClient
 from desktop_ui.ipc_transport import Endpoint
-from desktop_ui.motion import AmbientCanvasWidget, AnimatedCollapsible, SoftGlassTabView
+from desktop_ui.motion import AmbientCanvasWidget, SoftGlassTabView
 from desktop_ui.pages_agents import AgentsPage
 from desktop_ui.pages_devices import DevicesPage
 from desktop_ui.pages_settings import SettingsPage
 from desktop_ui.pages_status import StatusPage
 from desktop_ui.theme import apply_theme, pulse_icon
-from desktop_ui.widgets import button, diagnostic_text, label
+from desktop_ui.widgets import diagnostic_text, label
 
 
 READ_ERRORS = {
@@ -39,6 +41,8 @@ ACTION_ERRORS = {
     Endpoint.INTERFACE: "无法更改局域网网卡",
     Endpoint.PROFILE_SWITCH: "无法切换连接方式",
     Endpoint.REMOTE: "未能保存远程连接",
+    Endpoint.PROFILE_DELETE: "无法删除远程连接配置",
+    Endpoint.REMOTE_QR: "无法生成远程配对二维码",
     Endpoint.SAVE_SETTINGS: "未能保存桌面设置",
 }
 
@@ -56,6 +60,7 @@ class MainWindow(QMainWindow):
         self._recovery = None
         self._busy = False
         self._quitting = False
+        self._hide_tip_shown = False
         self.exit_ready = False
         self._theme = "system"
 
@@ -85,12 +90,20 @@ class MainWindow(QMainWindow):
 
         self.tabs = SoftGlassTabView(self)
         self.tabs.setAccessibleName("AgentMonitor 页面")
-        self.status = StatusPage(self.toggle_monitoring, self.recover)
+        self.status = StatusPage(
+            self.toggle_monitoring,
+            self.recover,
+            open_agents=lambda: self.tabs.setCurrentIndex(1),
+            open_devices=lambda: self.tabs.setCurrentIndex(2),
+        )
         self.agents = AgentsPage(self.perform)
         self.devices = DevicesPage(
-            self.perform, self.submit, self.refresh_phones, lambda: self.tabs.setCurrentIndex(3), self._report_error
+            self.perform, self.submit, self.refresh_phones, self._open_remote_settings, self._report_error
         )
-        self.settings = SettingsPage(self.perform)
+        self.settings = SettingsPage(self.perform, self.show_diagnostics)
+        self.drawer = self.settings.drawer
+        self.diagnostics = self.settings.diagnostics
+        self._diag_collapse = self.settings.diag_collapse
         for title, content in (
             ("状态", self.status), ("Agent", self.agents),
             ("手机与连接", self.devices), ("设置", self.settings),
@@ -102,16 +115,6 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self.refresh_page)
         shell.addWidget(self.tabs, stretch=1)
 
-        self.drawer = button("▸ 诊断信息 / Diagnostics", self.show_diagnostics)
-        self.drawer.setProperty("drawer", True)
-        self.drawer.setCheckable(True)
-        shell.addWidget(self.drawer)
-        self.diagnostics = QPlainTextEdit()
-        self.diagnostics.setReadOnly(True)
-        self.diagnostics.setAccessibleName("诊断信息")
-        self.diagnostics.setMaximumHeight(180)
-        self._diag_collapse = AnimatedCollapsible(self.diagnostics, max_expanded_height=180, parent=self)
-        shell.addWidget(self._diag_collapse)
         self.setCentralWidget(root)
         self._build_tray()
         self.timer = QTimer(self)
@@ -140,16 +143,33 @@ class MainWindow(QMainWindow):
         if self.tray.isSystemTrayAvailable():
             self.tray.show()
 
-        app_menu = self.menuBar().addMenu("AgentMonitor")
-        quit_action = QAction("退出 AgentMonitor", self, menuRole=QAction.MenuRole.QuitRole)
-        quit_action.triggered.connect(self.quit_application)
-        app_menu.addAction(quit_action)
+        if sys.platform == "darwin":
+            app_menu = self.menuBar().addMenu("AgentMonitor")
+            quit_action = QAction("退出 AgentMonitor", self, menuRole=QAction.MenuRole.QuitRole)
+            quit_action.triggered.connect(self.quit_application)
+            app_menu.addAction(quit_action)
+
+    def _open_remote_settings(self, *, focus_viewer: bool = False):
+        self.tabs.setCurrentIndex(3)
+        self.settings.focus_remote_form(focus_viewer=focus_viewer)
 
     def closeEvent(self, event):
         event.ignore()
         if self.devices.dialog is not None:
             self.devices.dialog.reject()
         self.hide()
+        offscreen = (
+            os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
+            or QGuiApplication.platformName().lower() == "offscreen"
+        )
+        if not self._hide_tip_shown and not offscreen and self.tray.isVisible():
+            self._hide_tip_shown = True
+            self.tray.showMessage(
+                "AgentMonitor",
+                "已退回状态栏后台监控，点击图标可重新打开主窗口。",
+                QSystemTrayIcon.MessageIcon.Information,
+                4000,
+            )
 
     def reveal(self):
         if not self._quitting:
@@ -158,7 +178,9 @@ class MainWindow(QMainWindow):
             self.activateWindow()
 
     def _tray_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick or (
+            sys.platform != "darwin" and reason == QSystemTrayIcon.ActivationReason.Trigger
+        ):
             self.reveal()
 
     def show_pairing(self):
@@ -195,9 +217,10 @@ class MainWindow(QMainWindow):
                 self.note(state.detail)
             if state.phase == "error":
                 self._recovery = self.supervisor.retry if self.supervisor else None
-                self.status.show_error("监控服务反复退出。请查看诊断信息，10 分钟后可以手动重试。", "重试")
+                self.status.show_error("监控服务反复退出。请前往设置查看诊断信息，10 分钟后可以手动重试。", "重试")
         else:
             self.refresh()
+            self.read(Endpoint.PROFILES, self._render_profiles)
             self.read(Endpoint.SETTINGS, self._render_settings)
         self.note(f"core: {state.phase} | restarts: {state.restarts}")
         self._update_controls()
@@ -242,13 +265,19 @@ class MainWindow(QMainWindow):
             self.read(Endpoint.AGENTS, self._render_agents)
         if index == 2:
             self.refresh_phones()
-            self.read(Endpoint.PROFILES, self.devices.render_profiles)
+            self.read(Endpoint.PROFILES, self._render_profiles)
             self.read(Endpoint.INTERFACES, self._render_interfaces)
-        if index == 3 and not self.settings.loaded:
-            self.read(Endpoint.SETTINGS, self._render_settings)
+        if index == 3:
+            self.read(Endpoint.PROFILES, self._render_profiles)
+            if not self.settings.loaded:
+                self.read(Endpoint.SETTINGS, self._render_settings)
 
     def refresh_phones(self):
         self.read(Endpoint.PHONES, self._render_phones)
+
+    def _render_profiles(self, data):
+        self.devices.render_profiles(data)
+        self.settings.render_profiles(data)
 
     def _render_phones(self, data):
         self.devices.render_phones(data.get("phones", []))
@@ -278,6 +307,7 @@ class MainWindow(QMainWindow):
     def _render_status(self, data):
         self._status = data
         self.status.render(data)
+        self.devices.render_status(data)
         self._note_data("当前连接", {
             key: data[key] for key in ("core_pid", "version", "lan_running", "lan_host", "lan_port", "mdns_active")
             if key in data
@@ -308,6 +338,7 @@ class MainWindow(QMainWindow):
         self.settings.widget.setEnabled(ready and not self._busy)
         can_toggle = ready and bool(self._status) and not self._busy
         self.status.toggle.setEnabled(can_toggle)
+        self.status.step_monitor_btn.setEnabled(can_toggle and not self._status.get("monitoring"))
         self.tray_toggle.setEnabled(can_toggle)
         self.tray_toggle.setText(self.status.toggle.text())
         self.tray_pair.setEnabled(ready and not self._busy)
@@ -323,11 +354,11 @@ class MainWindow(QMainWindow):
 
     def _report_error(self, endpoint, error):
         text = READ_ERRORS.get(endpoint) or ACTION_ERRORS.get(endpoint) or "未能完成操作"
-        if endpoint in {Endpoint.MIGRATION_APPLY, Endpoint.MIGRATION_ROLLBACK} and self._status.get("monitoring"):
-            text = "请先在「状态」中停止监控，再继续迁移或回滚"
         if error.code == "autostart_unavailable":
             text = "请在已打包的 AgentMonitor 应用中设置登录时启动"
-        self.feedback.setText(f"⚠ {text.rstrip('。')}。可在诊断信息中查看详情。")
+        elif error.code == "viewer_token_missing":
+            text = "当前远程中继尚未保存只读查看凭据，请先前往「设置」补充查看凭据"
+        self.feedback.setText(f"⚠ {text.rstrip('。')}。可在「设置 → 诊断信息」中查看详情。")
         self.feedback.show()
         self._note_data("本地请求", vars(error))
         if endpoint == Endpoint.STATUS:
@@ -347,24 +378,26 @@ class MainWindow(QMainWindow):
             if endpoint in {Endpoint.START, Endpoint.STOP} and result.data and "monitoring" in result.data:
                 self._status["monitoring"] = result.data["monitoring"]
                 self.status.render(self._status)
+                self.devices.render_status(self._status)
             self._update_controls()
             if self._quitting or runtime != self.client.runtime:
                 return
             if result.error:
                 self._report_error(endpoint, result.error)
                 if on_error:
-                    on_error()
+                    if len(inspect.signature(on_error).parameters) > 0:
+                        on_error(result.error)
+                    else:
+                        on_error()
             else:
-                if endpoint in {
-                    Endpoint.MIGRATION_DETECT, Endpoint.MIGRATION_PLAN, Endpoint.MIGRATION_APPLY,
-                    Endpoint.MIGRATION_ROLLBACK, Endpoint.CLEANUP,
-                }:
+                if endpoint == Endpoint.CLEANUP:
                     self._note_data("维护", result.data)
                 if on_success:
                     on_success(result.data)
-            if endpoint in {Endpoint.SAVE_SETTINGS, Endpoint.MIGRATION_APPLY,
-                            Endpoint.MIGRATION_ROLLBACK, Endpoint.CLEANUP}:
+            if endpoint in {Endpoint.SAVE_SETTINGS, Endpoint.CLEANUP}:
                 self.read(Endpoint.SETTINGS, self._render_settings)
+            if endpoint in {Endpoint.REMOTE, Endpoint.PROFILE_DELETE, Endpoint.PROFILE_SWITCH}:
+                self.read(Endpoint.PROFILES, self._render_profiles)
             if endpoint == Endpoint.PAIR_START:
                 self.refresh_phones()
             self.refresh()

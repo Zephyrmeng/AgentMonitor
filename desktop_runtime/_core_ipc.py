@@ -9,7 +9,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from ._legacy_install import MigrationConflict
 from .diagnostics import check_github_updates, export_sanitized_bundle
 from .pairing_uri import valid_name
 from .profiles import _json_object
@@ -23,7 +22,6 @@ class IPCError(Exception):
 
 
 _REMOTE_FIELDS = {"viewer_token": str, "label": str, "test_only": bool}
-_MIGRATION_FIELDS = {"confirm_manual_stopped": bool, "plan_id": str, "migration_id": str}
 _SETTINGS_FIELDS = {"autostart": bool, "theme": str, "display_name": str}
 
 
@@ -78,9 +76,6 @@ def create_ipc_app(core, port, bearer):
             response = await call_next(request)
         except IPCError as exc:
             return _error(exc)
-        except MigrationConflict as exc:
-            return _error(IPCError(409, "migration_conflict", str(exc),
-                                   "Review the migration plan and resolve the conflict.", True))
         except ValueError:
             return _error(IPCError(400, "invalid_request", "The requested settings or identifiers are invalid.",
                                    "Review the input or refresh desktop state.", False))
@@ -169,52 +164,13 @@ def create_ipc_app(core, port, bearer):
         data = await _body(request, {"endpoint": str, "write_token": str}, _REMOTE_FIELDS)
         return await locked(core.remote_profile, **data)
 
-    @app.get(path + "/migration/detect")
-    async def detect():
-        return await locked(core.migration.detect)
+    @app.post(path + "/profiles/{profile_id}/delete")
+    async def delete_profile(profile_id: str):
+        return await locked(core.delete_profile, profile_id)
 
-    @app.post(path + "/migration/plan")
-    async def plan(request: Request):
-        data = await _body(request, optional=_MIGRATION_FIELDS)
-
-        def create_plan():
-            confirmed = data.get("confirm_manual_stopped", False)
-            preview = core.migration.plan(confirm_manual_stopped=confirmed)
-            core.migration_plan = (preview["plan_id"], confirmed) if preview["can_apply"] else None
-            return preview
-        return await locked(create_plan)
-
-    @app.post(path + "/migration/apply")
-    async def apply(request: Request):
-        data = await _body(request, optional=_MIGRATION_FIELDS)
-
-        def apply_plan():
-            if core.monitoring:
-                raise MigrationConflict("Stop desktop monitoring before migrating the legacy setup.")
-            planned = core.migration_plan
-            if planned is None or data.get("plan_id") != planned[0]:
-                raise MigrationConflict("Generate and review a migration plan before applying it.")
-            result = core.migration.apply(confirm_manual_stopped=planned[1], plan_id=planned[0])
-            core.migration_plan = None
-            return {**result, "migration_id": result["profile_id"]}
-        return await locked(apply_plan)
-
-    @app.post(path + "/migration/rollback")
-    async def rollback(request: Request):
-        data = await _body(request, optional=_MIGRATION_FIELDS)
-
-        async def undo():
-            if core.monitoring:
-                raise MigrationConflict("Stop desktop monitoring before rolling back.")
-            record = core.migration.detect()["migration"]
-            migration_id = data.get("migration_id")
-            if migration_id is not None and (not record or record["profile_id"] != migration_id):
-                raise MigrationConflict("This migration record is no longer current.")
-            result = await asyncio.to_thread(core.migration.rollback)
-            if record and core.settings["active_profile_id"] == record["profile_id"]:
-                await core.switch_profile(core.settings["lan_profile_id"])
-            return result
-        return await locked(undo)
+    @app.post(path + "/profiles/{profile_id}/remote-qr")
+    async def remote_qr(profile_id: str):
+        return await locked(core.remote_qr, profile_id)
 
     @app.get(path + "/settings")
     async def settings():

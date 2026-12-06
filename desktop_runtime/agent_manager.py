@@ -167,7 +167,7 @@ class AgentManager:
                     detail = ("Recent Codex signal observed, but not all managed hooks are trusted."
                               if recent else "Codex hooks are registered.")
                     return self._status(agent, installed, "awaiting_trust", detail,
-                                        "Review and trust Agent Monitor in /hooks or Settings → Hooks.",
+                                        "Review and trust Agent Monitor in Codex CLI /hooks or Codex Desktop Settings → Hooks.",
                                         owned=True, signal=signal)
                 return self._status(agent, installed, "connected_active" if recent else "connected_idle",
                                     "Recent agent signal observed." if recent else "Hook configuration verified.",

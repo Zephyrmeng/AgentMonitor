@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Agent Monitor</string>
     <string name="widget_name">Agent 状态 · 看板</string>
-    <string name="widget_initial">上次状态 · 待处理 —\n数据截至 —\nMac 最近连接 —\n尚未同步</string>
+    <string name="widget_initial">上次状态 · 待处理 —\n数据截至 —\n电脑最近连接 —\n尚未同步</string>
     <string name="widget_compact_name">Agent 状态 · 紧凑</string>
 </resources>

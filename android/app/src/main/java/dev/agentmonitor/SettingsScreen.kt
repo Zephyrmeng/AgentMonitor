@@ -25,10 +25,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Stable
 internal class SettingsDraftState {
@@ -100,8 +103,7 @@ internal fun SettingsScreen(
     signals: SystemEffectSignals,
     settingsActive: Boolean,
     previewBlocked: Boolean,
-    onConfirmRemote: (RelayConfig, String?) -> Unit,
-    onLanPairing: (PairingDraft.Lan) -> Unit,
+    onRemoteConnected: () -> Unit,
     onConnect: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -116,8 +118,12 @@ internal fun SettingsScreen(
     val phase by runtime.phase.collectAsStateWithLifecycle()
     var connectionTestResult by remember(runtime) { mutableStateOf("") }
     var testingConnection by remember(runtime) { mutableStateOf(false) }
-    LaunchedEffect(runtime, draft, profiles.activeProfileId, profiles.active?.credentialRef) {
-        if (draft.pendingPairing == null) draft.reset(runtime.config())
+    var savingRemote by remember(runtime) { mutableStateOf(false) }
+    LaunchedEffect(runtime, draft, profiles.activeProfileId, profiles.active?.credentialRef, profiles.profiles.size) {
+        if (draft.pendingPairing == null && !savingRemote) {
+            val saved = withContext(Dispatchers.IO) { runtime.config() }
+            if (draft.pendingPairing == null && !savingRemote) draft.reset(saved)
+        }
     }
     var promotionSettingsUnavailable by remember { mutableStateOf(false) }
     var notificationSettingsUnavailable by remember { mutableStateOf(false) }
@@ -148,12 +154,18 @@ internal fun SettingsScreen(
         }
         if (draft.remoteExpanded) item("monitor", contentType = "monitor-form") {
             SettingsRelayConnectionCard(
-                runtime = runtime,
                 draft = draft,
                 active = active,
                 testing = testingConnection,
+                saving = savingRemote,
                 result = connectionTestResult,
                 onResultChange = { connectionTestResult = it },
+                onDiscardDraft = {
+                    connectionTestResult = ""
+                    scope.launch {
+                        draft.reset(withContext(Dispatchers.IO) { runtime.config() })
+                    }
+                },
                 onTestConnection = { typed ->
                     testingConnection = true
                     connectionTestResult = "正在读取快照"
@@ -170,9 +182,30 @@ internal fun SettingsScreen(
                         }
                     }
                 },
-                onConfirmRemote = onConfirmRemote,
-                onLanPairing = onLanPairing,
-                onStop = onStop,
+                onSaveRemote = { typed, label ->
+                    savingRemote = true
+                    connectionTestResult = ""
+                    scope.launch {
+                        try {
+                            if (runtime.appearance.active.value) onStop()
+                            val stopped = withTimeoutOrNull(5_000L) { runtime.appearance.active.first { !it }; true } == true
+                            val savedConfig = if (stopped) {
+                                withContext(Dispatchers.IO) {
+                                    if (runtime.configure(typed, label)) runtime.config() else null
+                                }
+                            } else null
+                            if (savedConfig != null) {
+                                draft.reset(savedConfig)
+                                draft.remoteExpanded = false
+                                onRemoteConnected()
+                            } else {
+                                connectionTestResult = "未能保存并切换远程中继，请稍后重试。"
+                            }
+                        } finally {
+                            savingRemote = false
+                        }
+                    }
+                },
             )
         }
         item("alerts-heading", contentType = "group-heading") { SettingsGroupHeading("提醒分级", "哪些事情需要提醒我？") }

@@ -6,11 +6,11 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build Signed Release APK & Publish
+  build-android:
+    name: Build Signed Android Release APK
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -79,11 +79,11 @@ jobs:
           print(f"PASS: tag {tag} matches Android versionName")
           PY
 
-      - name: Verify APK signature, exact permissions & generate checksums
+      - name: Verify APK signature & exact permissions
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           TAG="${GITHUB_REF_NAME}"
-          OUT_DIR="$RUNNER_TEMP/release-assets"
+          OUT_DIR="$RUNNER_TEMP/release-android"
           mkdir -p "$OUT_DIR"
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           APK_DST="$OUT_DIR/AgentMonitor-${TAG}-release.apk"
@@ -110,20 +110,201 @@ jobs:
           assert perms == expected, f"Release APK permission drift: {sorted(perms)}"
           print("PASS: signed Release APK matches exact 10 permissions (zero ACCESS_LOCAL_NETWORK)")
           PY
-          cp LICENSE THIRD_PARTY_NOTICES.md "$OUT_DIR/"
-          (cd "$OUT_DIR" && sha256sum "AgentMonitor-${TAG}-release.apk" LICENSE THIRD_PARTY_NOTICES.md > SHA256SUMS.txt)
-          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Upload signed Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: ${{ runner.temp }}/release-android/AgentMonitor-${{ github.ref_name }}-release.apk
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Shred temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
+
+  build-macos:
+    name: Build macOS Apple Silicon DMG
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: arm64
+
+      - name: Verify tag matches macOS packaging version
+        run: |
+          python3 - "$GITHUB_REF_NAME" <<'PY'
+          from pathlib import Path
+          import plistlib, re, sys
+          tag = sys.argv[1]
+          common = Path("packaging/build_common.py").read_text(encoding="utf-8")
+          m = re.search(r'^VERSION\s*=\s*"([^"]+)"', common, re.M)
+          assert m, "VERSION not found in packaging/build_common.py"
+          expected = "v" + m.group(1)
+          assert tag == expected, f"Tag {tag!r} does not match packaging/build_common.py VERSION ({expected!r})"
+          plist = plistlib.loads(Path("packaging/macos/Info.plist.template").read_bytes())
+          plist_ver = "v" + plist["CFBundleShortVersionString"]
+          assert tag == plist_ver, f"Tag {tag!r} does not match Info.plist.template ({plist_ver!r})"
+          print(f"PASS: tag {tag} matches macOS desktop packaging version")
+          PY
+
+      - name: Install desktop & packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[desktop,desktop-build,dev]"
+
+      - name: Build and sign macOS app bundle and DMG
+        env:
+          AGENT_MONITOR_CODESIGN_IDENTITY: ${{ secrets.AGENT_MONITOR_CODESIGN_IDENTITY }}
+        run: python packaging/macos/build_dmg.py
+
+      - name: Smoke test macOS bundle and isolated helper
+        run: python packaging/smoke_package.py macos dist/AgentMonitor.app
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/AgentMonitor-*-macos-arm64.dmg
+            dist/LGPL_CORRESPONDING_SOURCES.txt
+            dist/macos-signature.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 Installer & Portable ZIP
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Verify tag matches Windows packaging version
+        shell: bash
+        run: |
+          python - "$GITHUB_REF_NAME" <<'PY'
+          from pathlib import Path
+          import re, sys
+          tag = sys.argv[1]
+          common = Path("packaging/build_common.py").read_text(encoding="utf-8")
+          m = re.search(r'^VERSION\s*=\s*"([^"]+)"', common, re.M)
+          assert m, "VERSION not found in packaging/build_common.py"
+          expected = "v" + m.group(1)
+          assert tag == expected, f"Tag {tag!r} does not match packaging/build_common.py VERSION ({expected!r})"
+          iss = Path("packaging/windows/agentmonitor.iss").read_text(encoding="utf-8")
+          im = re.search(r'^#define\s+AppVersion\s+"([^"]+)"', iss, re.M)
+          assert im, "AppVersion not found in packaging/windows/agentmonitor.iss"
+          iss_ver = "v" + im.group(1)
+          assert tag == iss_ver, f"Tag {tag!r} does not match agentmonitor.iss AppVersion ({iss_ver!r})"
+          print(f"PASS: tag {tag} matches Windows desktop packaging version")
+          PY
+
+      - name: Install desktop & packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[desktop,desktop-build,dev]"
+
+      - name: Ensure Inno Setup is available
+        shell: pwsh
+        run: |
+          $iscc6 = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          $iscc7 = Join-Path ${env:ProgramFiles} "Inno Setup 7\ISCC.exe"
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and !(Test-Path $iscc6) -and !(Test-Path $iscc7)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build Windows onedir, portable ZIP, and Inno Setup installer
+        run: python packaging/windows/build_windows.py --require-installer
+
+      - name: Smoke test isolated Windows onedir
+        run: python packaging/smoke_package.py windows dist/AgentMonitor
+
+      - name: Smoke test Windows installer upgrade
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Path dist -Filter "AgentMonitor-*-windows-x64-setup.exe" | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $setup) { throw "Setup installer not found in dist/" }
+          python packaging/smoke_package.py windows dist/AgentMonitor --installer "$setup"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/AgentMonitor-*-windows-x64-setup.exe
+            dist/AgentMonitor-*-windows-x64-portable.zip
+            dist/LGPL_CORRESPONDING_SOURCES.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Unified GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [build-android, build-macos, build-windows]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Android release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: ${{ runner.temp }}/downloads/android
+
+      - name: Download macOS release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-macos
+          path: ${{ runner.temp }}/downloads/macos
+
+      - name: Download Windows release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/downloads/windows
+
+      - name: Assemble unified release assets & SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$OUT_DIR"
+          cp "$RUNNER_TEMP/downloads/android/"*.apk "$OUT_DIR/"
+          cp "$RUNNER_TEMP/downloads/macos/"*.dmg "$OUT_DIR/"
+          cp "$RUNNER_TEMP/downloads/macos/macos-signature.txt" "$OUT_DIR/"
+          cp "$RUNNER_TEMP/downloads/macos/LGPL_CORRESPONDING_SOURCES.txt" "$OUT_DIR/LGPL_CORRESPONDING_SOURCES-macos-arm64.txt"
+          cp "$RUNNER_TEMP/downloads/windows/"*-setup.exe "$OUT_DIR/"
+          cp "$RUNNER_TEMP/downloads/windows/"*-portable.zip "$OUT_DIR/"
+          cp "$RUNNER_TEMP/downloads/windows/LGPL_CORRESPONDING_SOURCES.txt" "$OUT_DIR/LGPL_CORRESPONDING_SOURCES-windows-x64.txt"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$OUT_DIR/"
+          python3 - "$OUT_DIR" <<'PY'
+          import hashlib
+          from pathlib import Path
+          import sys
+
+          out_dir = Path(sys.argv[1])
+          entries = []
+          for path in sorted(p for p in out_dir.iterdir() if p.is_file() and p.name != "SHA256SUMS.txt"):
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              entries.append(f"{digest}  {path.name}\n")
+          assert len(entries) == 9, f"Expected 9 release assets before SHA256SUMS.txt, got {len(entries)}: {entries}"
+          (out_dir / "SHA256SUMS.txt").write_text("".join(entries), encoding="utf-8")
+          PY
+          ls -la "$OUT_DIR"
+          cat "$OUT_DIR/SHA256SUMS.txt"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            ${{ runner.temp }}/release-assets/AgentMonitor-${{ github.ref_name }}-release.apk
-            ${{ runner.temp }}/release-assets/SHA256SUMS.txt
-            ${{ runner.temp }}/release-assets/LICENSE
-            ${{ runner.temp }}/release-assets/THIRD_PARTY_NOTICES.md
+            ${{ runner.temp }}/release-assets/*

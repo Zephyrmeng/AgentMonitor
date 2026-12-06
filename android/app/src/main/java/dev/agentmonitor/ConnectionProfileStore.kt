@@ -78,6 +78,18 @@ internal class ConnectionProfileStore(
     }
 
     @Synchronized
+    fun deleteProfile(profileId: String): Boolean {
+        val current = value.value
+        if (profileId == current.activeProfileId) return false
+        val target = current.profiles.firstOrNull { it.profileId == profileId } ?: return false
+        val next = current.copy(profiles = current.profiles.filterNot { it.profileId == profileId })
+        val cacheRemovals = listOf("snapshot", "received_at", "timeline").associate { cacheKey(profileId, it) to null }
+        if (!persist(next, cacheRemovals, durable = true)) return false
+        target.credentialRef?.let(credentials::remove)
+        return true
+    }
+
+    @Synchronized
     fun tokenRead(profile: ConnectionProfile): CredentialRead {
         val ref = profile.credentialRef ?: return CredentialRead.Missing
         val read = credentials.readChecked(ref)
@@ -193,6 +205,23 @@ internal fun restoredPhase(profile: ConnectionProfile?): ConnectionPhase =
 
 internal fun unreachablePhase(mode: ConnectionMode, hasRemote: Boolean, leftLan: Boolean = true): ConnectionPhase =
     if (mode == ConnectionMode.LAN && !hasRemote && leftLan) ConnectionPhase.LEFT_LAN_NO_REMOTE else ConnectionPhase.UNREACHABLE
+
+private val REMOTE_SWITCH_ELIGIBLE_PHASES = setOf(
+    ConnectionPhase.LEFT_LAN_NO_REMOTE,
+    ConnectionPhase.UNREACHABLE,
+    ConnectionPhase.RECONNECTING,
+    ConnectionPhase.AWAITING_AUTHORIZATION,
+    ConnectionPhase.STOPPED_TIMEOUT,
+)
+
+internal fun findQuickRemoteSwitchTarget(
+    profiles: ConnectionProfiles,
+    phase: ConnectionPhase,
+): ConnectionProfile? {
+    val active = profiles.active ?: return null
+    if (active.mode != ConnectionMode.LAN || phase !in REMOTE_SWITCH_ELIGIBLE_PHASES) return null
+    return profiles.profiles.firstOrNull { it.mode == ConnectionMode.REMOTE }
+}
 
 internal data class ConnectionStatus(val phase: ConnectionPhase, val lastVerifiedAt: Instant?) {
     val stale get() = phase != ConnectionPhase.CONNECTED && lastVerifiedAt != null

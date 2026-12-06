@@ -24,13 +24,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 
 @Immutable
@@ -169,4 +177,103 @@ internal fun PrimaryTabContent(tab: Tab, reduceMotion: Boolean, content: @Compos
             alpha = if (distance == 0f) 1f else 1f - .08f * (remaining / distance)
         }) { content() }
     }
+}
+
+@Composable
+internal fun OverviewRouteHost(
+    runtime: MonitorRuntime,
+    received: ReceivedSnapshot?,
+    transport: TransportState,
+    contentPadding: PaddingValues,
+    scenario: SampleScenario,
+    active: Boolean,
+    visible: Boolean,
+    queue: AttentionQueue,
+    filter: RunFilter,
+    profiles: ConnectionProfiles,
+    phase: ConnectionPhase,
+    onFilter: (RunFilter) -> Unit,
+    onOpenPreview: () -> Unit,
+    onExitSample: () -> Unit,
+    onOpenAttention: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onLoadSample: () -> Unit,
+    onConnect: () -> Unit,
+    onRetry: () -> Unit,
+    onStop: () -> Unit,
+    onRemoteActivated: (RelayConfig?) -> Unit,
+    onConfigureRemote: () -> Unit,
+    onProfileClick: () -> Unit,
+    onRun: (String) -> Unit,
+    onScrollCompactChange: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val liveTrigger by runtime.appearance.liveUpdateTrigger.collectAsStateWithLifecycle()
+    val liveDiagnostics by runtime.liveUpdateDiagnostics.collectAsStateWithLifecycle()
+    val liveSession by runtime.liveUpdateSessionState.collectAsStateWithLifecycle()
+    val liveNotice = remember(active, scenario, liveTrigger, liveDiagnostics, liveSession) {
+        resolveOverviewLiveUpdateNotice(active, scenario, liveTrigger, liveDiagnostics, liveSession)
+    }
+    val remoteTarget = remember(profiles, phase) { findQuickRemoteSwitchTarget(profiles, phase) }
+    var switchingRemote by remember(runtime) { mutableStateOf(false) }
+    var switchError by remember(runtime) { mutableStateOf<String?>(null) }
+    LaunchedEffect(profiles.activeProfileId, phase) { switchError = null }
+
+    OverviewScreen(
+        received = received,
+        transport = transport,
+        contentPadding = contentPadding,
+        sampleScenario = scenario,
+        active = active,
+        visible = visible,
+        queue = queue,
+        filter = filter,
+        onFilter = onFilter,
+        onOpenPreview = onOpenPreview,
+        onExitSample = onExitSample,
+        onOpenAttention = onOpenAttention,
+        onOpenDiagnostics = onOpenDiagnostics,
+        onLoadSample = onLoadSample,
+        profile = profiles.active,
+        phase = phase,
+        onConnect = onConnect,
+        onRetry = onRetry,
+        onRun = onRun,
+        canSwitchToRemote = remoteTarget != null,
+        switchingRemote = switchingRemote,
+        switchError = switchError,
+        onSwitchRemote = {
+            val target = remoteTarget ?: return@OverviewScreen
+            if (switchingRemote) return@OverviewScreen
+            switchingRemote = true
+            switchError = null
+            scope.launch {
+                try {
+                    if (runtime.appearance.active.value) onStop()
+                    val stopped = withTimeoutOrNull(5_000L) { runtime.appearance.active.first { !it }; true } == true
+                    val (activated, refreshedConfig) = if (stopped) {
+                        withContext(Dispatchers.IO) {
+                            if (runtime.activateProfile(target.profileId)) true to runtime.config() else false to null
+                        }
+                    } else false to null
+                    if (activated) {
+                        onRemoteActivated(refreshedConfig)
+                    } else {
+                        switchError = "未能切换到远程中继，请稍后重试。"
+                    }
+                } finally {
+                    switchingRemote = false
+                }
+            }
+        },
+        onConfigureRemote = onConfigureRemote,
+        onProfileClick = onProfileClick,
+        liveUpdateNotice = liveNotice,
+        onOpenLiveUpdatePermission = {
+            openNotificationSettings(context, runtime.notices.promotionSettingsIntent())
+        },
+        onRestoreLiveUpdate = runtime::restoreLiveUpdate,
+        onScrollCompactChange = onScrollCompactChange,
+    )
 }

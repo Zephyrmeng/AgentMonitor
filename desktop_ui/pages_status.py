@@ -1,5 +1,5 @@
 """Status overview page matching Android Overview Soft Glass card hierarchy."""
-from PySide6.QtWidgets import QHBoxLayout, QLabel
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
 from desktop_ui.widgets import button, card, label, meta_tile, page, section_header, set_pill, time_label
 
@@ -20,8 +20,31 @@ EVENT_NAMES = {
 }
 
 
+def _step_row(title_text: str, desc_text: str, pill_text: str, action_text: str, callback):
+    tile = QFrame()
+    tile.setProperty("tile", True)
+    row = QHBoxLayout(tile)
+    row.setContentsMargins(12, 9, 12, 9)
+    row.setSpacing(10)
+    pill = label(pill_text, style="pill")
+    pill.setWordWrap(False)
+    set_pill(pill, pill_text, "neutral")
+    row.addWidget(pill)
+    text_col = QVBoxLayout()
+    text_col.setSpacing(2)
+    text_col.addWidget(label(title_text, style="section"))
+    desc = label(desc_text, style="caption")
+    text_col.addWidget(desc)
+    row.addLayout(text_col, stretch=1)
+    act = button(action_text, callback)
+    row.addWidget(act)
+    return tile, pill, desc, act
+
+
 class StatusPage:
-    def __init__(self, toggle, recover):
+    def __init__(self, toggle, recover, open_agents=None, open_devices=None):
+        self._open_agents = open_agents or (lambda: None)
+        self._open_devices = open_devices or (lambda: None)
         self.widget, layout = page("状态", "查看这台电脑的只读监控状态与最近活动。", chip_text="V1 只读")
 
         summary, box = card(elevated=True, spacing=12)
@@ -38,14 +61,41 @@ class StatusPage:
         tiles.setSpacing(10)
         self.agents = label("等待确认", style="metric")
         self.phones = label("等待确认", style="metric")
-        tiles.addWidget(meta_tile("已接入的 Agent", self.agents), stretch=3)
-        tiles.addWidget(meta_tile("已配对手机", self.phones), stretch=2)
+        self.agents_tile = meta_tile("已接入的 Agent", self.agents, on_click=open_agents)
+        self.phones_tile = meta_tile("已配对手机", self.phones, on_click=open_devices)
+        tiles.addWidget(self.agents_tile, stretch=3)
+        tiles.addWidget(self.phones_tile, stretch=2)
         box.addLayout(tiles)
 
         self.toggle = button("开启监控", toggle, primary=True)
         self.toggle.setEnabled(False)
         box.addWidget(self.toggle)
         layout.addWidget(summary)
+
+        self.onboarding_card, ob_box = card(spacing=8)
+        ob_head = QHBoxLayout()
+        ob_head.setSpacing(8)
+        ob_head.addWidget(label("三步快速上手", style="section"), stretch=1)
+        self.onboarding_chip = label("0 / 3 已完成", style="chip")
+        ob_head.addWidget(self.onboarding_chip)
+        ob_box.addLayout(ob_head)
+        t1, self.step1_pill, self.step1_desc, self.step_agents_btn = _step_row(
+            "1. 接入本地 Agent", "在「Agent」页启用 Claude Code、Codex 或 Antigravity 只读接入",
+            "第 1 步", "前往 Agent", self._open_agents,
+        )
+        t2, self.step2_pill, self.step2_desc, self.step_monitor_btn = _step_row(
+            "2. 开启监控", "启动本机只读事件采集与连接监听",
+            "第 2 步", "开启监控", toggle,
+        )
+        self.step_monitor_btn.setEnabled(False)
+        t3, self.step3_pill, self.step3_desc, self.step_devices_btn = _step_row(
+            "3. 连接手机", "在同一局域网扫码配对手机，或切换为远程中继",
+            "第 3 步", "前往连接", self._open_devices,
+        )
+        for step_tile in (t1, t2, t3):
+            ob_box.addWidget(step_tile)
+        layout.addWidget(self.onboarding_card)
+        self.onboarding_card.hide()
 
         self.banner, banner_box = card(spacing=8, margins=(14, 12, 14, 12))
         banner_row = QHBoxLayout()
@@ -67,20 +117,50 @@ class StatusPage:
 
     def render(self, data):
         monitoring = data.get("monitoring") is True
-        mode = MODE_NAMES.get(data.get("mode"))
+        raw_mode = data.get("mode")
+        mode = MODE_NAMES.get(raw_mode)
         set_pill(self.state, "● 监控中" if monitoring else "○ 已停止监控", "running" if monitoring else "neutral")
         set_pill(self.mode, f"↔ {mode}" if mode else "◌ 连接方式待确认", "good" if mode else "neutral")
         self.toggle.setText("停止监控" if monitoring else "开启监控")
 
-        agents = data.get("agents_connected")
-        if isinstance(agents, list):
-            connected = "、".join(dict.fromkeys(
-                AGENT_NAMES[item] for item in agents if isinstance(item, str) and item in AGENT_NAMES
-            ))
-            agents = connected or (f"{len(agents)} 个" if agents else "暂未接入")
+        connected_raw = data.get("agents_connected")
+        awaiting_raw = data.get("agents_awaiting_trust")
+        connected_ids = [item for item in (connected_raw or []) if isinstance(item, str) and item]
+        awaiting_ids = [
+            item for item in (awaiting_raw or [])
+            if isinstance(item, str) and item and item not in connected_ids
+        ]
+        if isinstance(connected_raw, list):
+            display_items = list(dict.fromkeys(AGENT_NAMES.get(item, item) for item in connected_ids))
+            for item in dict.fromkeys(awaiting_ids):
+                display_items.append(f"{AGENT_NAMES.get(item, item)}（待信任）")
+            agents_text = "、".join(display_items) if display_items else "暂未接入"
+        elif type(connected_raw) in {int, str}:
+            agents_text = str(connected_raw)
+        else:
+            agents_text = "等待确认"
         phones = data.get("paired_phone_count")
-        self.agents.setText(str(agents) if type(agents) in {int, str} else "等待确认")
+        self.agents.setText(agents_text)
         self.phones.setText(str(phones) if type(phones) is int else "等待确认")
+
+        step1_done = bool(connected_ids)
+        step2_done = monitoring
+        step3_done = (raw_mode == "remote") or (type(phones) is int and phones > 0)
+        done_count = int(step1_done) + int(step2_done) + int(step3_done)
+        self.onboarding_chip.setText(f"{done_count} / 3 已完成")
+        if step1_done:
+            set_pill(self.step1_pill, "✓ 已完成", "good")
+            self.step1_desc.setText("本地 Agent 已接入就绪")
+        elif awaiting_ids:
+            set_pill(self.step1_pill, "◐ 待信任", "warn")
+            self.step1_desc.setText("请在对应应用中确认信任后，前往「Agent」页点击检查接入")
+        else:
+            set_pill(self.step1_pill, "第 1 步", "neutral")
+            self.step1_desc.setText("在「Agent」页启用 Claude Code、Codex 或 Antigravity 只读接入")
+        set_pill(self.step2_pill, "✓ 已完成" if step2_done else "第 2 步", "good" if step2_done else "neutral")
+        self.step_monitor_btn.setText("已开启" if step2_done else "开启监控")
+        set_pill(self.step3_pill, "✓ 已完成" if step3_done else "第 3 步", "good" if step3_done else "neutral")
+        self.onboarding_card.setVisible(done_count < 3)
 
         events = []
         for event in (data.get("recent_events") or [])[:8]:
@@ -99,6 +179,7 @@ class StatusPage:
         self.agents.setText("等待确认")
         self.phones.setText("等待确认")
         self.events.setText("等待监控服务连接")
+        self.onboarding_card.hide()
 
     def show_error(self, message=None, action=None):
         self.banner.setVisible(bool(message))

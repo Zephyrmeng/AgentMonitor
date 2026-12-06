@@ -42,13 +42,45 @@ def card(*, elevated=False, spacing=10, margins=(18, 16, 18, 16)):
     return frame, layout
 
 
-def meta_tile(caption: str, value_widget: QLabel):
-    frame = QFrame()
+class _ClickableTile(QFrame):
+    def __init__(self, on_click):
+        super().__init__()
+        self._on_click = on_click
+        self.setProperty("clickable", True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self._on_click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.isAutoRepeat():
+            self._on_click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def meta_tile(caption: str, value_widget: QLabel, *, on_click=None):
+    frame = _ClickableTile(on_click) if on_click is not None else QFrame()
     frame.setProperty("tile", True)
+    if on_click is not None:
+        frame.setAccessibleName(caption)
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(14, 11, 14, 11)
     layout.setSpacing(4)
-    layout.addWidget(label(caption, style="caption"))
+    head = QHBoxLayout()
+    head.setSpacing(4)
+    head.addWidget(label(caption, style="caption"), stretch=1)
+    if on_click is not None:
+        arrow = label("›", style="caption")
+        arrow.setWordWrap(False)
+        head.addWidget(arrow)
+    layout.addLayout(head)
     layout.addWidget(value_widget)
     return frame
 

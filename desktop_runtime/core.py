@@ -1,7 +1,6 @@
 """Headless desktop runtime and the local GUI control plane."""
 import asyncio
 from contextlib import closing
-from dataclasses import asdict
 import os
 from pathlib import Path
 import secrets
@@ -19,17 +18,17 @@ from platform_adapters.secrets import SecretStore
 from ._agent_hooks import json_bytes
 from ._core_autostart import DesktopAutostart
 from ._core_ipc import IPCError, create_ipc_app
-from ._core_remote import probe_remote, remote_configuration
+from ._core_remote import (
+    build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile,
+)
 from ._core_status import inspect_activity
-from ._legacy_install import MigrationConflict, delivery_lock
 from .agent_manager import AgentManager
 from .diagnostics import VERSION
 from .identity import load_or_create_identity
 from .lan_server import LanServer, _EmbeddedServer, bind_listener, create_lan_app
-from .migration import MigrationManager
 from .pairing_store import PairingStore
-from .pairing_uri import build_uri, valid_name
-from .profiles import Profile, ProfileController, _read_json, profile_outbox_path
+from .pairing_uri import build_uri
+from .profiles import Profile, ProfileController, _read_json, delivery_lock, profile_outbox_path
 
 
 def _packaged_commands():
@@ -55,7 +54,6 @@ class DesktopCore:
         self.shutdown_requested = asyncio.Event()
         self.settings = {}
         self.offer = None
-        self.migration_plan = None
         self.last_error = None
         self._signals = {}
         self._serve_task = self._server = None
@@ -154,8 +152,6 @@ class DesktopCore:
         self.agents = AgentManager(self.data_dir, self.helper, self.controller.state_path,
                                    home_dir=self.home, env=self.env,
                                    last_signal=lambda agent: self._signals.get(agent, (None, False)))
-        self.migration = MigrationManager(self.data_dir, secret_store=self.secret_store,
-                                          home_dir=self.home, env=self.env, mapping_path=self.mapping_path)
 
     def _guard_remote(self, endpoint, bearer):
         post = self.remote_transport(endpoint, bearer)
@@ -209,18 +205,13 @@ class DesktopCore:
             self.last_error = "Could not start monitoring."
             if isinstance(exc, IPCError):
                 raise
-            if isinstance(exc, MigrationConflict):
-                raise
             raise IPCError(409, "start_failed", self.last_error,
                            "Check network availability, profile credentials, and local storage.", True) from None
         self.last_error = None
         return {"monitoring": True}
 
     async def _start_profile(self, profile):
-        with ProcessLock(self.data_dir / "migration.lock"):
-            if profile.mode == "remote":
-                await asyncio.to_thread(self.migration.assert_profile_safe, profile.profile_id)
-            await self._activate(profile)
+        await self._activate(profile)
 
     async def _activate(self, profile):
         started_lan = profile.mode == "lan" and not self.lan_running
@@ -306,7 +297,9 @@ class DesktopCore:
 
     def status(self):
         recent = self._activity()
-        agents = [item["id"] for item in self.agents.detect_all() if item["status"].startswith("connected_")]
+        detected = self.agents.detect_all()
+        agents = [item["id"] for item in detected if item["status"].startswith("connected_")]
+        awaiting_trust = [item["id"] for item in detected if item["status"] == "awaiting_trust"]
         error = self.last_error
         if self.monitoring and self.selected.mode == "lan" and not self.lan_running:
             error = "The LAN listener stopped. Restart monitoring."
@@ -318,7 +311,8 @@ class DesktopCore:
                 "lan_host": self.lan.bound_host, "lan_port": self.lan.port, "lan_fp": self.identity.fp,
                 "mdns_active": bool(self.lan_running and self.lan._advertiser and not self.lan.discovery_error),
                 "paired_phone_count": sum(item["revoked_at"] is None for item in self.pairings.list_phones()),
-                "agents_connected": agents, "recent_events": recent, "last_error": error,
+                "agents_connected": agents, "agents_awaiting_trust": awaiting_trust,
+                "recent_events": recent, "last_error": error,
                 "core_pid": os.getpid(), "restart_count": self.settings["restart_count"], "version": VERSION}
 
     def phones(self):
@@ -396,10 +390,7 @@ class DesktopCore:
                            "Choose a reachable interface or retry.", True) from None
 
     def profiles(self):
-        labels = self.settings.get("profile_labels", {})
-        return {"active_profile_id": self.selected.profile_id,
-                "profiles": [{**asdict(item), "label": labels.get(item.profile_id)}
-                             for item in self.store.list_profiles()]}
+        return serialize_profiles(self)
 
     async def switch_profile(self, profile_id):
         old = self.selected
@@ -432,33 +423,15 @@ class DesktopCore:
         return {"active_profile_id": profile_id, "mode": profile.mode}
 
     async def remote_profile(self, endpoint, write_token, viewer_token=None, label=None, test_only=False):
-        url = remote_configuration(endpoint, write_token, viewer_token)
-        if label is not None and not valid_name(label):
-            raise ValueError("Use a profile label between 1 and 40 characters.")
-        error = await probe_remote(url, write_token, viewer_token)
-        if error:
-            return {"ok": False, "profile_id": None, "detail": error}
-        if test_only:
-            return {"ok": True, "profile_id": None, "detail": "Remote relay credentials verified."}
-        profile_id = str(uuid4())
-        collector_ref, viewer_ref = f"collector-{profile_id}", f"viewer-{profile_id}"
-        profile = Profile(profile_id, "remote", endpoint=url.geturl(), cred_ref=collector_ref)
-        original_labels = self.settings.get("profile_labels", {})
-        try:
-            self.secret_store.store(collector_ref, write_token)
-            if viewer_token is not None:
-                self.secret_store.store(viewer_ref, viewer_token)
-            if label:
-                self._save_settings(profile_labels={**original_labels, profile_id: label})
-            self.store.save(profile)
-        except Exception:
-            self.secret_store.delete(collector_ref)
-            if viewer_token is not None:
-                self.secret_store.delete(viewer_ref)
-            if label and self.settings.get("profile_labels") != original_labels:
-                self._save_settings(profile_labels=original_labels)
-            raise
-        return {"ok": True, "profile_id": profile_id, "detail": "Remote profile saved."}
+        return await upsert_remote_profile(
+            self, endpoint, write_token, viewer_token=viewer_token, label=label, test_only=test_only,
+        )
+
+    async def delete_profile(self, profile_id):
+        return await delete_remote_profile(self, profile_id)
+
+    def remote_qr(self, profile_id):
+        return build_remote_profile_qr(self, profile_id)
 
     def public_settings(self):
         return {"autostart": self.autostart.is_enabled(), "theme": self.settings.get("theme", "system"),

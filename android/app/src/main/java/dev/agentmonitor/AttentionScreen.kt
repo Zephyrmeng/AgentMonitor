@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
 private const val ATTENTION_READ_ONLY_NOTICE =
-    "V1 严格只读监控：手机端仅展示状态与阻塞时长，审批确认或重试请在 Mac 端原会话中执行。"
+    "V1 严格只读监控：手机端仅展示状态与阻塞时长，审批确认或重试请在电脑端原会话中执行。"
 
 @Composable
 internal fun AttentionScreen(
@@ -46,7 +46,7 @@ internal fun AttentionScreen(
     onOpenPreview: () -> Unit,
     onExitSample: () -> Unit,
     onLoadSample: () -> Unit,
-    onSettings: () -> Unit,
+    onConnect: () -> Unit,
     onOverview: () -> Unit,
     onDiagnostics: () -> Unit,
     onRun: (runId: String, requestKey: String?) -> Unit,
@@ -130,7 +130,7 @@ internal fun AttentionScreen(
                 AttentionEmptyCard(
                     snapshot = snapshot,
                     active = active,
-                    onSettings = onSettings,
+                    onConnect = onConnect,
                     onLoadSample = onLoadSample,
                     onOverview = onOverview,
                 )
@@ -261,7 +261,7 @@ private fun AttentionCard(
 private fun AttentionEmptyCard(
     snapshot: MonitorSnapshot?,
     active: Boolean,
-    onSettings: () -> Unit,
+    onConnect: () -> Unit,
     onLoadSample: () -> Unit,
     onOverview: () -> Unit,
 ) {
@@ -289,7 +289,7 @@ private fun AttentionEmptyCard(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    "连接只读中继后，待审批、等待答复与失败实例会按优先级汇总在这里。",
+                    "连接电脑后，待审批、等待答复与失败实例会按优先级汇总在这里。",
                     color = colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
@@ -298,7 +298,7 @@ private fun AttentionEmptyCard(
                     Modifier.fillMaxWidth().padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MonitorActionButton("前往设置", onClick = onSettings, modifier = Modifier.weight(1f))
+                    MonitorActionButton("连接电脑", onClick = onConnect, modifier = Modifier.weight(1f))
                     MonitorActionButton(
                         "加载演示样张",
                         onClick = onLoadSample,

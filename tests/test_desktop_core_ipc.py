@@ -150,12 +150,18 @@ def test_single_instance_runtime_authorization_and_restart(tmp_path, monkeypatch
             assert status.keys() == {
                 "monitoring", "mode", "active_profile_id", "device_id", "display_name", "lan_running",
                 "lan_host", "lan_port", "lan_fp", "mdns_active", "paired_phone_count", "agents_connected",
-                "recent_events", "last_error", "core_pid", "restart_count", "version",
+                "agents_awaiting_trust", "recent_events", "last_error", "core_pid", "restart_count", "version",
             }
             assert status["monitoring"] is False and status["mode"] == "lan"
+            assert status["agents_awaiting_trust"] == []
             assert status["recent_events"] == [] and status["restart_count"] == 0
             assert (await ipc.post("pair/start")).status_code == 409
             assert (await ipc.get("nonexistent")).json()["code"] == "ipc_route_unavailable"
+            for removed_route in ("migration/detect", "migration/plan", "migration/apply", "migration/rollback"):
+                method = ipc.get if removed_route.endswith("detect") else ipc.post
+                removed = await method(removed_route)
+                assert removed.status_code == 404
+                assert removed.json()["code"] == "ipc_route_unavailable"
             assert (await ipc.get("updates/check")).json() == {"update_available": False}
             for body in [{"theme": "unknown"}, {"autostart": "false"}, {"prompt": "secret"}]:
                 assert (await ipc.post("settings", json=body)).status_code == 400
@@ -256,14 +262,15 @@ def test_ipc_lan_hook_snapshot_stop_revoke_and_diagnostics(tmp_path):
                     assert forbidden.encode() not in raw
                 assert json.loads(raw)["status"]["paired_phone_count"] == 0
 
-            assert (await ipc.get("migration/detect")).json()["detected"] is False
-            assert not (await ipc.post("migration/plan")).json()["can_apply"]
-            assert (await ipc.post("migration/apply")).status_code == 409
-            assert not (await ipc.post("migration/rollback")).json()["rolled_back"]
+            codex_cfg = core.home / ".codex/hooks.json"
+            codex_cfg.parent.mkdir()
+            atomic_write(codex_cfg, "{}")
+            assert (await ipc.post("agents/codex/enable")).json()["status"] == "awaiting_trust"
+            assert (await ipc.get("status")).json()["agents_awaiting_trust"] == ["codex"]
             assert (await ipc.post("agents/claude/disable")).json()["status"] == "not_enabled"
             await ipc.post("agents/claude/enable")
             assert (await ipc.post("uninstall-cleanup")).json() == {
-                "removed_agents": ["claude"], "autostart_removed": True, "preserved_data": True,
+                "removed_agents": ["claude", "codex"], "autostart_removed": True, "preserved_data": True,
             }
             assert (await ipc.post("monitoring/start")).is_success
             assert (await ipc.post("shutdown")).json() == {"monitoring": False, "shutdown": True}
@@ -364,9 +371,6 @@ def test_stalled_remote_transport_cannot_overlap_lan_delivery(tmp_path):
                 assert (await ipc.post("monitoring/start")).is_success
                 await _hook(core, "UserPromptSubmit", "lan-after-switch")
                 assert (await ipc.post("monitoring/stop")).is_success
-                blocked_rollback = await ipc.post("migration/rollback")
-                assert blocked_rollback.status_code == 409
-                assert blocked_rollback.json()["code"] == "migration_conflict"
             replacement = _core(tmp_path)
             async with _running(replacement) as (ipc, _):
                 assert (await ipc.post("monitoring/start")).is_success
@@ -474,30 +478,64 @@ def test_diagnostics_uses_only_safe_structured_values(tmp_path):
         assert secret not in raw
 
 
-def test_ipc_migration_plan_apply_and_rollback(tmp_path):
-    from subprocess import CompletedProcess
-    from desktop_runtime.migration import MigrationManager
+def test_remote_upsert_default_label_remote_qr_and_safe_delete(tmp_path):
+    from collector.pairing import parse_pairing_uri
 
     async def exercise():
         core = _core(tmp_path)
-        async with _running(core) as (ipc, _):
-            core.migration = MigrationManager(
-                core.data_dir, platform="win32", home_dir=core.home, env={},
-                secret_store=core.secret_store,
-                command_runner=lambda argv, **kw: CompletedProcess(argv, 0, "", ""),
-            )
-            legacy = core.migration.legacy
-            legacy.mkdir(parents=True, mode=0o700)
-            atomic_write(legacy / "relay-endpoint", "https://example.test/api/v1/events")
-            atomic_write(legacy / "relay-write.secret", "test-collector")
-            assert (await ipc.get("migration/detect")).json()["detected"]
-            plan = (await ipc.post("migration/plan", json={"confirm_manual_stopped": True})).json()
-            assert plan["can_apply"] and plan["steps"]
-            migrated = (await ipc.post("migration/apply", json={"plan_id": plan["plan_id"]})).json()
-            assert migrated["applied"]
-            pid = migrated["profile_id"]
-            assert (await ipc.post("profiles/switch", json={"profile_id": pid})).json()["mode"] == "remote"
-            result = await ipc.post("migration/rollback", json={"migration_id": pid})
-            assert result.json()["rolled_back"]
-            assert (await ipc.get("status")).json()["mode"] == "lan"
+        async with _remote_relay(tmp_path) as endpoint, _running(core) as (ipc, _):
+            lan_id = (await ipc.get("profiles")).json()["active_profile_id"]
+            assert (await ipc.post(f"profiles/{lan_id}/delete")).status_code == 409
+            assert (await ipc.post(f"profiles/{lan_id}/remote-qr")).status_code == 409
+
+            # Save without label or viewer_token -> auto-defaults label to hostname, QR returns 409 viewer_token_missing.
+            first = await ipc.post("profiles/remote", json={"endpoint": endpoint, "write_token": "test-writer"})
+            assert first.json()["ok"] is True and first.json()["updated"] is False
+            remote_id = first.json()["profile_id"]
+            profiles = (await ipc.get("profiles")).json()["profiles"]
+            remote_entry = next(item for item in profiles if item["profile_id"] == remote_id)
+            assert remote_entry["endpoint"] == endpoint
+            assert remote_entry["label"] == "127.0.0.1"
+            assert remote_entry["has_viewer_token"] is False
+            missing_qr = await ipc.post(f"profiles/{remote_id}/remote-qr")
+            assert missing_qr.status_code == 409 and missing_qr.json()["code"] == "viewer_token_missing"
+
+            # Upsert with /api/v1/events path + viewer_token -> updates existing profile in place (no duplicate UUID).
+            second = await ipc.post("profiles/remote", json={
+                "endpoint": f"{endpoint}/api/v1/events",
+                "write_token": "test-writer",
+                "viewer_token": "test-reader",
+            })
+            assert second.json()["ok"] is True and second.json()["updated"] is True
+            assert second.json()["profile_id"] == remote_id
+            profiles_after = (await ipc.get("profiles")).json()["profiles"]
+            assert [item["profile_id"] for item in profiles_after if item["mode"] == "remote"] == [remote_id]
+            updated_entry = next(item for item in profiles_after if item["profile_id"] == remote_id)
+            assert updated_entry["has_viewer_token"] is True
+
+            # Generate read-only v=1 pairing QR without exposing write token.
+            qr = await ipc.post(f"profiles/{remote_id}/remote-qr")
+            assert qr.is_success
+            qr_data = qr.json()
+            assert qr_data["origin"] == endpoint and qr_data["label"] == "127.0.0.1"
+            assert "test-writer" not in qr_data["uri"]
+            parsed = parse_pairing_uri(qr_data["uri"])
+            assert parsed == {
+                "version": 1, "relay_url": endpoint, "viewer_token": "test-reader", "label": "127.0.0.1",
+            }
+
+            # Deleting an active remote profile stops remote delivery cleanly, switches back to LAN, and wipes secrets.
+            assert (await ipc.post("profiles/switch", json={"profile_id": remote_id})).is_success
+            assert (await ipc.post("monitoring/start")).json() == {"monitoring": True}
+            deleted = await ipc.post(f"profiles/{remote_id}/delete")
+            assert deleted.is_success
+            assert deleted.json() == {
+                "deleted": True, "profile_id": remote_id, "active_profile_id": lan_id, "mode": "lan",
+            }
+            status = (await ipc.get("status")).json()
+            assert status["mode"] == "lan" and status["monitoring"] is False
+            assert core.secret_store.load(f"collector-{remote_id}") is None
+            assert core.secret_store.load(f"viewer-{remote_id}") is None
+            assert [item["profile_id"] for item in (await ipc.get("profiles")).json()["profiles"]] == [lan_id]
+
     asyncio.run(exercise())

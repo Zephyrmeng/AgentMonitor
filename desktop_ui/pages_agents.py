@@ -4,7 +4,7 @@ from functools import partial
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
 
 from desktop_ui.ipc_transport import Endpoint
-from desktop_ui.widgets import button, card, label, page, set_pill, time_label
+from desktop_ui.widgets import button, card, diagnostic_text, label, page, set_pill, time_label
 
 
 AGENT_STATES = {
@@ -27,7 +27,14 @@ GUIDANCE = {
     "awaiting_trust": "在对应的应用中确认信任后，点击「检查接入」。",
     "connected_idle": "开始一个新会话后，这里会显示收到的活动。",
     "connected_active": "已收到这个应用的实时活动。",
-    "error": "可以尝试修复接入，或展开底部诊断信息查看详情。",
+    "error": "可以尝试点击「修复」，或核对下方异常原因与配置文件。",
+}
+ERROR_DETAILS = {
+    "Managed hooks are missing.": "托管的 Hook 条目缺失",
+    "The packaged helper command has changed or is unavailable.": "Hook 辅助程序路径已变更或不可用",
+    "Could not read or update the hook configuration.": "无法读取或更新 Hook 配置文件",
+    "Claude Code settings disable user hooks. Check the agent's hook policy.":
+        "Claude Code 配置禁用了用户级 Hook",
 }
 
 
@@ -69,8 +76,20 @@ class AgentsPage:
 
             guidance = GUIDANCE.get(status, "请检查接入状态。")
             if status == "awaiting_trust" and agent["id"].startswith("codex"):
-                guidance = "打开 Codex 的 /hooks，确认信任 AgentMonitor 的接入后，点击「检查接入」。"
+                guidance = (
+                    "请在 Codex CLI 输入 /hooks，或在 Codex Desktop 打开 Settings → Hooks "
+                    "确认信任 AgentMonitor 后，点击「检查接入」。"
+                )
             box.addWidget(label(guidance, style="muted"))
+            if status == "error":
+                parts = []
+                if agent.get("detail"):
+                    raw_detail = str(agent["detail"])
+                    parts.append(ERROR_DETAILS.get(raw_detail, diagnostic_text(raw_detail)))
+                if agent.get("config_path"):
+                    parts.append(f"配置：{diagnostic_text(agent['config_path'])}")
+                if parts:
+                    box.addWidget(label(" · ".join(parts), style="caption", mono=True))
             if agent.get("last_signal_at"):
                 box.addWidget(label(f"最近活动 · {time_label(agent['last_signal_at'])}", style="caption", mono=True))
 

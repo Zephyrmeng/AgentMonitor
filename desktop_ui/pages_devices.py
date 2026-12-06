@@ -1,4 +1,4 @@
-"""Phone pairing, QR dialog, and LAN/remote profile selector with Soft Glass styling."""
+"""Phone pairing, QR dialogs, and LAN/remote profile selector with Soft Glass styling."""
 from functools import partial
 import math
 import time
@@ -8,8 +8,8 @@ from PySide6.QtWidgets import (
     QDialog, QFormLayout, QFrame, QHBoxLayout, QMessageBox, QVBoxLayout,
 )
 
-from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.controls import SoftGlassComboBox
+from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AmbientCanvasWidget
 from desktop_ui.pages_status import MODE_NAMES
 from desktop_ui.qr_widget import QrCodeWidget
@@ -17,14 +17,15 @@ from desktop_ui.widgets import button, card, label, page, section_header, set_pi
 
 
 class PairingDialog(QDialog):
-    def __init__(self, parent):
+    def __init__(self, parent, *, starting_monitoring: bool = False):
         super().__init__(parent)
         self.setWindowTitle("连接手机（添加设备）")
         self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(440, 560)
+        self.resize(450, 635)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         canvas = AmbientCanvasWidget(self)
+        canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         outer.addWidget(canvas)
 
         self.layout = QVBoxLayout(canvas)
@@ -41,14 +42,18 @@ class PairingDialog(QDialog):
         guide.setProperty("tile", True)
         guide_box = QVBoxLayout(guide)
         guide_box.setContentsMargins(12, 10, 12, 10)
-        guide_box.setSpacing(4)
-        guide_box.addWidget(label("1. 在手机打开 Agent Monitor 点「连接电脑」（Android 17 先从系统列表选中这台电脑）", style="muted"))
-        guide_box.addWidget(label("2. 点「打开相机扫码」，直接扫描下方二维码即可完成配对", style="muted"))
+        guide_box.setSpacing(5)
+        guide_box.addWidget(label(
+            "1. 在手机打开 Agent Monitor 点「连接电脑」（Android 17 先从系统列表选中这台电脑）", style="muted"))
+        guide_box.addWidget(label("2. 点「打开相机扫码」，对准下方二维码扫描", style="muted"))
+        guide_box.addWidget(label(
+            "3. 在手机确认卡片上点「确认连接」；配对完成后此窗口会自动关闭，请勿提前关闭", style="muted"))
         self.layout.addWidget(guide)
 
         status_row = QHBoxLayout()
-        self.countdown = label("◌ 正在创建配对二维码…", style="pill")
-        set_pill(self.countdown, "◌ 正在创建配对二维码…", "neutral")
+        initial_status = "◌ 正在开启监控并创建配对二维码…" if starting_monitoring else "◌ 正在创建配对二维码…"
+        self.countdown = label(initial_status, style="pill")
+        set_pill(self.countdown, initial_status, "neutral")
         status_row.addWidget(self.countdown)
         status_row.addStretch()
         self.layout.addLayout(status_row)
@@ -57,16 +62,23 @@ class PairingDialog(QDialog):
         self.qr_slot.setContentsMargins(0, 0, 0, 0)
         self.layout.addLayout(self.qr_slot, stretch=1)
 
-        close_btn = button("关闭", self.reject)
-        close_btn.setAutoDefault(False)
-        close_btn.setDefault(False)
-        self.layout.addWidget(close_btn)
+        self.close_btn = button("取消本次配对", self.reject)
+        self.close_btn.setAutoDefault(False)
+        self.close_btn.setDefault(False)
+        self.close_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.layout.addWidget(self.close_btn)
+        canvas.setFocus()
         self.timer = QTimer(self)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self._tick)
         self.finished.connect(self.timer.stop)
         self.uri = ""
         self.expires = 0
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.close_btn.hasFocus():
+            self.close_btn.clearFocus()
 
     def show_offer(self, offer):
         self.uri = offer["uri"]
@@ -90,6 +102,54 @@ class PairingDialog(QDialog):
             self.reject()
 
 
+class RemotePairingDialog(QDialog):
+    def __init__(self, parent, uri: str, *, origin: str | None = None):
+        super().__init__(parent)
+        self.uri = uri
+        self.setWindowTitle("扫码连接远程中继")
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.resize(450, 570)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        canvas = AmbientCanvasWidget(self)
+        canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        outer.addWidget(canvas)
+
+        layout = QVBoxLayout(canvas)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        header.addWidget(label("扫码连接远程中继", style="section"), stretch=1)
+        header.addWidget(label("长期只读凭据", style="chip"))
+        layout.addLayout(header)
+
+        self.warn_banner = label("", style="pill")
+        set_pill(
+            self.warn_banner,
+            "⚠ 此二维码包含长期只读凭据，请勿截图外传；在手机点「连接电脑 → 打开相机扫码」即可直连",
+            "warn",
+        )
+        layout.addWidget(self.warn_banner)
+        if origin:
+            layout.addWidget(label(f"远程中继 · {origin}", style="caption", mono=True))
+
+        layout.addWidget(QrCodeWidget(uri), stretch=1)
+
+        self.close_btn = button("关闭", self.reject)
+        self.close_btn.setAutoDefault(False)
+        self.close_btn.setDefault(False)
+        self.close_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        layout.addWidget(self.close_btn)
+        canvas.setFocus()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.close_btn.hasFocus():
+            self.close_btn.clearFocus()
+
+
 class DevicesPage:
     def __init__(self, perform, submit, refresh_phones, configure_remote, report_error):
         self.perform = perform
@@ -101,16 +161,22 @@ class DevicesPage:
         self._phones = None
         self._profiles = []
         self._active_profile = None
+        self._monitoring = False
+        self._status_mode = "lan"
 
         self.widget, layout = page("手机与连接", "扫码配对你的手机，并选择局域网或远程连接方式。", chip_text="局域网优先")
 
         hero, hero_box = card(elevated=True, spacing=10)
         hero_head = QHBoxLayout()
-        hero_head.addWidget(label("添加新手机", style="section"), stretch=1)
-        hero_head.addWidget(label("相机离线扫码", style="chip"))
+        self.hero_title = label("添加新手机", style="section")
+        self.hero_chip = label("相机离线扫码", style="chip")
+        hero_head.addWidget(self.hero_title, stretch=1)
+        hero_head.addWidget(self.hero_chip)
         hero_box.addLayout(hero_head)
-        hero_box.addWidget(label("保持电脑已开启监控、手机与电脑在同一局域网，点击下方按钮生成二维码给手机扫码。", style="muted"))
-        self.add = button("连接手机（添加设备）", self.open_pairing, primary=True)
+        self.hero_desc = label(
+            "保持手机与电脑在同一局域网，点击下方按钮将自动开启监控并生成配对二维码。", style="muted")
+        hero_box.addWidget(self.hero_desc)
+        self.add = button("开启监控并连接手机", self.open_pairing, primary=True)
         hero_box.addWidget(self.add)
         layout.addWidget(hero)
 
@@ -121,21 +187,71 @@ class DevicesPage:
 
         layout.addLayout(section_header("连接方式"))
         net_card, net_box = card(spacing=10)
-        choices = QFormLayout()
-        choices.setHorizontalSpacing(14)
-        choices.setVerticalSpacing(10)
+        mode_form = QFormLayout()
+        mode_form.setHorizontalSpacing(14)
+        mode_form.setVerticalSpacing(10)
         self.mode = SoftGlassComboBox()
         self.mode.setAccessibleName("连接方式")
         self.mode.activated.connect(self._switch_mode)
+        mode_form.addRow("监控模式", self.mode)
+        net_box.addLayout(mode_form)
+        self.mode_note = label(
+            "电脑端局域网与远程中继为二选一投递；外出切 5G 前请先将此处切换为「远程中继」。", style="muted")
+        net_box.addWidget(self.mode_note)
+        iface_form = QFormLayout()
+        iface_form.setHorizontalSpacing(14)
+        iface_form.setVerticalSpacing(10)
         self.interface = SoftGlassComboBox()
         self.interface.setAccessibleName("局域网网卡")
         self.interface.activated.connect(self._switch_interface)
-        choices.addRow("监控模式", self.mode)
-        choices.addRow("局域网网卡", self.interface)
-        net_box.addLayout(choices)
+        iface_form.addRow("局域网网卡", self.interface)
+        net_box.addLayout(iface_form)
         layout.addWidget(net_card)
         layout.addStretch()
         self.render_phones([])
+
+    def _current_active_record(self):
+        return next((item for item in self._profiles if item["profile_id"] == self._active_profile), None)
+
+    def _effective_mode(self):
+        active = self._current_active_record()
+        return (active.get("mode") if active else None) or self._status_mode or "lan"
+
+    def render_status(self, data):
+        self._monitoring = data.get("monitoring") is True
+        if data.get("mode") in MODE_NAMES:
+            self._status_mode = data["mode"]
+        if data.get("active_profile_id"):
+            self._active_profile = data["active_profile_id"]
+        self._sync_hero()
+
+    def _sync_hero(self):
+        active = self._current_active_record()
+        mode = self._effective_mode()
+        if mode == "remote":
+            self.hero_title.setText("扫码连接远程中继")
+            self.hero_chip.setText("长期只读凭据")
+            if active and active.get("has_viewer_token") is True:
+                origin = active.get("endpoint")
+                host_note = f"（{origin}）" if origin else ""
+                self.hero_desc.setText(
+                    f"生成当前远程中继{host_note}的只读配对二维码，在手机扫码即可跨局域网 / 4G / 5G 查看监控状态。")
+                self.add.setText("生成远程配对二维码")
+            else:
+                self.hero_desc.setText(
+                    "当前远程中继尚未保存只读查看凭据（amv_*），补充后即可在此直接生成手机配对二维码。")
+                self.add.setText("前往设置补充查看凭据")
+            self.interface.setEnabled(False)
+            return
+        self.hero_title.setText("添加新手机")
+        self.hero_chip.setText("相机离线扫码")
+        if self._monitoring:
+            self.hero_desc.setText("保持电脑已开启监控、手机与电脑在同一局域网，点击下方按钮生成二维码给手机扫码。")
+            self.add.setText("连接手机（添加设备）")
+        else:
+            self.hero_desc.setText("保持手机与电脑在同一局域网，点击下方按钮将自动开启监控并生成配对二维码。")
+            self.add.setText("开启监控并连接手机")
+        self.interface.setEnabled(True)
 
     def render_phones(self, phones):
         visible = [phone for phone in phones if not phone.get("revoked_at")]
@@ -170,7 +286,7 @@ class DevicesPage:
 
     def update_offer(self, offer):
         dialog = self.dialog
-        if dialog is not None and dialog.uri and (not offer or offer.get("uri") != dialog.uri):
+        if isinstance(dialog, PairingDialog) and dialog.uri and (not offer or offer.get("uri") != dialog.uri):
             dialog.accept()
 
     def render_network(self, data):
@@ -194,8 +310,7 @@ class DevicesPage:
             if mode == "remote" and not profiles:
                 entries.append(("远程中继 · 前往设置", None))
         self._fill(self.mode, entries, self._active_profile)
-        active = next((item for item in self._profiles if item["profile_id"] == self._active_profile), {})
-        self.interface.setEnabled(active.get("mode") == "lan")
+        self._sync_hero()
 
     @staticmethod
     def _fill(combo, entries, active):
@@ -241,12 +356,53 @@ class DevicesPage:
         if self.dialog is not None:
             self.dialog.raise_()
             return
-        dialog = PairingDialog(self.widget.window())
+        if self._effective_mode() == "remote":
+            active = self._current_active_record()
+            if not active or active.get("has_viewer_token") is not True or not self._active_profile:
+                self.configure_remote(focus_viewer=True)
+                return
+            self.perform(Endpoint.REMOTE_QR, item=self._active_profile, on_success=self._show_remote_qr)
+            return
+
+        need_start = not self._monitoring
+        dialog = PairingDialog(self.widget.window(), starting_monitoring=need_start)
         self.dialog = dialog
         dialog.finished.connect(lambda _: self._cancel_pairing(dialog))
         dialog.open()
-        self.perform(Endpoint.PAIR_START, on_success=lambda offer: self._show_offer(dialog, offer),
-                     on_error=lambda: dialog.reject() if self.dialog is dialog else None)
+        if need_start:
+            def after_start(_):
+                if self.dialog is not dialog:
+                    return
+                self.perform(
+                    Endpoint.PAIR_START,
+                    on_success=lambda offer: self._show_offer(dialog, offer),
+                    on_error=lambda *_: dialog.reject() if self.dialog is dialog else None,
+                )
+
+            self.perform(
+                Endpoint.START,
+                on_success=after_start,
+                on_error=lambda *_: dialog.reject() if self.dialog is dialog else None,
+            )
+        else:
+            self.perform(
+                Endpoint.PAIR_START,
+                on_success=lambda offer: self._show_offer(dialog, offer),
+                on_error=lambda *_: dialog.reject() if self.dialog is dialog else None,
+            )
+
+    def _show_remote_qr(self, data):
+        if self.dialog is not None or not isinstance(data.get("uri"), str):
+            return
+        dialog = RemotePairingDialog(self.widget.window(), data["uri"], origin=data.get("origin"))
+        self.dialog = dialog
+        dialog.finished.connect(lambda _: self._close_remote_dialog(dialog))
+        dialog.open()
+
+    def _close_remote_dialog(self, dialog):
+        if self.dialog is dialog:
+            self.dialog = None
+        dialog.deleteLater()
 
     def _show_offer(self, dialog, offer):
         if self.dialog is not dialog:
@@ -258,6 +414,7 @@ class DevicesPage:
 
     def _cancel_pairing(self, dialog):
         self.dialog = None
+
         # Serial IPC guarantees cancel follows start, even if closed while creating the offer.
         def cancelled(result):
             if result.error:

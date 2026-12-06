@@ -54,7 +54,7 @@ def check_structure():
         "MonitorForegroundService": "onTimeout(",
         "MonitorRuntime": "widget.update(app, id)",
         "RelayStreamClient": "after_cursor",
-        "MainActivity": ("setContent", "AttentionScreen(", "DiagnosticsScreen(", "PreviewOverlay(",
+        "MainActivity": ("setContent", "AttentionScreen(", "DiagnosticsRoute(", "DiagnosticsScreen(", "PreviewOverlay(",
                          "slideInHorizontally(", "slideOutHorizontally("),
         "OverviewScreen": ("@Composable", "SampleModeBanner(", "buildProjectTree("),
         "OverviewComponents": ("OverviewConclusionCard(", "RunFilterBar(", "failureReasonLine("),
@@ -67,7 +67,7 @@ def check_structure():
         "SettingsModels": "fun statusDisplaySummary(",
         "SettingsSections": ("@Composable", "MoreStatusDisplaySettings("),
         "SettingsScreen": ("@Composable", "ConnectionSettings(", "onOpenDiagnostics"),
-        "DiagnosticsScreen": "@Composable",
+        "DiagnosticsScreen": ("@Composable", "fun DiagnosticsScreen("),
         "PreviewOverlay": ("@Composable", "animateEnterExit("),
     }.items():
         source_file = KOTLIN / f"{name}.kt"

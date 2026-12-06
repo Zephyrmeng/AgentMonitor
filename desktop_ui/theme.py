@@ -293,6 +293,13 @@ def apply_theme(app: QApplication, theme: str) -> SoftGlassPalette:
             border: 1px solid {p.divider_subtle};
             border-radius: 14px;
         }}
+        QFrame[tile="true"][clickable="true"]:hover {{
+            background: {p.control_hover};
+            border: 1px solid {p.running};
+        }}
+        QFrame[tile="true"][clickable="true"]:focus {{
+            border: 2px solid {p.running};
+        }}
         QFrame[qrFrame="true"] {{
             background: #FFFFFF;
             border: 1px solid {p.card_border};

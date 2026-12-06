@@ -18,6 +18,10 @@ class DesktopApplication(QApplication):
         if event.type() == QEvent.Type.Quit and self.window and not self.window.exit_ready:
             self.window.quit_application()
             return True
+        if (event.type() == QEvent.Type.ApplicationActivate
+                and self.window and not self.window.isVisible()
+                and not self.window._quitting and not self.window.exit_ready):
+            self.window.reveal()
         return super().event(event)
 
 

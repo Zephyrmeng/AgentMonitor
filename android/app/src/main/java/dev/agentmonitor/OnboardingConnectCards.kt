@@ -185,6 +185,7 @@ internal fun LegacyLanDiscoveryDisclosure(
     busy: Boolean,
     services: List<LanService>,
     selected: LanService?,
+    hasDraft: Boolean,
     reduceMotion: Boolean,
     onToggle: () -> Unit,
     onDiscover: () -> Unit,
@@ -209,6 +210,18 @@ internal fun LegacyLanDiscoveryDisclosure(
                     style = MaterialTheme.typography.labelLarge,
                 )
                 MonitorChevron(Modifier.graphicsLayer { rotationZ = angle }, color = colors.textSecondary)
+            }
+            AnimateCollapsible(expanded = selected != null && !hasDraft, reducedMotion = reduceMotion) {
+                val chosenName = selected?.name.orEmpty()
+                Text(
+                    "已指定目标电脑地址（$chosenName），请点击上方「打开相机扫码」核验一次性配对码。",
+                    Modifier.fillMaxWidth()
+                        .background(colors.runningSoft, SoftGlassShapes.badge)
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    color = colors.running,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                )
             }
             AnimateCollapsible(expanded = expanded, reducedMotion = reduceMotion) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

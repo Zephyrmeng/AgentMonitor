@@ -20,7 +20,7 @@ class DetailAndSettingsModelsTest {
         PendingItem(run.projectId, run.runId, run.sessionId, turnId, "request-a", state, waitStart)
 
     @Test fun explainsUnpairedApprovalAsUnconfirmedAndUsesTheTappedRequestWhenAvailable() {
-        val approval = "等待你在 Mac 确认审批 · 当前协议未上报具体审批内容"
+        val approval = "等待你在电脑端确认审批 · 当前协议未上报具体审批内容"
         assertEquals(DetailExplanation("快照标记为待审批，但缺少对应待办明细，当前状态尚未确认", null),
             detailExplanation(run.copy(workState = WorkState.APPROVAL_REQUESTED), null))
         assertEquals(DetailExplanation(approval, null),
@@ -35,7 +35,7 @@ class DetailAndSettingsModelsTest {
     }
 
     @Test fun explainsUnpairedReplyAsUnconfirmedAndKeepsPairedReplyHonest() {
-        val reply = "等待你在 Mac 回复 · 当前协议未上报具体提问内容"
+        val reply = "等待你在电脑端回复 · 当前协议未上报具体提问内容"
         assertEquals(DetailExplanation("快照标记为等待答复，但缺少对应待办明细，当前状态尚未确认", null),
             detailExplanation(run.copy(workState = WorkState.AWAITING_REPLY), null))
         assertEquals(DetailExplanation(reply, null),
@@ -57,12 +57,12 @@ class DetailAndSettingsModelsTest {
         val failed = run.copy(workState = WorkState.FAILED)
         val failure = "未上报具体失败原因"
         assertEquals(DetailExplanation(null, failure), detailExplanation(failed, null))
-        assertEquals(DetailExplanation("其他回合 · 等待你在 Mac 回复 · 当前协议未上报具体提问内容", failure),
+        assertEquals(DetailExplanation("其他回合 · 等待你在电脑端回复 · 当前协议未上报具体提问内容", failure),
             detailExplanation(failed, pending(WorkState.AWAITING_REPLY, "other-turn")))
     }
 
     @Test fun keepsRunningAndHistoricalErrorsVisibleAndQualifiesCachedRunning() {
-        val running = "正在 Mac 执行，等待后续观察事件"
+        val running = "正在电脑端执行，等待后续观察事件"
         assertEquals(DetailExplanation(running, null), detailExplanation(run, null))
         val prior = ToolError("error-a", waitStart, "other-turn", ToolErrorCode.TIMEOUT)
         assertEquals(DetailExplanation(running, "其他回合工具报错 · 超时 · 10:00"),
@@ -81,9 +81,9 @@ class DetailAndSettingsModelsTest {
             detailWaitContext(approval, dataTime.toString(), link = LinkHealth.UNSYNCED, today, zone))
         assertEquals(listOf("等待自 10:00", "已等 25 秒"),
             detailWaitContext(approval, dataTime.toString(), link = LinkHealth.ONLINE, today, zone))
-        assertEquals("快照记录 · 等待你在 Mac 确认审批 · 当前协议未上报具体审批内容",
+        assertEquals("快照记录 · 等待你在电脑端确认审批 · 当前协议未上报具体审批内容",
             detailExplanation(run, approval, link = LinkHealth.RELAY_DISCONNECTED).status)
-        assertEquals("同步中 · 快照记录 · 等待你在 Mac 确认审批 · 当前协议未上报具体审批内容",
+        assertEquals("同步中 · 快照记录 · 等待你在电脑端确认审批 · 当前协议未上报具体审批内容",
             detailExplanation(run, approval, link = LinkHealth.UNSYNCED).status)
     }
 
@@ -268,13 +268,13 @@ class DetailAndSettingsModelsTest {
         assertEquals("#dup", attentionDisambiguationTag(approvalRun.copy(runId = "run-dup", runTitle = "Same Title", worktreeId = "wt-a"), duplicateTitles))
 
         val base = requireNotNull(SampleScenarios.build(SampleScenario.RUNNING_ONLY)).received.snapshot
-        assertEquals("${overviewCounts(base).runningCount} 项任务运行中 · Mac 在线", attentionEmptySubtitle(base))
+        assertEquals("${overviewCounts(base).runningCount} 项任务运行中 · 电脑在线", attentionEmptySubtitle(base))
         assertEquals(
-            "${overviewCounts(base).runningCount} 项任务运行中 · Mac 心跳已过期",
+            "${overviewCounts(base).runningCount} 项任务运行中 · 电脑心跳已过期",
             attentionEmptySubtitle(base.copy(linkHealth = LinkHealth.COLLECTOR_STALE)),
         )
         val underReportedSummary = base.copy(summary = base.summary.copy(runningCount = 0))
-        assertEquals("${overviewCounts(underReportedSummary).runningCount} 项任务运行中 · Mac 在线", attentionEmptySubtitle(underReportedSummary))
+        assertEquals("${overviewCounts(underReportedSummary).runningCount} 项任务运行中 · 电脑在线", attentionEmptySubtitle(underReportedSummary))
     }
 
     @Test fun runDetailV3HelpersBuildHeroTimeMetadataTilesBlindSpotsAndTimeline() {
@@ -381,6 +381,21 @@ class DetailAndSettingsModelsTest {
         assertEquals(
             DiagnosticLogItem(null, "进程启动 PID 1234", V3Tone.RUNNING),
             parseDiagnosticLogEntry("进程启动 PID 1234"),
+        )
+
+        val lanActive = ConnectionProfile("lan-1", ConnectionMode.LAN, "Zephyr-PC", "https://192.168.31.70:8765/")
+        val remoteActive = ConnectionProfile("rem-1", ConnectionMode.REMOTE, "relay.example.com", "https://relay.example.com/")
+        assertEquals(
+            ActiveConnectionDiagnosticSummary("Zephyr-PC", "Zephyr-PC", "局域网", "192.168.31.70:8765"),
+            formatDiagnosticsActiveProfile(lanActive, TransportState.CONNECTED),
+        )
+        assertEquals(
+            ActiveConnectionDiagnosticSummary("relay.example.com", "relay.example.com", "远程中继", "relay.example.com"),
+            formatDiagnosticsActiveProfile(remoteActive, TransportState.CONNECTED),
+        )
+        assertEquals(
+            ActiveConnectionDiagnosticSummary("中继未连接", "尚未连接", "未配置", "—"),
+            formatDiagnosticsActiveProfile(null, TransportState.DISCONNECTED),
         )
     }
 }

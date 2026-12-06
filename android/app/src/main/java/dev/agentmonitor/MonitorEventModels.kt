@@ -10,7 +10,7 @@ import kotlinx.serialization.json.jsonObject
 
 @Serializable(with = EventTypeSerializer::class)
 enum class EventType(val label: String, val critical: Boolean = false, internal val wireName: String) {
-    @SerialName("collector.heartbeat") HEARTBEAT("Mac 心跳", wireName = "collector.heartbeat"),
+    @SerialName("collector.heartbeat") HEARTBEAT("电脑心跳", wireName = "collector.heartbeat"),
     @SerialName("run.observed") RUN_OBSERVED("观察到实例", wireName = "run.observed"),
     @SerialName("run.started") RUN_STARTED("实例启动", wireName = "run.started"),
     @SerialName("turn.started") TURN_STARTED("回合开始", wireName = "turn.started"),

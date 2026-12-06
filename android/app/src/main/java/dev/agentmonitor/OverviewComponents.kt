@@ -172,8 +172,13 @@ internal fun OverviewSummary(
     onFilter: (RunFilter) -> Unit,
     onOpenAttention: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    activeProfile: ConnectionProfile? = null,
+    onProfileClick: (() -> Unit)? = null,
 ) {
-    OverviewCommandDeck(snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics)
+    OverviewCommandDeck(
+        snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics,
+        activeProfile = activeProfile, onProfileClick = onProfileClick,
+    )
 }
 
 @Composable
