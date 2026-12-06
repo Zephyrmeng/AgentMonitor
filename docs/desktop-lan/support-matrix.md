@@ -1,0 +1,38 @@
+# Agent Monitor `v0.11.0` Support Matrix & Platform Boundaries
+
+This document tracks exact platform support, packaging layout, agent onboarding behavior, and verification scope for the `v0.11.0` desktop + LAN release line. Unverified environments are marked explicitly rather than extrapolated.
+
+## 1. Operating Systems & Architectures
+
+| Platform | Architecture | Installer / Artifact | Signing Status | Verification Level |
+| --- | --- | --- | --- | --- |
+| macOS 15+ (Apple Silicon) | `arm64` | `AgentMonitor-0.11.0-macos-arm64.dmg` (PyInstaller `onedir` `.app`) | Ad-hoc signed (`codesign --verify --deep --strict` pass; Developer ID & Apple notarization pending credentials) | `MAC_INSTALL_VERIFIED` (local outside-checkout + CJK/spaces + no-Python `PATH` + LAN TLS/WSS E2E), `CI_PASSED` (`macos-15`) |
+| Windows 11 | `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` (Inno Setup per-user) + `AgentMonitor-0.11.0-windows-x64-portable.zip` | Unsigned (Authenticode certificate pending credentials) | `CI_PASSED` + `PACKAGED_SMOKE` on GitHub Actions `windows-latest` (cross-platform pytest, Inno Setup build, isolated no-Python `PATH` launch & upgrade smoke); physical Windows interactive E2E pending |
+| Android 13–17 | `arm64-v8a` / universal APK | `app-debug.apk` / `app-release-unsigned.apk` (`versionCode = 20`, `versionName = 0.11.0`) | Unsigned Release APK on branch (official keystore signing handled by maintainer at release time) | `UNIT_TESTED` (365 JVM tests), `CI_PASSED`, `EMULATOR_VERIFIED` (Android 17 / API 37 ARM64 emulator); `HYPEROS_DEVICE_VERIFIED` pending physical Xiaomi 17 Pro regression |
+| macOS Intel | `x86_64` | Not built in `v0.11.0` | N/A | Unverified |
+| Windows ARM64 / Windows 10 / WSL2 | `arm64` / `x64` | Not built / not tested | N/A | Unverified |
+
+## 2. Local Coding Agents
+
+| Agent | Config Path Resolution | macOS Behavior | Windows Behavior | Trust & Policy Boundaries |
+| --- | --- | --- | --- | --- |
+| **Codex CLI / Desktop** | `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) | Packaged `agent-monitor-hook` shell command with `2>/dev/null \|\| printf '{}\n'` | PowerShell `-NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand` UTF-8 wrapper invoking packaged `agent-monitor-hook.exe` | Desktop app never writes `trusted_hash` into `config.toml`; reports `awaiting_trust` until the user trusts the hook in Codex `/hooks` or Settings → Hooks |
+| **Claude Code** | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`) | Same packaged helper with neutral `{}` fallback | Same PowerShell UTF-8 wrapper | Preserves unrelated hooks and settings; surfaces error when `disableAllHooks` or `allowManagedHooksOnly` blocks user hooks |
+| **Antigravity** | `~/.gemini/config/hooks.json` (`agent_monitor_desktop` group) | Same packaged helper with neutral `{}` fallback | Same PowerShell UTF-8 wrapper | Isolates desktop-managed entries in `agent_monitor_desktop` without mutating user-managed hook groups |
+
+## 3. Android Permission & Discovery Boundaries
+
+- **Source `AndroidManifest.xml`**: Exact **6** `uses-permission` entries (`INTERNET`, `ACCESS_NETWORK_STATE`, `POST_NOTIFICATIONS`, `POST_PROMOTED_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`).
+- **Merged APK permissions**: Exact **9** entries (adding `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED`, and `dev.agentmonitor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
+- **Forbidden permissions**: Zero `CAMERA`, zero `ACCESS_LOCAL_NETWORK`.
+- **Discovery branch**:
+  - **Android 17 (API 37+)**: Uses `NsdManager` `DiscoveryRequest.Builder("_agentmonitor._tcp")` with `FLAG_SHOW_PICKER` (first-time device selection) and `FLAG_USER_APPROVED_ONLY` (silent reconnect to already-approved device).
+  - **Android 13–16 (API 33–36)**: Uses standard `NsdManager` service discovery plus pairing URI fallback.
+
+## 4. Legacy Migration & Uninstall Guarantees
+
+- **Legacy `AgentMonitor-P0` migration**: Previews a plan, creates a `0600` / private-ACL backup bundle (including WAL-consistent SQLite online backup), verifies and detaches only an AgentMonitor-owned LaunchAgent on macOS (or requires manual stop confirmation on Windows), copies queued records into a separate `REMOTE` profile queue, and supports rollback without dual senders.
+- **Stop / Quit / Uninstall**:
+  - Closing the desktop window minimizes to menu bar / system tray without stopping monitoring.
+  - Clicking **Stop Monitoring** or **Quit** sets `collection_enabled = false`, tears down the core lease cleanly, and causes subsequent hook invocations to return `{}` without enqueuing.
+  - Uninstalling does not delete user history or pairing backups silently; use **Disable Hooks & Clean Background Config** in Settings before removing the application bundle.

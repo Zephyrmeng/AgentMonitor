@@ -1,148 +1,122 @@
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="#快速上手">快速上手</a> · <a href="#系统架构">系统架构</a> · <a href="#验证范围说明">验证范围</a> · <a href="https://github.com/Zephyrmeng/AgentMonitor/releases">Releases</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="#下载安装">下载安装</a> · <a href="#三步快速上手局域网优先">三步上手</a> · <a href="#支持系统与-agent-矩阵">支持矩阵</a> · <a href="#局域网常见问题">常见问题</a> · <a href="https://github.com/Zephyrmeng/AgentMonitor/releases">Releases</a>
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor：面向 macOS 本地 Codex、Antigravity 与 Claude Code 的严格只读 Android 监控客户端与自托管中继">
+  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor：支持 macOS 与 Windows 桌面客户端、局域网优先且严格只读的本地 AI 编程助手 Android 监控工具">
 </p>
 
 # Agent Monitor
 
-在手机上实时掌握 Mac 本地 AI 编程助手（**Codex CLI / Desktop**、**Antigravity 含子 Agent / Swarm** 与 **Claude Code**）的运行状态——**全程严格只读，不开放任何远程控制通路**。当 Agent 等待人工审批、发生失败或完成回合时，你可以在手机总览、通知 / Android 17 Live Updates 超级岛与桌面 Glance 小组件中查看脱敏后的项目进展、细粒度活动态与本地配额窗口。
+在同一 Wi-Fi / 局域网下，用 Android 手机实时查看电脑本地 AI 编程助手（**Codex CLI / Desktop**、**Claude Code**、**Antigravity**）的运行进展——**全程严格只读，不开放任何远程控制通路**。日常局域网使用无需安装 Python、Git、Docker 或打开终端；当 Agent 等待审批、发生失败或完成回合时，手机端及时呈现脱敏状态、通知与桌面小组件。
 
 ---
 
-## 真实界面预览（纯合成模拟器数据）
+## 界面预览
+
+以下截图均来自 Android 17 ARM64 模拟器上的**纯合成演示数据**，不包含任何真实项目名称、代码内容或凭据。
 
 <table>
   <tr>
-    <td align="center" width="25%"><img src="docs/assets/overview-light.png" width="210" alt="Agent Monitor Android 浅色总览看板与配额窗口"/><br/><sub>浅色总览与配额看板</sub></td>
-    <td align="center" width="25%"><img src="docs/assets/overview-dark.png" width="210" alt="Agent Monitor Android 深色柔光玻璃总览看板"/><br/><sub>深色柔光玻璃总览</sub></td>
-    <td align="center" width="25%"><img src="docs/assets/attention-light.png" width="210" alt="Agent Monitor 关注收件箱，展示待审批、等待答复与失败实例"/><br/><sub>关注收件箱（待批 / 失败）</sub></td>
-    <td align="center" width="25%"><img src="docs/assets/detail-light.png" width="210" alt="Agent Monitor 实例详情页，展示 Git worktree 归属与父子协作血缘"/><br/><sub>实例详情与协作血缘</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/overview-light.png" width="210" alt="Agent Monitor Android 浅色总览看板与配额窗口"/><br/><sub>浅色总览与配额（演示数据）</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/overview-dark.png" width="210" alt="Agent Monitor Android 深色柔光玻璃总览看板"/><br/><sub>深色柔光玻璃总览（演示数据）</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/attention-light.png" width="210" alt="Agent Monitor 关注收件箱，展示待审批、等待答复与失败实例"/><br/><sub>关注收件箱（演示数据）</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/detail-light.png" width="210" alt="Agent Monitor 实例详情页，展示 Git worktree 归属与父子协作血缘"/><br/><sub>实例详情与血缘（演示数据）</sub></td>
   </tr>
 </table>
 
 ---
 
-## 为什么坚持 V1 严格只读
+## 下载安装
 
-只读并非界面层隐藏按钮，而是落实在协议、密钥、中继与系统权限四层边界上的硬约束：
+> **发布状态说明（`v0.11.0` 桌面端 + 局域网预览）**：当前公开 [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) 页面仍为上一个稳定版 `v0.10.2`（仅含 Android APK 与远程自托管方案）。`v0.11.0` 双平台桌面安装包与新版 APK 已在开发分支与 CI 产物中构建完成，正等待维护者完成正式签名、真机复验与公开发布。
 
-| 安全边界 | 落地机制 |
-| --- | --- |
-| **无远程控制通路** | `POST /api/v1/commands` 未认证请求返回 `401 Unauthorized`，所有已认证请求（无论 `amv_*` 或 `amc_*`）恒定返回 `403 READ_ONLY_V1`；本机观察 Hook 恒定中性返回 `{}`。 |
-| **采集密钥与查看密钥隔离** | Mac 采集器使用 `amc_*` 写密钥上报事件（`POST /api/v1/events`）；配对环节仅将只读查看密钥（推荐 `amv_*`，兼容历史无前缀查看密钥）下发至手机，`collector.pairing` 与 Android `RelayConfig.parse()` 均拦截 `amc_*` / `amc1-*` 前缀。 |
-| **零 `CAMERA` 权限扫码** | 纯 Python 标准库在终端渲染紧凑 UTF-8 二维码（`agentmonitor://pair?v=1&...`），用手机系统「扫一扫」调起并在设置页二次确认目标域名。源码 `AndroidManifest.xml` 保持精确 **6 项权限**（合并 APK 9 项，零 `CAMERA`）。 |
-| **单权威防分裂中继** | FastAPI + SQLite 锁定单进程 `workers=1` 并由规范化路径的 `flock` 进程独占锁保护；匿名 `GET /healthz` 仅返回 `{"status":"ok","read_only":true}`（异常返回 `503`），不暴露在线时长与宿主机信息。 |
-| **多源 macOS 本地采集** | 自动归属 Git linked worktree 至主仓；Fail-Safe `lsof` 进程存活探针清理崩溃/强杀残留的僵尸 Codex 会话；支持 8 类脱敏活动态（思考/阅读/检索/编辑/执行/测试/浏览/委派）与本地只读 Codex 5 小时 / 7 天配额摘要。 |
-| **原生 Android 13+ 客户端** | 面向 Android 17 Live Updates 与 HyperOS 4 柔光玻璃及超级岛深度适配（基于社区开源 [Miuix](https://github.com/compose-miuix-ui/miuix) Apache-2.0 库，与小米无官方隶属或背书关系），提供 4×3 / 4×2 Glance 小组件、后台 IO 与 `@Immutable` 行级跳重组。 |
+| 平台 | 支持架构 | 产物形式 | 当前状态与签名 |
+| --- | --- | --- | --- |
+| **Android** | Android 13+（API 33–37） | `app-release.apk` / `app-debug.apk` | `v0.10.2` 已发布于 [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases)；`v0.11.0` 已通过 CI 构建（待维护者签名密钥签名后发布） |
+| **macOS** | Apple Silicon（`arm64`） | `AgentMonitor-0.11.0-macos-arm64.dmg` | 预览包已在本机 Apple Silicon 与 GitHub Actions `macos-15` 构建冒烟通过（当前为 ad-hoc 签名；正式 Developer ID 签名与 Apple 公证待凭据） |
+| **Windows** | Windows 11 `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` 与便携 `.zip` | 预览包已在 GitHub Actions `windows-latest` 通过 Inno Setup 构建与无 Python PATH 冒烟验证（当前未签名；Authenticode 证书待凭据） |
+
+正式版发布后请对照随附的 `SHA256SUMS.txt` 校验文件完整性。不要为安装测试包而全局关闭系统防火墙、Gatekeeper 或 SmartScreen。
 
 ---
 
-## 系统架构
+## 三步快速上手（局域网优先）
+
+局域网模式不需要云服务器、Python、Git 或终端命令：
+
+1. **安装并启动电脑端**
+   - **macOS（Apple Silicon）**：打开 `.dmg`，将 **Agent Monitor** 拖入「应用程序」，启动并在系统弹窗中允许本地网络访问。
+   - **Windows 11（`x64`）**：运行用户级安装程序 `.exe`（无需管理员权限），启动后若 Windows Defender 防火墙提示，仅勾选允许「专用网络」。
+   - 点击 **开启监控**（关闭主窗口默认退回菜单栏/系统托盘继续运行；点击 **停止监控** 或 **退出** 才会彻底停止采集）。
+2. **在桌面端启用要监控的 Agent**
+   - 切到 **Agent 接入** 页面，点击 **Claude Code**、**Codex CLI / Desktop** 或 **Antigravity** 旁的 **启用**。
+   - 写入配置前会自动创建私密备份，且仅维护 Agent Monitor 自己注册的 Hook 条目，不影响已有其他 Hook。
+   - **Codex 说明**：启用后需在 Codex 内打开 `/hooks` 或 **Settings → Hooks** 确认信任 Agent Monitor 条目，之后才会推送实时状态。
+3. **手机连接电脑**
+   - 在 Android 手机打开 **Agent Monitor**（也可以先点 **体验演示** 离线查看界面）。
+   - 点 **连接电脑**，在桌面端 **配对手机** 页面生成一次性二维码，用手机系统「扫一扫」打开或粘贴 `agentmonitor://pair?...` 链接。
+   - **Android 17（API 37）**：点击 **从局域网选择电脑**，在系统原生设备选择器中确认目标电脑——应用不申请 `CAMERA` 相机权限，也不申请全网扫描权限。
+
+---
+
+## 支持系统与 Agent 矩阵
+
+详细平台边界、打包布局与旧版迁移规则见 [docs/desktop-lan/support-matrix.md](docs/desktop-lan/support-matrix.md)。
+
+### 操作系统支持状态
+
+| 平台 | 定位 | 当前验证范围 |
+| --- | --- | --- |
+| **macOS Apple Silicon（`arm64`）** | 首选桌面端 | 已在本机与 CI `macos-15` 完成源码外无 Python `PATH` 打包启动、TLS/WSS 推送、单实例锁与优雅退出验证（ad-hoc 签名；Finder 交互式本地网络弹窗待人工复核） |
+| **Windows 11（`x64`）** | 首选桌面端 | 已在 GitHub Actions `windows-latest` 完成跨平台单测、PyInstaller 目录打包、Inno Setup 用户级安装与无 Python `PATH` 覆盖更新冒烟（真实物理 Windows 桌面交互待补） |
+| **Android 13–17（API 33–37）** | 只读手机端 | 已通过 JVM 单测与 Debug/Release APK 构建；已在 Android 17 ARM64 模拟器实测首启引导、演示模式、`FLAG_SHOW_PICKER` 系统选择器、`v=1` 实时流、断连失联提示及深色/1.3× 大字号；小米 17 Pro / HyperOS 4 真机复验待补 |
+| **Intel Mac（`x86_64`）、Windows ARM64、Windows 10、WSL2** | 暂未验证 | 未在目标环境验证，`v0.11.0` 不承诺支持 |
+
+### 本地编程 Agent 支持状态
+
+| Agent | macOS | Windows | 说明 |
+| --- | --- | --- | --- |
+| **Codex CLI / Desktop** | Hook 自动接入、修复与撤销已验证 | PowerShell UTF-8 Hook 封装与 CI 测试已验证 | 需用户在 Codex 中通过 `/hooks` 或设置页信任 Hook；Windows 真机 Codex 联调待实体机验证 |
+| **Claude Code** | Hook 自动接入、修复与撤销已验证 | Hook 接入、修复与 CI 全链路 IPC 测试已验证 | 保留无关用户 Hook；遵守 `disableAllHooks` / `allowManagedHooksOnly` 禁用策略 |
+| **Antigravity** | Hook 自动接入、修复与撤销已验证 | 配置探测与 Hook 托管单测通过 | Windows 实体桌面联调待补 |
+
+---
+
+## 局域网常见问题
+
+- **访客 Wi-Fi / AP 隔离**：公司、酒店或路由器的「访客网络」通常开启了客户端隔离（AP Isolation），会阻止电脑与手机互访。请切回普通私有局域网，或改用远程自托管模式。
+- **VPN 与多网卡（有线 + Wi-Fi）**：默认自动过滤 VPN 与常见虚拟网卡（Docker、Hyper-V、WireGuard、Tailscale），但部分分流规则仍会影响局域网路由。可在桌面端 **设置 → 网络** 手动指定要监听的局域网 IPv4 地址。
+- **电脑睡眠唤醒 / IP 变化**：电脑休眠或切网期间，手机端会诚实显示 **失联 / 数据已过期** 与最后更新时间，不会误判任务已完成；唤醒恢复后依托已保存的设备身份与证书指纹自动重连，无需重新配对。
+- **mDNS 发现受限但 IP 可直达**：若路由器拦截组播发现，可直接复制粘贴桌面端生成的一次性配对链接完成连接（Android 17 仍需通过系统设备选择器授予局域网访问）。
+- **系统权限与防火墙**：
+  - **macOS**：若误点了拒绝，请在「系统设置 → 隐私与安全性 → 本地网络」重新开启 **Agent Monitor**。
+  - **Windows**：仅需在 Windows Defender 防火墙放行「专用网络」，不要关闭全局防火墙。
+  - **Android**：建议允许通知权限以接收审批/失败提醒；若 Android 17 上曾拒绝设备授权，在「连接电脑」面板重新点击 **从局域网选择电脑** 即可恢复。
+- **离开家 / 切到移动网络（4G/5G）**：局域网模式仅在同一局域网可达；离开局域网且未配置远程中继时，手机会明确提示已离开局域网并显示上次同步时间。如需外出查看，请切换到远程自托管配置。
+
+---
+
+## 移动网络与远程自托管（高级）
+
+如果希望在 4G/5G 外出时也能只读查看状态，可以在自己的 Linux 服务器部署单权威 HTTPS 中继，并在桌面端与手机端添加为独立的 **远程中继** 连接配置（与局域网队列完全隔离）：
+
+- **服务器中继部署（Docker Compose / Caddy / Nginx / systemd）**：[deploy/relay/README.md](deploy/relay/README.md)
+- **手工接入与回滚指南**：[docs/manual-setup-guide.md](docs/manual-setup-guide.md)
+- **从旧版 `v0.10.x` 手工安装平滑迁移**：在桌面端 **设置 → 旧版迁移** 中预览迁移计划，程序会先私密备份旧配置与未发送队列，核验并停用旧版 LaunchAgent 后再导入独立远程配置，杜绝双采集双发并支持回滚。
+- **干净卸载顺序**：在将 macOS 应用拖入废纸篓或运行 Windows 卸载程序前，请先在桌面端设置中执行 **撤销接入并清理后台配置**；卸载默认保留用户数据与备份，不静默删除历史。
+
+---
+
+## 架构、协议与开源声明
 
 <p align="center">
-  <img src="./assets/readme/architecture-zh.svg" width="100%" alt="Agent Monitor 单向架构图：macOS 本地采集器通过 amc_* 写密钥向 TLS 前端后的单权威 FastAPI 与 SQLite 中继上报脱敏事件，中继再通过 amv_* 查看密钥经 HTTPS 与 WSS 单向推送给 Android 13+ 只读客户端">
+  <img src="./assets/readme/architecture-zh.svg" width="100%" alt="Agent Monitor 单向只读遥测架构图：从本地编码 Agent 经桌面核心或自托管中继单向推送至 Android 13+ 客户端">
 </p>
 
-全部遥测数据严格自左向右单向流动：本地观察 Hook 经 `collector/redactor.py` 脱敏写入有界 SQLite Outbox，`collector.sender` 使用 `amc_*` 批量上报至单权威中继，中继通过 `X-Agent-Monitor-Features: display_titles,live_telemetry` 向前兼容协商扩展字段，Android 客户端仅凭 `amv_*` 获取快照并订阅 `/ws/v1/stream` 增量推送。
-
----
-
-## 快速上手
-
-### 路径 A：2 分钟离线体验界面（无需服务器）
-
-1. 前往 [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) 下载签名版 Release APK（可对照 `SHA256SUMS.txt` 校验）并安装到 Android 13+ 手机。
-2. 打开 App → **设置 → 系统材质状态与样张演练**，开启内置样张即可完全离线体验总览看板、关注收件箱、详情血缘与通知效果。
-
-### 路径 B：10 分钟完整自托管端到端部署
-
-**前提条件**：一台可运行 Docker Compose 的 Linux 服务器，以及一个指向它的独立 HTTPS 根域名（如 `https://monitor.example.com`）。签名版 Release APK 强制可信 HTTPS/WSS，禁用明文 `http://127.0.0.1`。
-
-#### 1. 在 Linux 服务器启动加固版单权威中继
-
-完整 Caddy / Nginx 与 `systemd` 模板见 [deploy/relay/README.md](deploy/relay/README.md)：
-
-```bash
-git clone https://github.com/Zephyrmeng/AgentMonitor.git
-cd AgentMonitor
-
-mkdir -p deploy/relay/secrets && chmod 700 deploy/relay/secrets
-printf 'amc_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/collector_token.secret
-printf 'amv_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/viewer_tokens.secret
-sudo chown 10001:10001 deploy/relay/secrets/*.secret && sudo chmod 0600 deploy/relay/secrets/*.secret
-
-docker compose -f deploy/relay/docker-compose.yml up -d --build
-```
-
-使用 [deploy/relay/Caddyfile.example](deploy/relay/Caddyfile.example) 或 [deploy/relay/nginx-agent-monitor-relay.conf.template](deploy/relay/nginx-agent-monitor-relay.conf.template) 在 `127.0.0.1:8765` 前端终止 TLS `:443`。
-
-#### 2. 配置 macOS 共享采集环境并扫码配对手机（所有 Agent 共用）
-
-无论接入 Claude Code、Codex 还是 Antigravity，均共用同一本地状态目录、`mapping.json` 与 `collector.sender` 发送守护：
-
-```zsh
-git clone https://github.com/Zephyrmeng/AgentMonitor.git
-cd AgentMonitor
-python3.12 -m venv .venv && .venv/bin/pip install -e ".[relay]"
-
-STATE="$HOME/Library/Application Support/AgentMonitor-P0"
-mkdir -p "$STATE/logs" && chmod 700 "$STATE" "$STATE/logs"
-
-# 以 0600 权限交互式写入密钥，避免明文进入 shell 历史记录
-read -rs "AMC?粘贴采集器 amc_* 密钥: " && echo
-(umask 077 && printf '%s\n' "$AMC" > "$STATE/relay-write.secret"); unset AMC
-read -rs "AMV?粘贴查看端 amv_* 密钥: " && echo
-(umask 077 && printf '%s\n' "$AMV" > "$STATE/relay-viewer-remote.secret"); unset AMV
-(umask 077 && printf '{"workspaces":{},"aliases":{"project":{}},"codex_sessions":{},"max_queue_size":4096}\n' > "$STATE/mapping.json")
-
-# 终端打印零 CAMERA 权限二维码，用手机自带「扫一扫」完成配对
-.venv/bin/python -m collector.pairing \
-  --endpoint https://monitor.example.com \
-  --token-file "$STATE/relay-viewer-remote.secret" \
-  --label "My Mac"
-```
-
-先在前台启动 `collector.sender` 并发送一条合成事件做冒烟验证（确认联通后可按 [docs/manual-setup-guide.md](docs/manual-setup-guide.md) 切为本机 LaunchAgent 常驻）：
-
-```zsh
-# 终端 1：启动单实例外发守护
-AGENT_MONITOR_WRITE_BEARER_FILE="$STATE/relay-write.secret" \
-  .venv/bin/python -IB -m collector.sender \
-  --db "$STATE/outbox.sqlite" \
-  --endpoint https://monitor.example.com/api/v1/events
-
-# 终端 2：投入一条合成事件，随后在手机端（或已认证 /api/v1/snapshot）确认该会话出现
-cd AgentMonitor
-STATE="$HOME/Library/Application Support/AgentMonitor-P0"
-printf '{"hook_event_name":"SessionStart","session_id":"smoke-01","cwd":"/tmp/demo-app"}\n' | \
-  .venv/bin/python -IB -m collector.hook_cli claude_code "$STATE/outbox.sqlite" "$STATE/mapping.json"
-```
-
-#### 3. 接入本机编码 Agent（默认先 `--dry-run` 预览，支持一键回滚）
-
-- **Claude Code**：先运行 `.venv/bin/python -m collector.hook_installer install --target ~/.claude/settings.json` 预览变更，确认无误再加 `--apply`（自动创建 `0600` 备份，支持 `uninstall` 一键恢复）。
-- **Codex CLI / Desktop 与 Antigravity**：参见 [docs/manual-setup-guide.md](docs/manual-setup-guide.md)（含合成事件冒烟验证步骤）与 [collector/install_plan/INSTALL_AND_ROLLBACK.md](collector/install_plan/INSTALL_AND_ROLLBACK.md)。
-
----
-
-## 验证范围说明
-
-本项目严格区分不同验证层次，不跨环境外推结论：
-
-| 层次 | 当前状态 | 核验范围与说明 |
-| --- | --- | --- |
-| 协议、中继与采集器（`v0.10.2`） | 单测 + 回环 HTTPS/WSS + Wheel 烟测通过 | `568` 项 Python `pytest`（含跨进程 `flock`、符号链接防分裂、匿名 `/healthz` 最小化与 `amc_*`/`amv_*` 脱敏）、8 组夹具 `android_test_harness.py --self-check`、仓库外 wheel `hook_cli` 真实入队 |
-| Android JVM 单测与 APK（`v0.10.2`） | JVM 单测（`343/343`）+ Debug / Release 构建通过 | `lintVitalRelease` 通过；源码 Manifest 精确 6 项 / 合并 APK 精确 9 项权限（零 `CAMERA`）；全仓 `.kt <= 500` 行；零 `rememberInfiniteTransition`；首发暂不开启 R8 |
-| Android 17 ARM64 模拟器 | `v0.10.1` 等价性与 `gfxinfo` 对比通过 | 核验 8 页浅/深色 UI 一致、切样张折叠展开、停止监控归零通知零泄漏及 `Slow UI thread` / Java Heap 下降 |
-| HyperOS 4 实体真机 | `v0.9.6` 真机验收通过 | 公网 5G / Wi-Fi 全链路、Live Updates 超级岛、锁屏通知卡与 4×3 / 4×2 双小组件已完成小米 17 Pro / HyperOS 4 真机验收；签名 Release `v0.10.2` 真机复验单独推进 |
-
----
-
-## 文档与开源协议
-
-- **核心文档**：[文档总索引](docs/README.md) · [V1 事件契约](docs/event-contract.md) · [macOS 接入指南](docs/manual-setup-guide.md) · [中继自托管指南](deploy/relay/README.md) · [Android 客户端架构](docs/android-prototype.md)
-- **社区协作**：[安全政策](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
-- **许可声明**：本项目原创代码采用 [MIT License](LICENSE) 开源；APK 与容器涉及的第三方运行库、二进制与测试依赖声明（含 Apache-2.0、BSD-3-Clause、PSF-2.0、EPL-1.0，以及 OkHttp 内置 Public Suffix List 与 Python `certifi` 的 MPL-2.0 声明）详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- **协议与安全设计**：所有本地观察 Hook 恒定中性返回 `{}`；局域网内嵌服务与远程中继均对控制入口返回 `403 READ_ONLY_V1`；局域网采用每台电脑独立的 ECDSA P-256 身份与 SPKI SHA-256 证书固定、5 分钟一次性配对码、按手机独立签发与即时撤销（WebSocket `1008`）以及 Android Keystore 加密存储。
+- **开发与架构文档**：
+  - [文档总索引](docs/README.md) · [V1 事件契约](docs/event-contract.md) · [Android 客户端架构](docs/android-prototype.md)
+  - [桌面端与局域网架构契约](docs/desktop-lan/plan.md) · [支持矩阵](docs/desktop-lan/support-matrix.md) · [验收证据台账](docs/desktop-lan/verification.md)
+- **社区与安全**：[安全政策](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
+- **开源许可与第三方声明**：原创代码采用 [MIT License](LICENSE)。桌面发行包以 PyInstaller `onedir` 结构分发 LGPL-3.0（`PySide6-Essentials`）与 LGPL-2.1（`zeroconf`）组件及 OpenSSL 等依赖，完整许可与第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `packaging/licenses/`。Android 柔光玻璃组件使用社区开源 [Miuix](https://github.com/compose-miuix-ui/miuix)（Apache-2.0），与小米无官方隶属或背书关系。

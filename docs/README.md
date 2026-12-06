@@ -4,8 +4,12 @@
 
 | Document | Scope |
 | --- | --- |
-| [README.md](../README.md) · [README.zh-CN.md](../README.zh-CN.md) | Project overview, screenshots, architecture, and 10-minute quick start (EN / 中文) |
+| [README.md](../README.md) · [README.zh-CN.md](../README.zh-CN.md) | User-first overview, LAN 3-step quick start, download status, support matrix & FAQ (EN / 中文) |
 | [AGENTS.md](../AGENTS.md) | Core read-only invariants, verification commands, and contributor/agent rules |
+| [desktop-lan/plan.md](desktop-lan/plan.md) | `v0.11.0` desktop client, LAN TLS/mDNS, Pairing v2, and migration architecture plan |
+| [desktop-lan/support-matrix.md](desktop-lan/support-matrix.md) | Supported OS/architectures, local coding agents, permission invariants, and migration rules |
+| [desktop-lan/verification.md](desktop-lan/verification.md) | Strict evidence-level acceptance ledger (`A01`–`R02`) and external blocker tracker |
+| [desktop-lan/progress.md](desktop-lan/progress.md) | Execution progress, dual-model verification receipts, and frozen GUI↔Core IPC contract |
 | [event-contract.md](event-contract.md) | V1 read-only wire schema, single-authority reducer, pagination, `/healthz` tiers, and `X-Agent-Monitor-Features` negotiation |
 | [android-prototype.md](android-prototype.md) | Android 13+ client architecture, build/test matrix, and verification scope |
 | [ui-soft-glass-spec.md](ui-soft-glass-spec.md) | HyperOS 4 soft-glass rendering (community Miuix), 4×3 & 4×2 Glance widgets, and Live Updates spec |

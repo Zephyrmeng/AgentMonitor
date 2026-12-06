@@ -1,148 +1,122 @@
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="#quick-start">Quick Start</a> · <a href="#architecture">Architecture</a> · <a href="#verification-scope">Verification</a> · <a href="https://github.com/Zephyrmeng/AgentMonitor/releases">Releases</a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="#download">Download</a> · <a href="#3-step-quick-start">Quick Start</a> · <a href="#supported-platforms--agents">Support Matrix</a> · <a href="#lan-troubleshooting">LAN FAQ</a> · <a href="https://github.com/Zephyrmeng/AgentMonitor/releases">Releases</a>
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor: strictly read-only Android monitor and self-hosted relay for Codex, Antigravity, and Claude Code on macOS">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor: strictly read-only Android phone monitor with macOS and Windows desktop clients for Codex, Antigravity, and Claude Code">
 </p>
 
 # Agent Monitor
 
-Track long-running local AI coding agents (**Codex CLI / Desktop**, **Antigravity / Swarm**, and **Claude Code**) from your Android phone — **without exposing a remote control plane**. When an agent waits for approval, hits a failure, or finishes a turn, you get sanitized run status, live activity state, and local quota windows on your overview deck, Android 17 Live Updates notifications, and Glance home-screen widgets.
+Watch your local AI coding agents (**Codex CLI / Desktop**, **Claude Code**, and **Antigravity**) from your Android phone on the same Wi-Fi/LAN — **strictly read-only**, with no remote control channel and no terminal, Python, Git, or Docker required for everyday LAN use. When an agent pauses for approval, fails, or finishes a turn, your phone shows sanitized run status, notifications, and home-screen widgets.
 
 ---
 
-## Real Interface Preview (Synthetic Emulator Data)
+## Interface Preview
+
+Screenshots below use **synthetic demo data** captured on an Android 17 ARM64 emulator (no private repository names, prompts, or credentials).
 
 <table>
   <tr>
-    <td align="center" width="25%"><img src="docs/assets/overview-light.png" width="210" alt="Agent Monitor Android overview deck and quota bars in light mode"/><br/><sub>Overview &amp; Quota (Light)</sub></td>
-    <td align="center" width="25%"><img src="docs/assets/overview-dark.png" width="210" alt="Agent Monitor Android overview deck with soft-glass dark styling"/><br/><sub>Soft-Glass Overview (Dark)</sub></td>
-    <td align="center" width="25%"><img src="docs/assets/attention-light.png" width="210" alt="Agent Monitor attention inbox showing approval requested, awaiting reply, and failed runs"/><br/><sub>Attention Inbox</sub></td>
-    <td align="center" width="25%"><img src="docs/assets/detail-light.png" width="210" alt="Agent Monitor run detail screen with Git worktree attribution and parent-child lineage"/><br/><sub>Run Detail &amp; Lineage</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/overview-light.png" width="210" alt="Agent Monitor Android overview deck and quota bars in light mode"/><br/><sub>Overview &amp; Quota (Light · Demo Data)</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/overview-dark.png" width="210" alt="Agent Monitor Android overview deck with soft-glass dark styling"/><br/><sub>Soft-Glass Overview (Dark · Demo Data)</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/attention-light.png" width="210" alt="Agent Monitor attention inbox showing approval requested, awaiting reply, and failed runs"/><br/><sub>Attention Inbox (Demo Data)</sub></td>
+    <td align="center" width="25%"><img src="docs/assets/detail-light.png" width="210" alt="Agent Monitor run detail screen with Git worktree attribution and parent-child lineage"/><br/><sub>Run Detail &amp; Lineage (Demo Data)</sub></td>
   </tr>
 </table>
 
 ---
 
-## Why Strictly Read-Only
+## Download
 
-Agent Monitor enforces read-only isolation at the protocol, credential, relay, and OS-permission boundaries rather than relying on UI-only hiding:
+> **Release status (`v0.11.0` Desktop + LAN preview)**: The current public [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) page still hosts the previous stable `v0.10.2` Android / self-hosted release. `v0.11.0` desktop installers and Android APK are built on the development branch and CI artifacts and are awaiting maintainer signing, final physical-device checks, and public release publication.
 
-| Boundary | Enforced Mechanism |
-| --- | --- |
-| **No remote command path** | `POST /api/v1/commands` returns `401 Unauthorized` when unauthenticated and `403 READ_ONLY_V1` for every authenticated caller (`amv_*` or `amc_*`). Local agent hooks always emit neutral `{}`. |
-| **Collector vs. viewer token split** | macOS posts events with an `amc_*` collector token (`POST /api/v1/events`); Android accepts read-only viewer tokens (`amv_*` recommended; legacy unprefixed viewer tokens also supported) and both `collector.pairing` and Android `RelayConfig.parse()` reject `amc_*` / `amc1-*` prefixes. |
-| **Zero-`CAMERA` QR pairing** | Pure Python stdlib prints a compact UTF-8 QR code (`agentmonitor://pair?v=1&...`) in your terminal; scan with the phone's system scanner and confirm the target domain in Settings. Source `AndroidManifest.xml` keeps **6 exact permissions** (9 merged in APK, zero `CAMERA`). |
-| **Single-authority relay** | FastAPI + SQLite runs strictly at `workers=1` guarded by a canonicalized `flock` process lock. Anonymous `GET /healthz` returns minimal `{"status":"ok","read_only":true}` (or `503` if recovery is unavailable) without leaking uptime or host metadata. |
-| **Multi-agent macOS telemetry** | Automatic Git linked-worktree attribution, fail-safe `lsof` stale Codex process cleanup, 8 sanitized `ActivityKind` states (`thinking` through `delegating`), and local read-only Codex 5h/7d quota & daily token summaries. |
-| **Android 13+ Compose client** | Tuned for Android 17 Live Updates and HyperOS 4 soft-glass surfaces (built with the community Apache-2.0 [Miuix](https://github.com/compose-miuix-ui/miuix) library — not affiliated with or endorsed by Xiaomi), 4×3 & 4×2 Glance widgets, off-main-thread IO, and `@Immutable` list projections. |
+| Platform | Architecture | Package | Status & Signing |
+| --- | --- | --- | --- |
+| **Android** | Android 13+ (API 33–37) | `app-release.apk` / `app-debug.apk` | `v0.10.2` published on [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases); `v0.11.0` built on CI (unsigned Release APK pending maintainer keystore signing) |
+| **macOS** | Apple Silicon (`arm64`) | `AgentMonitor-0.11.0-macos-arm64.dmg` | Preview build verified on local Apple Silicon & GitHub Actions `macos-15` (ad-hoc signed; Developer ID signing & Apple notarization pending credentials) |
+| **Windows** | Windows 11 `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` & portable `.zip` | Preview build verified on GitHub Actions `windows-latest` with Inno Setup (unsigned; Authenticode certificate pending credentials) |
+
+Always verify downloaded release files against `SHA256SUMS.txt` once published. Do not disable Gatekeeper, SmartScreen, or system firewalls globally to install test builds.
 
 ---
 
-## Architecture
+## 3-Step Quick Start (Same Wi-Fi / LAN)
+
+No cloud account, Python installation, Git checkout, or terminal commands are needed for LAN mode:
+
+1. **Install and open the desktop app**
+   - **macOS (Apple Silicon)**: Open the `.dmg`, drag **Agent Monitor** to Applications, launch it, and allow Local Network access when prompted.
+   - **Windows 11 (x64)**: Run the user-level setup `.exe` (no administrator rights required), launch **Agent Monitor**, and allow private-network access if Windows Defender Firewall prompts.
+   - Click **Start Monitoring** (it stays in the menu bar / system tray when you close the window; choose **Stop** or **Quit** to halt collection cleanly).
+2. **Enable your coding agents in the GUI**
+   - Open the **Agents** tab in the desktop app and click **Enable** next to **Claude Code**, **Codex CLI / Desktop**, or **Antigravity**.
+   - Agent Monitor backs up existing hook files before editing and only touches its own registered entries.
+   - **Codex note**: After enabling Codex hooks, open `/hooks` or **Settings → Hooks** in Codex and trust the Agent Monitor entry so Codex begins emitting lifecycle events.
+3. **Connect your Android phone**
+   - Open **Agent Monitor** on Android (or tap **Try Demo** first to explore offline without a computer).
+   - Tap **Connect Computer**, generate a one-time pairing code on the desktop **Devices** tab, and scan the QR code with your phone's system scanner (or paste the `agentmonitor://pair?...` link).
+   - On **Android 17 (API 37)**, tap **Choose Computer on LAN** to approve your computer in the system local-network picker — no `CAMERA` or blanket local-network permission is requested.
+
+---
+
+## Supported Platforms & Agents
+
+Full capability details, packaging layout, and migration rules are tracked in [docs/desktop-lan/support-matrix.md](docs/desktop-lan/support-matrix.md).
+
+### Operating Systems
+
+| Platform | Target | Current Verification Status |
+| --- | --- | --- |
+| **macOS Apple Silicon (`arm64`)** | Primary desktop client | Verified locally & on CI `macos-15` (packaged `.app`/`.dmg` outside checkout, no Python on `PATH`, ad-hoc signed; Finder interactive TN3179 prompt pending human test) |
+| **Windows 11 (`x64`)** | Primary desktop client | Built and smoke-tested on CI `windows-latest` (cross-platform tests, PyInstaller onedir, Inno Setup user installer, no-Python-`PATH` launch & upgrade smoke; physical Windows machine interactive test pending) |
+| **Android 13–17 (API 33–37)** | Read-only mobile client | Unit tests & APK builds verified; Android 17 ARM64 emulator verified (onboarding, demo mode, `FLAG_SHOW_PICKER`, `v=1` live stream, offline honesty, dark/1.3× font); Xiaomi 17 Pro / HyperOS 4 physical regression for `v0.11.0` pending |
+| **Intel Mac (`x86_64`), Windows ARM64, Windows 10, WSL2** | Not yet verified | Unverified — not claimed as supported in `v0.11.0` |
+
+### Local Coding Agents
+
+| Agent | macOS | Windows | Notes |
+| --- | --- | --- | --- |
+| **Codex CLI / Desktop** | Hook onboarding, repair & disable verified | PowerShell UTF-8 hook wrapper & CI tests verified | Requires user trust confirmation in Codex (`/hooks` or Settings → Hooks); Windows real-app live run pending physical Windows test |
+| **Claude Code** | Hook onboarding, repair & disable verified | Hook onboarding, repair & CI IPC loop verified | Preserves unrelated hooks; respects `disableAllHooks` / `allowManagedHooksOnly` policies |
+| **Antigravity** | Hook onboarding, repair & disable verified | Config detection & hook management unit-tested | Live Windows desktop client verification pending physical Windows test |
+
+---
+
+## LAN Troubleshooting
+
+- **Guest Wi-Fi / AP isolation**: Hotel, office, or router "Guest" networks often block device-to-device traffic (AP/client isolation). Switch both computer and phone to your regular private Wi-Fi/LAN, or use remote self-hosted mode.
+- **VPN or multiple network interfaces (wired + Wi-Fi)**: VPN tunnels and virtual adapters (Docker, Hyper-V, WireGuard, Tailscale) are skipped by default, but split-tunnel routing can still block LAN reachability. Open desktop **Settings → Network** to pick the active LAN IPv4 address explicitly.
+- **Computer sleep & wake / IP change**: While the computer sleeps or its IP changes, the phone shows **Disconnected / Stale** with the last update timestamp rather than marking runs finished. After wake, Android reconnects using the saved device identity and certificate fingerprint without re-pairing.
+- **mDNS blocked but direct IP reachable**: If your router blocks multicast mDNS discovery, paste the one-time pairing link directly (on Android 17, system picker approval is still required by the OS for local-network access).
+- **System permissions & firewall**:
+  - **macOS**: If you declined Local Network access, re-enable **Agent Monitor** in **System Settings → Privacy & Security → Local Network**.
+  - **Windows**: Allow **Agent Monitor** on **Private networks** only in Windows Defender Firewall; never disable the firewall globally.
+  - **Android**: Keep notifications enabled for alerts. On Android 17, if device authorization was declined or revoked, tap **Choose Computer on LAN** again in the connection sheet.
+- **Leaving home / mobile data (4G/5G)**: LAN mode only reaches your computer while on the same local network. When you leave Wi-Fi without a remote profile, the phone explicitly shows **Offline (left LAN)** with the last snapshot time. Switch to a **Remote Relay** profile if you need cellular access.
+
+---
+
+## Mobile Data & Remote Self-Hosting (Advanced)
+
+If you want read-only monitoring over 4G/5G away from your LAN, you can run the optional single-authority Docker relay on your own Linux server behind HTTPS/TLS and add it as a **Remote** profile in the desktop app and Android app:
+
+- **Relay deployment (Docker Compose, Caddy/Nginx, systemd)**: [deploy/relay/README.md](deploy/relay/README.md)
+- **Manual setup & rollback guide**: [docs/manual-setup-guide.md](docs/manual-setup-guide.md)
+- **Migrating from manual `v0.10.x` CLI/LaunchAgent installs**: Open desktop **Settings → Legacy Migration** to preview a backup plan, cleanly stop and detach the old LaunchAgent, copy your remote profile and pending queue without dual-sending, and roll back at any time if needed.
+- **Uninstalling cleanly on macOS / Windows**: First click **Disable Hooks & Clean Background Config** inside desktop Settings before dragging `AgentMonitor.app` to Trash (macOS) or running the Windows uninstaller; user history and backups are preserved by default unless you choose to remove them.
+
+---
+
+## Architecture, Protocol & Legal
 
 <p align="center">
-  <img src="./assets/readme/architecture-en.svg" width="100%" alt="One-way architecture diagram: macOS Collector posts redacted events with an amc_* write token to a single-authority FastAPI and SQLite relay behind TLS, which streams read-only updates with an amv_* viewer token over HTTPS and WSS to the Android 13+ client">
+  <img src="./assets/readme/architecture-en.svg" width="100%" alt="One-way read-only telemetry architecture from local coding agents to the Android client">
 </p>
 
-All telemetry flows strictly left to right: local hooks redact paths/credentials into a bounded SQLite outbox (`collector/redactor.py`, `collector/outbox.py`), `collector.sender` drains batches over HTTPS with `amc_*`, the single-authority relay negotiates optional capabilities via `X-Agent-Monitor-Features: display_titles,live_telemetry`, and Android receives snapshots plus `/ws/v1/stream` deltas with `amv_*`.
-
----
-
-## Quick Start
-
-### Path A — Try the Android App Offline in 2 Minutes (No Server Needed)
-
-1. Download the signed Release APK from [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) (verify checksums against `SHA256SUMS.txt`) and install it on an Android 13+ phone.
-2. Open **Settings → System Material & Sample Preview**, enable a built-in sample scenario, and explore the overview deck, attention inbox, run detail lineage, and notifications completely offline.
-
-### Path B — Self-Hosted End-to-End Setup (~10 Minutes)
-
-**Prerequisites**: A Linux host with Docker Compose and a dedicated HTTPS subdomain mounted at root `/` (e.g., `https://monitor.example.com`). Signed Release APKs enforce trusted HTTPS/WSS and reject cleartext `http://127.0.0.1`.
-
-#### 1. Start the hardened single-authority relay (Linux server)
-
-See [deploy/relay/README.md](deploy/relay/README.md) for full `Caddyfile.example` and `systemd` options:
-
-```bash
-git clone https://github.com/Zephyrmeng/AgentMonitor.git
-cd AgentMonitor
-
-mkdir -p deploy/relay/secrets && chmod 700 deploy/relay/secrets
-printf 'amc_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/collector_token.secret
-printf 'amv_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/viewer_tokens.secret
-sudo chown 10001:10001 deploy/relay/secrets/*.secret && sudo chmod 0600 deploy/relay/secrets/*.secret
-
-docker compose -f deploy/relay/docker-compose.yml up -d --build
-```
-
-Terminate TLS `:443` in front of `127.0.0.1:8765` using [deploy/relay/Caddyfile.example](deploy/relay/Caddyfile.example) or [deploy/relay/nginx-agent-monitor-relay.conf.template](deploy/relay/nginx-agent-monitor-relay.conf.template).
-
-#### 2. Configure the shared macOS collector & pair your phone (required for all agents)
-
-All macOS agents (including Claude Code–only setups) share one local state directory, one `mapping.json`, and one `collector.sender` loop:
-
-```zsh
-git clone https://github.com/Zephyrmeng/AgentMonitor.git
-cd AgentMonitor
-python3.12 -m venv .venv && .venv/bin/pip install -e ".[relay]"
-
-STATE="$HOME/Library/Application Support/AgentMonitor-P0"
-mkdir -p "$STATE/logs" && chmod 700 "$STATE" "$STATE/logs"
-
-# Save tokens with 0600 permissions without putting secrets in shell history
-read -rs "AMC?Paste collector amc_* token: " && echo
-(umask 077 && printf '%s\n' "$AMC" > "$STATE/relay-write.secret"); unset AMC
-read -rs "AMV?Paste viewer amv_* token: " && echo
-(umask 077 && printf '%s\n' "$AMV" > "$STATE/relay-viewer-remote.secret"); unset AMV
-(umask 077 && printf '{"workspaces":{},"aliases":{"project":{}},"codex_sessions":{},"max_queue_size":4096}\n' > "$STATE/mapping.json")
-
-# Pair your phone via zero-CAMERA terminal QR code (scan with system scanner)
-.venv/bin/python -m collector.pairing \
-  --endpoint https://monitor.example.com \
-  --token-file "$STATE/relay-viewer-remote.secret" \
-  --label "My Mac"
-```
-
-Start the outbox sender (foreground smoke test first; install the LaunchAgent from [docs/manual-setup-guide.md](docs/manual-setup-guide.md) once verified), then enqueue one synthetic event from a second terminal:
-
-```zsh
-# Terminal 1: start the single outbound sender
-AGENT_MONITOR_WRITE_BEARER_FILE="$STATE/relay-write.secret" \
-  .venv/bin/python -IB -m collector.sender \
-  --db "$STATE/outbox.sqlite" \
-  --endpoint https://monitor.example.com/api/v1/events
-
-# Terminal 2: send one synthetic smoke event, then confirm the run appears in the Android app (or authenticated /api/v1/snapshot)
-cd AgentMonitor
-STATE="$HOME/Library/Application Support/AgentMonitor-P0"
-printf '{"hook_event_name":"SessionStart","session_id":"smoke-01","cwd":"/tmp/demo-app"}\n' | \
-  .venv/bin/python -IB -m collector.hook_cli claude_code "$STATE/outbox.sqlite" "$STATE/mapping.json"
-```
-
-#### 3. Connect your local coding agents (dry-run first, one-command rollback)
-
-- **Claude Code**: Preview changes first with `.venv/bin/python -m collector.hook_installer install --target ~/.claude/settings.json`, then re-run with `--apply` (creates a `0600` backup and supports `uninstall`).
-- **Codex CLI / Desktop & Antigravity**: Follow the step-by-step templates and synthetic smoke checks in [docs/manual-setup-guide.md](docs/manual-setup-guide.md) and [collector/install_plan/INSTALL_AND_ROLLBACK.md](collector/install_plan/INSTALL_AND_ROLLBACK.md).
-
----
-
-## Verification Scope
-
-We separate verification levels explicitly rather than extrapolating across targets:
-
-| Layer | Status | Scope & Notes |
-| --- | --- | --- |
-| Protocol, Relay & Collector (`v0.10.2`) | Unit + loopback HTTPS/WSS + wheel smoke verified | `568` Python `pytest` cases (cross-process `flock`, symlink lock, minimal `/healthz`, `amc_*`/`amv_*` redaction), 8-fixture `android_test_harness.py --self-check`, outside-checkout wheel `hook_cli` enqueue |
-| Android JVM Tests & APK (`v0.10.2`) | Unit tests (`343/343`) + Debug/Release builds verified | `lintVitalRelease` passed; exact 6 source / 9 merged permissions (zero `CAMERA`); all `.kt <= 500` lines; zero `rememberInfiniteTransition`; R8 disabled for initial public stability |
-| Android 17 ARM64 Emulator | `v0.10.1` parity & `gfxinfo` verified | Verified 8-screen light/dark visual parity, sample toggle, stop-service notification teardown, and reduced `Slow UI thread` / Java Heap |
-| Physical Device (HyperOS 4) | `v0.9.6` verified | Public 5G/Wi-Fi relay, Live Updates, lock-screen card, and 4×3 / 4×2 Glance widgets verified on Xiaomi 17 Pro / HyperOS 4; Release-signed `v0.10.2` physical regression tracked separately |
-
----
-
-## Documentation & Legal
-
-- **Docs**: [Documentation Index](docs/README.md) · [V1 Event Contract](docs/event-contract.md) · [macOS Setup Guide](docs/manual-setup-guide.md) · [Relay Self-Hosting](deploy/relay/README.md) · [Android Prototype](docs/android-prototype.md)
-- **Project**: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-- **License**: Original code is licensed under the [MIT License](LICENSE). Third-party runtime, binary, and test notices (Apache-2.0, BSD-3-Clause, PSF-2.0, EPL-1.0, and MPL-2.0 notices for OkHttp's bundled Public Suffix List and Python `certifi`) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Read-only by design**: Local hooks always return neutral `{}`; the embedded LAN service and optional remote relay reject all command endpoints with `403 READ_ONLY_V1`; LAN connections use per-computer ECDSA P-256 identity with SPKI SHA-256 certificate pinning, time-limited single-use pairing codes, per-phone revocable viewer tokens, and isolated Android Keystore storage.
+- **Developer & Architecture Docs**:
+  - [Documentation Index](docs/README.md) · [V1 Event Contract](docs/event-contract.md) · [Android Architecture](docs/android-prototype.md)
+  - [Desktop + LAN Design & IPC Contract](docs/desktop-lan/plan.md) · [Support Matrix](docs/desktop-lan/support-matrix.md) · [Verification Ledger](docs/desktop-lan/verification.md)
+- **Community & Security**: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+- **Licenses & Notices**: Original code is licensed under the [MIT License](LICENSE). Desktop bundles ship LGPL-3.0 (`PySide6-Essentials`) and LGPL-2.1 (`zeroconf`) in PyInstaller `onedir` layout alongside OpenSSL and other third-party components; full license texts and notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `packaging/licenses/`. Android soft-glass UI components use the community Apache-2.0 [Miuix](https://github.com/compose-miuix-ui/miuix) library (not affiliated with or endorsed by Xiaomi).
