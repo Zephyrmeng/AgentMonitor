@@ -99,15 +99,16 @@ jobs:
               "android.permission.POST_PROMOTED_NOTIFICATIONS",
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+              "android.permission.CAMERA",
               "android.permission.WAKE_LOCK",
               "android.permission.RECEIVE_BOOT_COMPLETED",
               "dev.agentmonitor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
           }
           out = subprocess.check_output([aapt2, "dump", "permissions", apk], text=True)
           perms = set(re.findall(r"^uses-permission(?:-sdk-23)?: name='([^']+)'", out, re.M))
-          assert "android.permission.CAMERA" not in perms, "CAMERA permission is strictly forbidden"
+          assert "android.permission.ACCESS_LOCAL_NETWORK" not in perms, "ACCESS_LOCAL_NETWORK permission is strictly forbidden"
           assert perms == expected, f"Release APK permission drift: {sorted(perms)}"
-          print("PASS: signed Release APK matches exact 9 permissions")
+          print("PASS: signed Release APK matches exact 10 permissions (zero ACCESS_LOCAL_NETWORK)")
           PY
           cp LICENSE THIRD_PARTY_NOTICES.md "$OUT_DIR/"
           (cd "$OUT_DIR" && sha256sum "AgentMonitor-${TAG}-release.apk" LICENSE THIRD_PARTY_NOTICES.md > SHA256SUMS.txt)

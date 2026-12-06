@@ -1,6 +1,7 @@
 package dev.agentmonitor
 
 import android.net.Network
+import android.os.Looper
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Proxy
@@ -19,6 +20,8 @@ import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.ConnectionSpec
@@ -152,7 +155,16 @@ internal class LanPinningClient(
 
     fun close() {
         client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
+        val mainThread = try {
+            Looper.getMainLooper()?.thread
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (mainThread != null && Thread.currentThread() === mainThread) {
+            client.dispatcher.executorService.execute { client.connectionPool.evictAll() }
+        } else {
+            client.connectionPool.evictAll()
+        }
     }
 }
 
@@ -179,16 +191,16 @@ internal suspend fun redeemPairingOffer(
     resolvedPort: Int,
     network: Network?,
     resolvedAddress: InetAddress? = null,
-): RedeemResult {
-    if (draft.isExpired()) return RedeemResult.ExpiredOrUsed
-    val endpoint = lanEndpoint(resolvedHost, resolvedPort) ?: return RedeemResult.Unreachable
+): RedeemResult = withContext(Dispatchers.IO) {
+    if (draft.isExpired()) return@withContext RedeemResult.ExpiredOrUsed
+    val endpoint = lanEndpoint(resolvedHost, resolvedPort) ?: return@withContext RedeemResult.Unreachable
     val transport = LanPinningClient(
         "pairing:${draft.deviceId}", draft.deviceId, draft.spkiFingerprint, endpoint, network, resolvedAddress,
     )
     val request = Request.Builder().url(endpoint.newBuilder().addPathSegments("api/v1/pair/redeem").build())
         .post(Json.encodeToString(RedeemPayload(draft.deviceId, draft.secret)).toRequestBody("application/json".toMediaType()))
         .build()
-    return try {
+    try {
         transport.client.newCall(request).awaitResponse { response ->
             when (response.code) {
                 401, 403, 409, 410 -> RedeemResult.ExpiredOrUsed

@@ -15,6 +15,6 @@ Check all that were actually executed:
 ## Safety & Invariants Checklist
 
 - [ ] Preserves V1 strictly read-only contract (no remote control paths)
-- [ ] Keeps exact 6 source Android Manifest permissions (no `CAMERA`)
+- [ ] Keeps exact 7 source Android Manifest permissions (on-demand `CAMERA` for offline QR; zero `ACCESS_LOCAL_NETWORK`)
 - [ ] All modified/added `.kt` / `.py` files are `<= 500` lines and zero `rememberInfiniteTransition`
 - [ ] No personal paths, private domains, tokens, keystores, or unredacted screenshots

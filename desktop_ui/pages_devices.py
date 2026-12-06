@@ -1,14 +1,19 @@
+"""Phone pairing, QR dialog, and LAN/remote profile selector with Soft Glass styling."""
 from functools import partial
 import math
 import time
 
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt
-from PySide6.QtWidgets import QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QMessageBox, QVBoxLayout
+from PySide6.QtWidgets import (
+    QDialog, QFormLayout, QFrame, QHBoxLayout, QMessageBox, QVBoxLayout,
+)
 
 from desktop_ui.ipc_transport import Endpoint
+from desktop_ui.controls import SoftGlassComboBox
+from desktop_ui.motion import AmbientCanvasWidget
 from desktop_ui.pages_status import MODE_NAMES
 from desktop_ui.qr_widget import QrCodeWidget
-from desktop_ui.widgets import button, label, page, time_label
+from desktop_ui.widgets import button, card, label, page, section_header, set_pill, time_label
 
 
 class PairingDialog(QDialog):
@@ -16,12 +21,46 @@ class PairingDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("连接手机（添加设备）")
         self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(400, 440)
-        self.layout = QVBoxLayout(self)
-        self.layout.addWidget(label("在手机上打开 Agent Monitor，用「连接电脑」扫描二维码。"))
-        self.countdown = label("正在创建配对二维码…", style="muted")
-        self.layout.addWidget(self.countdown)
-        self.layout.addWidget(button("关闭", self.reject))
+        self.resize(440, 560)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        canvas = AmbientCanvasWidget(self)
+        outer.addWidget(canvas)
+
+        self.layout = QVBoxLayout(canvas)
+        self.layout.setContentsMargins(20, 18, 20, 18)
+        self.layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        header.addWidget(label("扫码连接手机", style="section"), stretch=1)
+        header.addWidget(label("一次性有效", style="chip"))
+        self.layout.addLayout(header)
+
+        guide = QFrame()
+        guide.setProperty("tile", True)
+        guide_box = QVBoxLayout(guide)
+        guide_box.setContentsMargins(12, 10, 12, 10)
+        guide_box.setSpacing(4)
+        guide_box.addWidget(label("1. 在手机打开 Agent Monitor 点「连接电脑」（Android 17 先从系统列表选中这台电脑）", style="muted"))
+        guide_box.addWidget(label("2. 点「打开相机扫码」，直接扫描下方二维码即可完成配对", style="muted"))
+        self.layout.addWidget(guide)
+
+        status_row = QHBoxLayout()
+        self.countdown = label("◌ 正在创建配对二维码…", style="pill")
+        set_pill(self.countdown, "◌ 正在创建配对二维码…", "neutral")
+        status_row.addWidget(self.countdown)
+        status_row.addStretch()
+        self.layout.addLayout(status_row)
+
+        self.qr_slot = QVBoxLayout()
+        self.qr_slot.setContentsMargins(0, 0, 0, 0)
+        self.layout.addLayout(self.qr_slot, stretch=1)
+
+        close_btn = button("关闭", self.reject)
+        close_btn.setAutoDefault(False)
+        close_btn.setDefault(False)
+        self.layout.addWidget(close_btn)
         self.timer = QTimer(self)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self._tick)
@@ -32,14 +71,21 @@ class PairingDialog(QDialog):
     def show_offer(self, offer):
         self.uri = offer["uri"]
         self.expires = offer["exp"]
-        self.layout.insertWidget(2, QrCodeWidget(self.uri), stretch=1)
+        while self.qr_slot.count():
+            old = self.qr_slot.takeAt(0).widget()
+            if old is not None:
+                old.hide()
+                old.setParent(None)
+                old.deleteLater()
+        self.qr_slot.addWidget(QrCodeWidget(self.uri), stretch=1)
         self._tick()
         if self.isVisible():
             self.timer.start()
 
     def _tick(self):
         seconds = max(0, math.ceil(self.expires - time.time()))
-        self.countdown.setText(f"剩余时间 {seconds // 60}:{seconds % 60:02d}")
+        tone = "warn" if seconds <= 30 else "running"
+        set_pill(self.countdown, f"剩余时间 {seconds // 60}:{seconds % 60:02d}", tone)
         if seconds == 0:
             self.reject()
 
@@ -55,24 +101,39 @@ class DevicesPage:
         self._phones = None
         self._profiles = []
         self._active_profile = None
-        self.widget, layout = page("手机与连接", "配对自己的手机，并选择手机使用的连接方式。")
+
+        self.widget, layout = page("手机与连接", "扫码配对你的手机，并选择局域网或远程连接方式。", chip_text="局域网优先")
+
+        hero, hero_box = card(elevated=True, spacing=10)
+        hero_head = QHBoxLayout()
+        hero_head.addWidget(label("添加新手机", style="section"), stretch=1)
+        hero_head.addWidget(label("相机离线扫码", style="chip"))
+        hero_box.addLayout(hero_head)
+        hero_box.addWidget(label("保持电脑已开启监控、手机与电脑在同一局域网，点击下方按钮生成二维码给手机扫码。", style="muted"))
         self.add = button("连接手机（添加设备）", self.open_pairing, primary=True)
-        layout.addWidget(self.add)
-        layout.addWidget(label("已配对的手机", style="section"))
+        hero_box.addWidget(self.add)
+        layout.addWidget(hero)
+
+        layout.addLayout(section_header("已配对的手机"))
         self.rows = QVBoxLayout()
+        self.rows.setSpacing(10)
         layout.addLayout(self.rows)
 
-        layout.addWidget(label("连接方式", style="section"))
+        layout.addLayout(section_header("连接方式"))
+        net_card, net_box = card(spacing=10)
         choices = QFormLayout()
-        self.mode = QComboBox()
+        choices.setHorizontalSpacing(14)
+        choices.setVerticalSpacing(10)
+        self.mode = SoftGlassComboBox()
         self.mode.setAccessibleName("连接方式")
         self.mode.activated.connect(self._switch_mode)
-        self.interface = QComboBox()
+        self.interface = SoftGlassComboBox()
         self.interface.setAccessibleName("局域网网卡")
         self.interface.activated.connect(self._switch_interface)
         choices.addRow("监控模式", self.mode)
         choices.addRow("局域网网卡", self.interface)
-        layout.addLayout(choices)
+        net_box.addLayout(choices)
+        layout.addWidget(net_card)
         layout.addStretch()
         self.render_phones([])
 
@@ -82,19 +143,30 @@ class DevicesPage:
             return
         self._phones = visible
         while self.rows.count():
-            self.rows.takeAt(0).widget().deleteLater()
+            old = self.rows.takeAt(0).widget()
+            if old is not None:
+                old.hide()
+                old.setParent(None)
+                old.deleteLater()
         if not visible:
-            self.rows.addWidget(label("暂无配对记录。", style="muted"))
+            empty_card, empty_box = card(margins=(16, 14, 16, 14))
+            empty_box.addWidget(label("暂无配对记录。", style="muted"))
+            self.rows.addWidget(empty_card)
         for phone in visible:
             name = phone.get("device_name") or "未命名手机"
-            card = QFrame()
-            card.setProperty("card", True)
-            row = QHBoxLayout(card)
-            row.addWidget(label(f"{name}\n最近连接 · {time_label(phone.get('last_seen_at'))}"), stretch=1)
-            revoke = button("解除配对", partial(self._confirm_revoke, phone["phone_id"], name))
+            item_card, item_box = card(margins=(16, 12, 16, 12))
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            info = QVBoxLayout()
+            info.setSpacing(3)
+            info.addWidget(label(name, style="section"))
+            info.addWidget(label(f"最近连接 · {time_label(phone.get('last_seen_at'))}", style="caption", mono=True))
+            row.addLayout(info, stretch=1)
+            revoke = button("解除配对", partial(self._confirm_revoke, phone["phone_id"], name), danger=True)
             revoke.setAccessibleName(f"解除配对 · {name}")
             row.addWidget(revoke)
-            self.rows.addWidget(card)
+            item_box.addLayout(row)
+            self.rows.addWidget(item_card)
 
     def update_offer(self, offer):
         dialog = self.dialog

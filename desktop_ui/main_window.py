@@ -1,3 +1,4 @@
+"""Soft Glass main window shell with gliding capsule navigation and collapsible diagnostics."""
 from collections import deque
 import json
 import sys
@@ -5,12 +6,13 @@ import sys
 from PySide6.QtCore import QTimer, Qt, Slot
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QMenu, QPlainTextEdit, QScrollArea, QSystemTrayIcon,
-    QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPlainTextEdit,
+    QScrollArea, QSystemTrayIcon, QVBoxLayout,
 )
 
 from desktop_ui.ipc_client import CoreState, IpcClient
 from desktop_ui.ipc_transport import Endpoint
+from desktop_ui.motion import AmbientCanvasWidget, AnimatedCollapsible, SoftGlassTabView
 from desktop_ui.pages_agents import AgentsPage
 from desktop_ui.pages_devices import DevicesPage
 from desktop_ui.pages_settings import SettingsPage
@@ -59,16 +61,29 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("AgentMonitor")
         self.setWindowIcon(pulse_icon())
-        self.resize(790, 680)
-        self.setMinimumSize(570, 500)
-        root = QWidget()
+        self.resize(820, 710)
+        self.setMinimumSize(600, 520)
+
+        root = AmbientCanvasWidget(self)
         shell = QVBoxLayout(root)
-        shell.setContentsMargins(14, 12, 14, 14)
-        self.feedback = label("")
+        shell.setContentsMargins(18, 14, 18, 14)
+        shell.setSpacing(10)
+
+        brand_bar = QHBoxLayout()
+        brand_bar.setSpacing(8)
+        icon_badge = QLabel()
+        icon_badge.setPixmap(pulse_icon().pixmap(24, 24))
+        brand_bar.addWidget(icon_badge)
+        brand_bar.addWidget(label("AgentMonitor", style="brand"))
+        brand_bar.addWidget(label("桌面端 · 只读", style="chip"))
+        brand_bar.addStretch()
+        shell.addLayout(brand_bar)
+
+        self.feedback = label("", style="errorBanner")
         self.feedback.hide()
         shell.addWidget(self.feedback)
 
-        self.tabs = QTabWidget()
+        self.tabs = SoftGlassTabView(self)
         self.tabs.setAccessibleName("AgentMonitor 页面")
         self.status = StatusPage(self.toggle_monitoring, self.recover)
         self.agents = AgentsPage(self.perform)
@@ -87,15 +102,16 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self.refresh_page)
         shell.addWidget(self.tabs, stretch=1)
 
-        self.drawer = button("诊断信息 / Diagnostics", self.show_diagnostics)
+        self.drawer = button("▸ 诊断信息 / Diagnostics", self.show_diagnostics)
+        self.drawer.setProperty("drawer", True)
         self.drawer.setCheckable(True)
         shell.addWidget(self.drawer)
         self.diagnostics = QPlainTextEdit()
         self.diagnostics.setReadOnly(True)
         self.diagnostics.setAccessibleName("诊断信息")
         self.diagnostics.setMaximumHeight(180)
-        self.diagnostics.hide()
-        shell.addWidget(self.diagnostics)
+        self._diag_collapse = AnimatedCollapsible(self.diagnostics, max_expanded_height=180, parent=self)
+        shell.addWidget(self._diag_collapse)
         self.setCentralWidget(root)
         self._build_tray()
         self.timer = QTimer(self)
@@ -153,6 +169,9 @@ class MainWindow(QMainWindow):
 
     def update_theme(self):
         apply_theme(QApplication.instance(), self._theme)
+        self.tabs.nav.update()
+        if self.centralWidget() is not None:
+            self.centralWidget().update()
 
     @Slot(object)
     def set_core_state(self, state):
@@ -352,9 +371,10 @@ class MainWindow(QMainWindow):
         self.client.submit(endpoint, finished, body, **target)
 
     def show_diagnostics(self, visible):
-        self.diagnostics.setVisible(visible)
+        self.drawer.setText("▾ 诊断信息 / Diagnostics" if visible else "▸ 诊断信息 / Diagnostics")
         if visible:
             self.diagnostics.setPlainText("\n".join(self._notes))
+        self._diag_collapse.set_expanded(visible)
 
     def note(self, text):
         text = diagnostic_text(text)

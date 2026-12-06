@@ -1,12 +1,13 @@
-"""Paint a QR matrix directly on the widget's high-DPI backing surface."""
+"""Paint a crisp high-DPI QR matrix inside a Soft Glass white card with animated copy feedback."""
 import math
 
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QVBoxLayout, QWidget
 
 from desktop_runtime.qr import encode_qr_matrix
-from desktop_ui.widgets import button, label
+from desktop_ui.controls import AnimatedCopyButton
+from desktop_ui.widgets import label
 
 
 class _MatrixView(QWidget):
@@ -17,7 +18,7 @@ class _MatrixView(QWidget):
         self.setMinimumSize(220, 220)
 
     def sizeHint(self):
-        return QSize(304, 304)
+        return QSize(288, 288)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -47,15 +48,20 @@ class QrCodeWidget(QWidget):
         self.matrix = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
         try:
             self.matrix = encode_qr_matrix(uri)
         except ValueError:
-            layout.addWidget(label("配对串过长，无法生成二维码。请复制完整配对串，在手机上粘贴。"))
+            layout.addWidget(label("配对串过长，无法生成二维码。请复制完整配对串，在手机扫码页底部手动输入。", style="muted"))
         if self.matrix is not None:
-            layout.addWidget(_MatrixView(self.matrix), stretch=1)
-        self.copy_button = button("复制完整配对串", self.copy_uri)
+            frame = QFrame()
+            frame.setProperty("qrFrame", True)
+            frame_box = QVBoxLayout(frame)
+            frame_box.setContentsMargins(14, 14, 14, 14)
+            frame_box.addWidget(_MatrixView(self.matrix), stretch=1)
+            layout.addWidget(frame, stretch=1)
+        self.copy_button = AnimatedCopyButton("复制完整配对串", "✓ 已复制完整配对串", self.copy_uri)
         layout.addWidget(self.copy_button)
 
     def copy_uri(self):
         QApplication.clipboard().setText(self.uri)
-        self.copy_button.setText("已复制完整配对串")

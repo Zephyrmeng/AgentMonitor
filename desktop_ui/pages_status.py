@@ -1,6 +1,7 @@
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
+"""Status overview page matching Android Overview Soft Glass card hierarchy."""
+from PySide6.QtWidgets import QHBoxLayout, QLabel
 
-from desktop_ui.widgets import button, label, page, set_pill, time_label
+from desktop_ui.widgets import button, card, label, meta_tile, page, section_header, set_pill, time_label
 
 
 MODE_NAMES = {"lan": "局域网", "remote": "远程中继"}
@@ -21,57 +22,66 @@ EVENT_NAMES = {
 
 class StatusPage:
     def __init__(self, toggle, recover):
-        self.widget, layout = page("状态", "查看这台电脑的监控状态和最近活动。")
-        summary = QFrame()
-        summary.setProperty("card", True)
-        box = QVBoxLayout(summary)
-        box.setContentsMargins(16, 14, 16, 14)
+        self.widget, layout = page("状态", "查看这台电脑的只读监控状态与最近活动。", chip_text="V1 只读")
+
+        summary, box = card(elevated=True, spacing=12)
         pills = QHBoxLayout()
+        pills.setSpacing(8)
         self.state = label("◌ 正在连接", style="pill")
         self.mode = label("◌ 连接方式待确认", style="pill")
         pills.addWidget(self.state)
         pills.addWidget(self.mode)
         pills.addStretch()
         box.addLayout(pills)
-        self.agents = label("已接入的 Agent · 等待确认")
-        self.phones = label("已配对手机 · 等待确认")
-        box.addWidget(self.agents)
-        box.addWidget(self.phones)
+
+        tiles = QHBoxLayout()
+        tiles.setSpacing(10)
+        self.agents = label("等待确认", style="metric")
+        self.phones = label("等待确认", style="metric")
+        tiles.addWidget(meta_tile("已接入的 Agent", self.agents), stretch=3)
+        tiles.addWidget(meta_tile("已配对手机", self.phones), stretch=2)
+        box.addLayout(tiles)
+
         self.toggle = button("开启监控", toggle, primary=True)
         self.toggle.setEnabled(False)
         box.addWidget(self.toggle)
         layout.addWidget(summary)
 
-        self.banner = QFrame()
-        self.banner.setProperty("card", True)
-        banner_layout = QHBoxLayout(self.banner)
+        self.banner, banner_box = card(spacing=8, margins=(14, 12, 14, 12))
+        banner_row = QHBoxLayout()
+        banner_row.setSpacing(10)
         self.error = label("", style="pill")
-        banner_layout.addWidget(self.error, stretch=1)
+        banner_row.addWidget(self.error, stretch=1)
         self.recover = button("重试", recover)
-        banner_layout.addWidget(self.recover)
+        banner_row.addWidget(self.recover)
+        banner_box.addLayout(banner_row)
         layout.addWidget(self.banner)
         self.banner.hide()
 
-        layout.addWidget(label("最近活动", style="section"))
-        self.events: QLabel = label("等待活动", style="muted")
-        layout.addWidget(self.events)
+        layout.addLayout(section_header("最近活动", "实时事件流"))
+        activity_card, activity_box = card(spacing=6, margins=(16, 14, 16, 14))
+        self.events: QLabel = label("等待活动", style="muted", mono=True)
+        activity_box.addWidget(self.events)
+        layout.addWidget(activity_card)
         layout.addStretch()
 
     def render(self, data):
         monitoring = data.get("monitoring") is True
         mode = MODE_NAMES.get(data.get("mode"))
-        set_pill(self.state, "● 监控中" if monitoring else "○ 已停止监控", "good" if monitoring else "neutral")
-        set_pill(self.mode, f"↔ {mode}" if mode else "◌ 连接方式待确认", "neutral")
+        set_pill(self.state, "● 监控中" if monitoring else "○ 已停止监控", "running" if monitoring else "neutral")
+        set_pill(self.mode, f"↔ {mode}" if mode else "◌ 连接方式待确认", "good" if mode else "neutral")
         self.toggle.setText("停止监控" if monitoring else "开启监控")
+
         agents = data.get("agents_connected")
         if isinstance(agents, list):
             connected = "、".join(dict.fromkeys(
                 AGENT_NAMES[item] for item in agents if isinstance(item, str) and item in AGENT_NAMES
             ))
-            agents = connected or f"{len(agents)} 个"
+            agents = connected or (f"{len(agents)} 个" if agents else "暂未接入")
         phones = data.get("paired_phone_count")
-        self.agents.setText(f"已接入的 Agent · {agents if type(agents) in {int, str} else '等待确认'}")
-        self.phones.setText(f"已配对手机 · {phones if type(phones) is int else '等待确认'}")
+        self.agents.setText(str(agents) if type(agents) in {int, str} else "等待确认")
+        self.phones.setText(str(phones) if type(phones) is int else "等待确认")
+
         events = []
         for event in (data.get("recent_events") or [])[:8]:
             if isinstance(event, dict):
@@ -86,8 +96,8 @@ class StatusPage:
     def unavailable(self, state):
         set_pill(self.state, f"◌ {state}", "neutral")
         set_pill(self.mode, "◌ 连接方式待确认", "neutral")
-        self.agents.setText("已接入的 Agent · 等待确认")
-        self.phones.setText("已配对手机 · 等待确认")
+        self.agents.setText("等待确认")
+        self.phones.setText("等待确认")
         self.events.setText("等待监控服务连接")
 
     def show_error(self, message=None, action=None):

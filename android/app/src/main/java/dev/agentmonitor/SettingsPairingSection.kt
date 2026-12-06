@@ -16,7 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,10 +33,10 @@ internal fun SettingsRelayConnectionCard(
     onResultChange: (String) -> Unit,
     onTestConnection: (RelayConfig) -> Unit,
     onConfirmRemote: (RelayConfig, String?) -> Unit,
-    onLanPairing: (PairingDraft.Lan) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onLanPairing: (PairingDraft.Lan) -> Unit,
     onStop: () -> Unit,
 ) {
-    val context = LocalContext.current
+    val colors = LocalSoftGlassColors.current
     val inputError = if (BuildConfig.DEBUG) {
         "请输入 HTTPS 中继地址或调试回环地址，并填写只读 Token。"
     } else "请输入 HTTPS 中继地址，并填写只读 Token。"
@@ -53,19 +52,16 @@ internal fun SettingsRelayConnectionCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("中继地址与只读凭据", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                V3MetaChip("零相机权限配对")
+                V3MetaChip("远程自托管")
             }
-            fun stagePairing(raw: String) {
-                val parsed = draft.stagePairingUri(raw, runtime::config)
-                val lan = (parsed as? PairingParseResult.Success)?.draft as? PairingDraft.Lan
-                if (lan != null) onLanPairing(lan)
-                onResultChange("")
-            }
-            PairingImportControls(
+            Text(
+                "仅用于自建远程中继；局域网配对请直接点上方「连接电脑」扫码。",
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            PairingPendingDraftNotice(
                 draft = draft,
                 active = active,
-                onStageClipboard = { stagePairing(clipboardPairingText(context)) },
-                onStageManual = { stagePairing(draft.pairingInput) },
                 onDiscardDraft = {
                     draft.reset(runtime.config())
                     onResultChange("")
@@ -112,7 +108,7 @@ internal fun SettingsRelayConnectionCard(
             if (result.isNotEmpty()) {
                 Text(
                     result,
-                    color = LocalSoftGlassColors.current.textSecondary,
+                    color = colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -121,58 +117,14 @@ internal fun SettingsRelayConnectionCard(
 }
 
 @Composable
-internal fun PairingImportControls(
+private fun PairingPendingDraftNotice(
     draft: SettingsDraftState,
     active: Boolean,
-    onStageClipboard: () -> Unit,
-    onStageManual: () -> Unit,
     onDiscardDraft: () -> Unit,
 ) {
     val colors = LocalSoftGlassColors.current
     val staged = draft.pendingPairing
     val error = draft.pairingError
-
-    Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        MonitorActionButton(
-            label = "粘贴配对码",
-            onClick = onStageClipboard,
-            modifier = Modifier.weight(0.56f).fillMaxHeight(),
-            primary = false,
-        )
-        MonitorActionButton(
-            label = if (draft.pairingExpanded) "收起输入" else "输入配对码",
-            onClick = {
-                draft.pairingExpanded = !draft.pairingExpanded
-                if (!draft.pairingExpanded) draft.pairingError = null
-            },
-            modifier = Modifier.weight(0.44f).fillMaxHeight(),
-            primary = false,
-        )
-    }
-
-    if (draft.pairingExpanded) {
-        SoftFilledField(
-            value = draft.pairingInput,
-            onValueChange = {
-                draft.pairingInput = it
-                draft.pairingError = null
-            },
-            label = "配对链接（agentmonitor://pair?...）",
-            placeholder = "agentmonitor://pair?v=1&url=https%3A%2F%2F...",
-            keyboardType = KeyboardType.Uri,
-            password = true,
-        )
-        MonitorActionButton(
-            label = "解析并填入待确认草稿",
-            onClick = onStageManual,
-            modifier = Modifier.fillMaxWidth(),
-            primary = false,
-            enabled = draft.pairingInput.isNotBlank(),
-        )
-    }
 
     if (error != null) {
         V3ErrorBannerBox(text = error, maxLines = 3)

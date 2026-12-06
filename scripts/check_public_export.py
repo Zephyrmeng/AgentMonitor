@@ -23,6 +23,7 @@ EXPECTED_MANIFEST_PERMISSIONS = {
     "android.permission.POST_PROMOTED_NOTIFICATIONS",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.CAMERA",
 }
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
@@ -164,7 +165,7 @@ def check_repo(
         if digest != EXPECTED_WRAPPER_SHA256:
             errors.append(f"GRADLE_WRAPPER_SHA256_MISMATCH {digest}")
 
-    # Verify exact 6 Android Manifest permissions
+    # Verify exact 7 Android Manifest permissions (on-demand CAMERA for offline QR; zero ACCESS_LOCAL_NETWORK)
     manifest = root / "android/app/src/main/AndroidManifest.xml"
     if not manifest.is_file():
         errors.append("MISSING_ANDROID_MANIFEST")
@@ -175,6 +176,8 @@ def check_repo(
             for tag in ("uses-permission", "uses-permission-sdk-23")
             for el in tree.getroot().findall(tag)
         }
+        if "android.permission.ACCESS_LOCAL_NETWORK" in perms:
+            errors.append("MANIFEST_FORBIDDEN_ACCESS_LOCAL_NETWORK")
         if perms != EXPECTED_MANIFEST_PERMISSIONS:
             errors.append(f"MANIFEST_PERMISSIONS_DRIFT {sorted(perms)}")
 

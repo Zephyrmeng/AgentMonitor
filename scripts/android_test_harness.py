@@ -80,10 +80,13 @@ def check_structure():
             ElementTree.parse(xml)
 
     manifest = ElementTree.parse(SOURCE / "AndroidManifest.xml").getroot()
-    permissions = {node.get(NS + "name") for node in manifest.findall("uses-permission")}
-    check(len(manifest.findall("uses-permission")) == 6 and permissions == {f"android.permission.{name}" for name in (
+    permission_nodes = manifest.findall("uses-permission") + manifest.findall("uses-permission-sdk-23")
+    permissions = {node.get(NS + "name") for node in permission_nodes}
+    check("android.permission.ACCESS_LOCAL_NETWORK" not in permissions,
+          "AndroidManifest.xml must not declare ACCESS_LOCAL_NETWORK")
+    check(len(permission_nodes) == 7 and permissions == {f"android.permission.{name}" for name in (
         "INTERNET", "ACCESS_NETWORK_STATE", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
-        "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC",
+        "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "CAMERA",
     )}, "Unexpected Android permission set")
     service = manifest.find("application/service")
     check(

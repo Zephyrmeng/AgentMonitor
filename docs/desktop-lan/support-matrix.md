@@ -6,9 +6,9 @@ This document tracks exact platform support, packaging layout, agent onboarding 
 
 | Platform | Architecture | Installer / Artifact | Signing Status | Verification Level |
 | --- | --- | --- | --- | --- |
-| macOS 15+ (Apple Silicon) | `arm64` | `AgentMonitor-0.11.0-macos-arm64.dmg` (PyInstaller `onedir` `.app`) | Ad-hoc signed (`codesign --verify --deep --strict` pass; Developer ID & Apple notarization pending credentials) | `MAC_INSTALL_VERIFIED` (local outside-checkout + CJK/spaces + no-Python `PATH` + LAN TLS/WSS E2E), `CI_PASSED` (`macos-15`) |
-| Windows 11 | `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` (Inno Setup per-user) + `AgentMonitor-0.11.0-windows-x64-portable.zip` | Unsigned (Authenticode certificate pending credentials) | `CI_PASSED` + `PACKAGED_SMOKE` on GitHub Actions `windows-latest` (cross-platform pytest, Inno Setup build, isolated no-Python `PATH` launch & upgrade smoke); physical Windows interactive E2E pending |
-| Android 13–17 | `arm64-v8a` / universal APK | `app-debug.apk` / `app-release-unsigned.apk` (`versionCode = 20`, `versionName = 0.11.0`) | Unsigned Release APK on branch (official keystore signing handled by maintainer at release time) | `UNIT_TESTED` (365 JVM tests), `CI_PASSED`, `EMULATOR_VERIFIED` (Android 17 / API 37 ARM64 emulator); `HYPEROS_DEVICE_VERIFIED` pending physical Xiaomi 17 Pro regression |
+| macOS 15+ (Apple Silicon) | `arm64` | `AgentMonitor-0.11.0-macos-arm64.dmg` (PyInstaller `onedir` `.app`) | Ad-hoc signed (`codesign --verify --deep --strict` pass; Developer ID & Apple notarization pending credentials) | `MAC_INSTALL_VERIFIED` (local outside-checkout + CJK/spaces + no-Python `PATH` + `/Applications/AgentMonitor.app` live LAN TLS/WSS E2E with physical Xiaomi 17 Pro), `CI_PASSED` (`macos-15`); redesigned Soft Glass desktop UI is `UNIT_TESTED` / build-verified and awaiting fresh interactive re-check |
+| Windows 11 | `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` (Inno Setup per-user) + `AgentMonitor-0.11.0-windows-x64-portable.zip` | Unsigned (Authenticode certificate pending credentials) | `CI_PASSED` + `PACKAGED_SMOKE` on GitHub Actions `windows-latest` (cross-platform pytest, Inno Setup build, isolated no-Python `PATH` launch & upgrade smoke); redesigned Soft Glass desktop UI is `UNIT_TESTED` / build-verified; physical Windows 11 interactive E2E pending |
+| Android 13–17 | `arm64-v8a` / universal APK | `app-debug.apk` / `app-release-unsigned.apk` (`versionCode = 20`, `versionName = 0.11.0`) | Unsigned Release APK on branch (official keystore signing handled by maintainer at release time) | `UNIT_TESTED`, `CI_PASSED`, `EMULATOR_VERIFIED` (Android 17 / API 37 ARM64 emulator), `HYPEROS_DEVICE_VERIFIED` (physical Xiaomi 17 Pro `25098PN5AC`, HyperOS 4 / Android 17 / API 37: live Antigravity LAN TLS/WSS to `PROMOTED_ONGOING` Live Updates / Super Island, overview & widgets, Wi-Fi→5G offline/stale + auto-reconnect without re-pairing, lock screen & active Stop); newly added CameraX offline QR scanner & 2-step guided onboarding are `UNIT_TESTED` / build-verified and awaiting fresh Xiaomi 17 Pro re-check |
 | macOS Intel | `x86_64` | Not built in `v0.11.0` | N/A | Unverified |
 | Windows ARM64 / Windows 10 / WSL2 | `arm64` / `x64` | Not built / not tested | N/A | Unverified |
 
@@ -22,12 +22,12 @@ This document tracks exact platform support, packaging layout, agent onboarding 
 
 ## 3. Android Permission & Discovery Boundaries
 
-- **Source `AndroidManifest.xml`**: Exact **6** `uses-permission` entries (`INTERNET`, `ACCESS_NETWORK_STATE`, `POST_NOTIFICATIONS`, `POST_PROMOTED_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`).
-- **Merged APK permissions**: Exact **9** entries (adding `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED`, and `dev.agentmonitor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
-- **Forbidden permissions**: Zero `CAMERA`, zero `ACCESS_LOCAL_NETWORK`.
-- **Discovery branch**:
-  - **Android 17 (API 37+)**: Uses `NsdManager` `DiscoveryRequest.Builder("_agentmonitor._tcp")` with `FLAG_SHOW_PICKER` (first-time device selection) and `FLAG_USER_APPROVED_ONLY` (silent reconnect to already-approved device).
-  - **Android 13–16 (API 33–36)**: Uses standard `NsdManager` service discovery plus pairing URI fallback.
+- **Source `AndroidManifest.xml`**: Exact **7** `uses-permission` entries (`INTERNET`, `ACCESS_NETWORK_STATE`, `POST_NOTIFICATIONS`, `POST_PROMOTED_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, and on-demand `CAMERA`) plus optional `<uses-feature android:name="android.hardware.camera" android:required="false" />`.
+- **Merged APK permissions**: Exact **10** entries (`aapt2` verified on both Debug and Release APKs — adding `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED`, and `dev.agentmonitor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
+- **Camera & forbidden permissions**: `CAMERA` is requested strictly on demand when opening the offline in-app QR scanner (`CameraX 1.4.2` + `ZXing Core 3.5.3`, Apache-2.0, zero GMS). Declining camera permission still allows manual pairing-link paste via the bottom fallback in `QrScannerDialog` or using the phone's system scanner. Strictly **zero** `ACCESS_LOCAL_NETWORK`.
+- **Discovery & onboarding branch**:
+  - **Android 17 (API 37+)**: 2-step guided flow (`OnboardingConnectSheet` + `OnboardingConnectCards`) — Step 1 uses `NsdManager` `DiscoveryRequest.Builder("_agentmonitor._tcp")` with `FLAG_SHOW_PICKER` (first-time device selection) and `FLAG_USER_APPROVED_ONLY` (silent reconnect to an already-approved device); Step 2 opens the offline in-app QR scanner (`QrScannerDialog`).
+  - **Android 13–16 (API 33–36)**: Direct offline in-app QR scan plus an optional collapsible `NsdManager` LAN computer list and manual pairing-link fallback.
 
 ## 4. Legacy Migration & Uninstall Guarantees
 

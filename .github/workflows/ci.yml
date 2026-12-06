@@ -151,7 +151,7 @@ jobs:
             :app:testDebugUnitTest --rerun \
             :app:assembleDebug \
             :app:assembleRelease
-      - name: Verify merged Debug & Release APK permissions (exact 9 uses-permission, zero CAMERA)
+      - name: Verify merged Debug & Release APK permissions (exact 10 uses-permission, zero ACCESS_LOCAL_NETWORK)
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           python3 - "$SDK_ROOT/build-tools/36.0.0/aapt2" \
@@ -166,6 +166,7 @@ jobs:
               "android.permission.POST_PROMOTED_NOTIFICATIONS",
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+              "android.permission.CAMERA",
               "android.permission.WAKE_LOCK",
               "android.permission.RECEIVE_BOOT_COMPLETED",
               "dev.agentmonitor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
@@ -173,9 +174,9 @@ jobs:
           for apk in apks:
               out = subprocess.check_output([aapt2, "dump", "permissions", apk], text=True)
               perms = set(re.findall(r"^uses-permission(?:-sdk-23)?: name='([^']+)'", out, re.M))
-              assert "android.permission.CAMERA" not in perms, f"CAMERA forbidden in {apk}"
+              assert "android.permission.ACCESS_LOCAL_NETWORK" not in perms, f"ACCESS_LOCAL_NETWORK forbidden in {apk}"
               assert perms == expected, f"Permission drift in {apk}: {sorted(perms)}"
-          print("PASS: Debug and Release APKs match exact 9 permissions")
+          print("PASS: Debug and Release APKs match exact 10 permissions (zero ACCESS_LOCAL_NETWORK)")
           PY
 
   windows-desktop:

@@ -290,13 +290,17 @@ internal fun MonitorActionButton(
 ) {
     val colors = LocalSoftGlassColors.current
     val tint = LocalResolvedEffect.current.useLightSurfaceTint
+    val interaction = remember { MutableInteractionSource() }
     val border = remember(primary, colors, tint) {
         if (primary) null else BorderStroke(1.dp, if (tint) colors.dividerSubtle else colors.lowFxBorder)
     }
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .animatePressScale(AgentMotionSprings.SCALE_PRESS, enabled = enabled, interactionSource = interaction),
         enabled = enabled,
+        interactionSource = interaction,
         shape = SoftGlassShapes.capsule,
         colors = if (primary) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(
             containerColor = colors.textPrimary.copy(alpha = .055f),

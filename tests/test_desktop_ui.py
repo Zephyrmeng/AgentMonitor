@@ -480,3 +480,123 @@ def test_supervisor_reattaches_surviving_core_and_shuts_it_down(app, tmp_path):
         if survivor.poll() is None:
             survivor.kill()
             survivor.wait(timeout=2)
+
+
+def test_soft_glass_nav_keyboard_drawer_and_theme_switch(window):
+    # Keyboard left/right on gliding capsule nav switches tabs identically to pointer clicks.
+    window.tabs.setCurrentIndex(0)
+    QTest.keyClick(window.tabs.nav, Qt.Key.Key_Right)
+    assert window.tabs.currentIndex() == 1
+    QTest.keyClick(window.tabs.nav, Qt.Key.Key_Left)
+    assert window.tabs.currentIndex() == 0
+
+    # Collapsible diagnostics drawer toggles visibility and arrow glyph cleanly.
+    assert not window._diag_collapse.isVisible()
+    window.drawer.click()
+    assert window._diag_collapse.isVisible()
+    assert window.drawer.text().startswith("▾")
+    window.drawer.click()
+    assert not window._diag_collapse.isVisible()
+    assert window.drawer.text().startswith("▸")
+
+    # Switching light and dark Soft Glass palettes updates current_palette without errors.
+    from desktop_ui.theme import DARK_PALETTE, LIGHT_PALETTE, current_palette
+
+    window._theme = "dark"
+    window.update_theme()
+    assert current_palette() == DARK_PALETTE
+    window._theme = "light"
+    window.update_theme()
+    assert current_palette() == LIGHT_PALETTE
+
+    # SoftGlassSwitch keeps thumb position synchronized even when updated under QSignalBlocker.
+    window.settings.render({"autostart": True, "theme": "light", "display_name": "测试电脑"})
+    assert window.settings.autostart.isChecked() is True
+    assert window.settings.autostart._pos == 1.0
+    window.settings.render({"autostart": False, "theme": "light", "display_name": "测试电脑"})
+    assert window.settings.autostart.isChecked() is False
+    assert window.settings.autostart._pos == 0.0
+
+
+def test_animated_tab_switches_controls_and_os_reduced_motion(window, monkeypatch):
+    from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPropertyAnimation
+    from desktop_ui.controls import SoftGlassButton, SoftGlassSwitch
+    from desktop_ui.motion import SCALE_PRESS, prefers_reduced_motion
+
+    class _FakeAccessibility:
+        def motionPreference(self):
+            return Qt.MotionPreference.ReducedMotion
+
+    class _FakeHints:
+        def accessibility(self):
+            return _FakeAccessibility()
+
+    class _FakeApp:
+        def styleHints(self):
+            return _FakeHints()
+
+    # OS reduced-motion preference is read safely without C++ wrapper lifetime errors.
+    monkeypatch.delenv("AGENT_MONITOR_REDUCE_MOTION", raising=False)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "cocoa")
+    assert isinstance(prefers_reduced_motion(), bool)
+    monkeypatch.setattr("desktop_ui.motion.QApplication.instance", lambda: _FakeApp())
+    assert prefers_reduced_motion() is True
+    monkeypatch.undo()
+
+    # Rapid round-trip tab switches under AGENT_MONITOR_REDUCE_MOTION=0 leave zero leaked animations/effects.
+    monkeypatch.setenv("AGENT_MONITOR_REDUCE_MOTION", "0")
+    assert prefers_reduced_motion() is False
+    for idx in (0, 1, 0, 2, 1):
+        window.tabs.setCurrentIndex(idx)
+        QApplication.processEvents()
+    eventually(lambda: window.tabs._fade_anim is None)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not window.tabs.findChildren(QPropertyAnimation, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    assert window.tabs.currentIndex() == 1
+    assert all(window.tabs._stack.widget(i).graphicsEffect() is None for i in range(4))
+
+    # SoftGlassSwitch and SoftGlassButton animated paths + Return/Space key gating.
+    switch = SoftGlassSwitch("动画测试")
+    btn = SoftGlassButton("确认")
+    btn.setAutoDefault(False)
+    btn.setDefault(False)
+    switch.show()
+    btn.show()
+    try:
+        switch.setChecked(True)
+        eventually(lambda: switch._pos == 1.0)
+        switch.setChecked(False)
+        eventually(lambda: switch._pos == 0.0)
+
+        targets = []
+        orig_animate = btn._animate_scale
+
+        def _track_scale(target):
+            targets.append(target)
+            orig_animate(target)
+
+        monkeypatch.setattr(btn, "_animate_scale", _track_scale)
+
+        QTest.keyPress(btn, Qt.Key.Key_Return)
+        QTest.keyRelease(btn, Qt.Key.Key_Return)
+        assert targets == [] and btn._anim.state() == QAbstractAnimation.State.Stopped and btn._scale == 1.0
+
+        QTest.keyPress(btn, Qt.Key.Key_Space)
+        assert SCALE_PRESS in targets and btn._anim.endValue() == SCALE_PRESS
+        QTest.keyRelease(btn, Qt.Key.Key_Space)
+        eventually(lambda: abs(btn._scale - 1.0) < 0.001)
+
+        targets.clear()
+        btn.setAutoDefault(True)
+        QTest.keyPress(btn, Qt.Key.Key_Return)
+        assert SCALE_PRESS in targets
+        QTest.keyRelease(btn, Qt.Key.Key_Return)
+        eventually(lambda: abs(btn._scale - 1.0) < 0.001)
+    finally:
+        switch.close()
+        btn.close()
+        switch.deleteLater()
+        btn.deleteLater()
+        QApplication.processEvents()
+
+

@@ -55,8 +55,10 @@ No cloud account, Python installation, Git checkout, or terminal commands are ne
    - **Codex note**: After enabling Codex hooks, open `/hooks` or **Settings → Hooks** in Codex and trust the Agent Monitor entry so Codex begins emitting lifecycle events.
 3. **Connect your Android phone**
    - Open **Agent Monitor** on Android (or tap **Try Demo** first to explore offline without a computer).
-   - Tap **Connect Computer**, generate a one-time pairing code on the desktop **Devices** tab, and scan the QR code with your phone's system scanner (or paste the `agentmonitor://pair?...` link).
-   - On **Android 17 (API 37)**, tap **Choose Computer on LAN** to approve your computer in the system local-network picker — no `CAMERA` or blanket local-network permission is requested.
+   - Tap **Connect Computer**, then open the desktop **Devices** tab and click **Connect Phone (Add Device)** to show a one-time pairing QR code:
+     - **Android 17 (API 37)**: Follow the 2-step guided sheet — **Step 1** tap **Choose Computer on LAN** to approve your computer in the system local-network picker (no blanket `ACCESS_LOCAL_NETWORK` permission), then **Step 2** tap **Open Camera to Scan QR** (`CAMERA` is requested strictly on demand for offline CameraX + ZXing scanning, zero GMS).
+     - **Android 13–16 (API 33–36)**: Tap **Open Camera to Scan QR** directly (with an optional LAN computer list).
+     - Prefer not to grant camera permission? Expand the subtle manual link fallback at the bottom of the scanner sheet to paste `agentmonitor://pair?...`, or open it via your phone's system scanner.
 
 ---
 
@@ -68,9 +70,9 @@ Full capability details, packaging layout, and migration rules are tracked in [d
 
 | Platform | Target | Current Verification Status |
 | --- | --- | --- |
-| **macOS Apple Silicon (`arm64`)** | Primary desktop client | Verified locally & on CI `macos-15` (packaged `.app`/`.dmg` outside checkout, no Python on `PATH`, ad-hoc signed; Finder interactive TN3179 prompt pending human test) |
-| **Windows 11 (`x64`)** | Primary desktop client | Built and smoke-tested on CI `windows-latest` (cross-platform tests, PyInstaller onedir, Inno Setup user installer, no-Python-`PATH` launch & upgrade smoke; physical Windows machine interactive test pending) |
-| **Android 13–17 (API 33–37)** | Read-only mobile client | Unit tests & APK builds verified; Android 17 ARM64 emulator verified (onboarding, demo mode, `FLAG_SHOW_PICKER`, `v=1` live stream, offline honesty, dark/1.3× font); Xiaomi 17 Pro / HyperOS 4 physical regression for `v0.11.0` pending |
+| **macOS Apple Silicon (`arm64`)** | Primary desktop client | Verified locally & on CI `macos-15` (packaged `.app`/`.dmg` outside checkout, no Python on `PATH`, ad-hoc signed) and real-device verified via `/Applications/AgentMonitor.app` against Xiaomi 17 Pro; redesigned Soft Glass desktop UI is unit-tested & build-verified (interactive & Finder TN3179 re-check pending) |
+| **Windows 11 (`x64`)** | Primary desktop client | Built and smoke-tested on CI `windows-latest` (cross-platform tests, PyInstaller onedir, Inno Setup user installer, no-Python-`PATH` launch & upgrade smoke); redesigned Soft Glass desktop UI is unit-tested & build-verified (physical Windows 11 interactive test pending) |
+| **Android 13–17 (API 33–37)** | Read-only mobile client | Unit tests, APK builds & Android 17 ARM64 emulator verified; physical **Xiaomi 17 Pro (`25098PN5AC`, HyperOS 4 / Android 17)** verified against macOS `/Applications/AgentMonitor.app` (live Antigravity LAN TLS/WSS to HyperOS 4 Live Updates / Super Island, overview & widgets, Wi-Fi→5G offline/stale + auto-reconnect without re-pairing, lock screen & active Stop); newly added CameraX offline QR scanner & 2-step guided onboarding are unit-tested & build-verified, awaiting fresh Xiaomi 17 Pro re-check |
 | **Intel Mac (`x86_64`), Windows ARM64, Windows 10, WSL2** | Not yet verified | Unverified — not claimed as supported in `v0.11.0` |
 
 ### Local Coding Agents
@@ -88,11 +90,11 @@ Full capability details, packaging layout, and migration rules are tracked in [d
 - **Guest Wi-Fi / AP isolation**: Hotel, office, or router "Guest" networks often block device-to-device traffic (AP/client isolation). Switch both computer and phone to your regular private Wi-Fi/LAN, or use remote self-hosted mode.
 - **VPN or multiple network interfaces (wired + Wi-Fi)**: VPN tunnels and virtual adapters (Docker, Hyper-V, WireGuard, Tailscale) are skipped by default, but split-tunnel routing can still block LAN reachability. Open desktop **Settings → Network** to pick the active LAN IPv4 address explicitly.
 - **Computer sleep & wake / IP change**: While the computer sleeps or its IP changes, the phone shows **Disconnected / Stale** with the last update timestamp rather than marking runs finished. After wake, Android reconnects using the saved device identity and certificate fingerprint without re-pairing.
-- **mDNS blocked but direct IP reachable**: On **Android 13–16 (API 33–36)**, if your router blocks multicast mDNS discovery, paste the one-time pairing link directly. On **Android 17 (API 37)**, the OS requires selecting your computer through the system local-network service picker; if mDNS discovery is blocked so the picker cannot find the service, a pasted link alone cannot complete LAN pairing (enable mDNS on your private LAN or use Remote Relay mode).
+- **mDNS blocked but direct IP reachable**: On **Android 13–16 (API 33–36)**, if your router blocks multicast mDNS discovery, expand the manual pairing-link fallback at the bottom of the in-app QR scanner sheet to paste the one-time pairing link directly. On **Android 17 (API 37)**, the OS requires selecting your computer through the system local-network service picker; if mDNS discovery is blocked so the picker cannot find the service, a pasted link alone cannot complete LAN pairing (enable mDNS on your private LAN or use Remote Relay mode).
 - **System permissions & firewall**:
   - **macOS**: If you declined Local Network access, re-enable **Agent Monitor** in **System Settings → Privacy & Security → Local Network**.
   - **Windows**: Allow **Agent Monitor** on **Private networks** only in Windows Defender Firewall; never disable the firewall globally.
-  - **Android**: Keep notifications enabled for alerts. On Android 17, if device authorization was declined or revoked, tap **Choose Computer on LAN** again in the connection sheet.
+  - **Android**: Keep notifications enabled for alerts. `CAMERA` is requested strictly on demand when opening the offline in-app QR scanner (CameraX + ZXing, zero GMS); declining it still lets you paste the pairing link manually or use your system scanner. Agent Monitor never requests `ACCESS_LOCAL_NETWORK`. On Android 17, if device authorization was declined or revoked, tap **Choose Computer on LAN** again in the connection sheet.
 - **Leaving home / mobile data (4G/5G)**: LAN mode only reaches your computer while on the same local network. When you leave Wi-Fi without a remote profile, the phone explicitly shows **Offline (left LAN)** with the last snapshot time. Switch to a **Remote Relay** profile if you need cellular access.
 
 ---
@@ -119,4 +121,4 @@ If you want read-only monitoring over 4G/5G away from your LAN, you can run the 
   - [Documentation Index](docs/README.md) · [V1 Event Contract](docs/event-contract.md) · [Android Architecture](docs/android-prototype.md)
   - [Desktop + LAN Design & IPC Contract](docs/desktop-lan/plan.md) · [Support Matrix](docs/desktop-lan/support-matrix.md) · [Verification Ledger](docs/desktop-lan/verification.md)
 - **Community & Security**: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-- **Licenses & Notices**: Original code is licensed under the [MIT License](LICENSE). Desktop bundles ship LGPL-3.0 (`PySide6-Essentials`) and LGPL-2.1 (`zeroconf`) in PyInstaller `onedir` layout alongside OpenSSL and other third-party components; full license texts and notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `packaging/licenses/`. Android soft-glass UI components use the community Apache-2.0 [Miuix](https://github.com/compose-miuix-ui/miuix) library (not affiliated with or endorsed by Xiaomi).
+- **Licenses & Notices**: Original code is licensed under the [MIT License](LICENSE). Desktop bundles ship LGPL-3.0 (`PySide6-Essentials`) and LGPL-2.1 (`zeroconf`) in PyInstaller `onedir` layout alongside OpenSSL and other third-party components; Android offline QR scanning uses Apache-2.0 CameraX and ZXing Core (zero GMS), and soft-glass UI components use the community Apache-2.0 [Miuix](https://github.com/compose-miuix-ui/miuix) library (not affiliated with or endorsed by Xiaomi). Full license texts and notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `packaging/licenses/`.

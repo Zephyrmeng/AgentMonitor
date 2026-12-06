@@ -8,6 +8,8 @@ Binary distributions (Android APKs, desktop bundles, Python wheels, and containe
 | Component | Coordinates / Upstream | License | Notes |
 | --- | --- | --- | --- |
 | AndroidX & Jetpack Compose (UI, Foundation, Material3, Core KTX, Activity, Lifecycle, Glance AppWidget) | `androidx.*` (https://developer.android.com/jetpack) | Apache-2.0 | Resolved runtime versions are verified against `releaseRuntimeClasspath`. |
+| AndroidX CameraX (Core, Camera2, Lifecycle, View) | `androidx.camera:camera-{core,camera2,lifecycle,view}:1.4.2` (https://developer.android.com/jetpack/androidx/releases/camera) | Apache-2.0 | On-demand, strictly offline in-app QR pairing scanner (zero Google Play Services / ML Kit). |
+| ZXing Core | `com.google.zxing:core:3.5.3` (https://github.com/zxing/zxing) | Apache-2.0 | Pure-Java offline QR code decoder paired with CameraX image analysis. |
 | Kotlin Standard Library, Coroutines & Serialization | `org.jetbrains.kotlin*`, `org.jetbrains.kotlinx:*` (https://kotlinlang.org) | Apache-2.0 | |
 | OkHttp | `com.squareup.okhttp3:okhttp` (https://square.github.io/okhttp/) | Apache-2.0 | Bundles Mozilla Public Suffix List data under **MPL-2.0** (see below). |
 | Okio | `com.squareup.okio:okio` (https://square.github.io/okio/) | Apache-2.0 | Direct runtime dependency of OkHttp. |
