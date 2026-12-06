@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.agentmonitor.desktop</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.11.0</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>AgentMonitor uses your local network to pair with your phone and share read-only monitoring status.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_agentmonitor._tcp</string>
+    </array>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
