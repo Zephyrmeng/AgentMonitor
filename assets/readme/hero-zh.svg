@@ -1,124 +1,123 @@
 <svg xmlns="http://www.w3.org/2000/svg"
-     width="1200" height="390" viewBox="0 0 1200 390"
+     width="1200" height="400" viewBox="0 0 1200 400"
      role="img" aria-labelledby="title desc">
-  <title id="title">Agent Monitor — 面向本地 AI Coding Agent 的严格只读 Android 监控客户端</title>
-  <desc id="desc">Agent Monitor 项目原生深色柔光头图：展示应用脉搏圆盘图标、V1 严格只读协议标识，以及实时监控 Codex、Antigravity 与 Claude Code 状态与配额的面板预览。</desc>
+  <title id="title">Agent Monitor — 跨平台桌面端与 Android 13–17 严格只读监控系统</title>
+  <desc id="desc">Agent Monitor 项目原生深海曜石柔光头图：展示 84% 哑光开放脉冲图标、macOS 与 Windows 桌面端及 Android 13–17 只读手机端定位、局域网优先与零终端特色，以及实时态势预览面板。</desc>
 
   <defs>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0E1422"/>
-      <stop offset="58%" stop-color="#111829"/>
-      <stop offset="100%" stop-color="#151C2D"/>
+      <stop offset="0%" stop-color="#0F1420"/>
+      <stop offset="55%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#151D2F"/>
     </linearGradient>
-    <radialGradient id="glow-blue" cx="16%" cy="18%" r="52%">
-      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>
+    <radialGradient id="glow-blue" cx="14%" cy="16%" r="50%">
+      <stop offset="0%" stop-color="#579DF8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#579DF8" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glow-amber" cx="88%" cy="88%" r="48%">
-      <stop offset="0%" stop-color="#F5A54A" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#F5A54A" stop-opacity="0"/>
+    <radialGradient id="glow-amber" cx="90%" cy="86%" r="44%">
+      <stop offset="0%" stop-color="#F6A641" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#F6A641" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="quota-fill" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#60A5FA"/>
-    </linearGradient>
     <clipPath id="canvas-clip">
-      <rect width="1200" height="390" rx="26"/>
+      <rect width="1200" height="400" rx="26"/>
     </clipPath>
   </defs>
 
   <g clip-path="url(#canvas-clip)">
-    <rect width="1200" height="390" fill="url(#bg-grad)"/>
-    <rect width="1200" height="390" fill="url(#glow-blue)"/>
-    <rect width="1200" height="390" fill="url(#glow-amber)"/>
+    <rect width="1200" height="400" fill="url(#bg-grad)"/>
+    <rect width="1200" height="400" fill="url(#glow-blue)"/>
+    <rect width="1200" height="400" fill="url(#glow-amber)"/>
   </g>
-  <rect x="0.75" y="0.75" width="1198.5" height="388.5" rx="25.25" fill="none" stroke="#28344E" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="398.5" rx="25.25" fill="none" stroke="#28354F" stroke-width="1.5"/>
 
-  <g id="title-block" transform="translate(52 46)">
-    <!-- 原版应用启动图标脉搏圆盘几何 -->
-    <g id="app-icon" transform="translate(0 0)">
-      <rect x="0" y="0" width="60" height="60" rx="16" fill="#1D2133" stroke="#313C5A" stroke-width="1.2"/>
-      <g transform="translate(30 30) scale(0.86) translate(-54 -54)">
-        <path d="M33.2,50.5 A21.2,21.2 0 0,1 44.2,35.2" fill="none" stroke="#58A6FF" stroke-width="4.2" stroke-linecap="round"/>
-        <path d="M49.2,33.4 A21.2,21.2 0 0,1 58.8,33.4" fill="none" stroke="#F5A54A" stroke-width="4.2" stroke-linecap="round"/>
-        <path d="M63.8,35.2 A21.2,21.2 0 0,1 74.8,50.5" fill="none" stroke="#4CD08E" stroke-width="4.2" stroke-linecap="round"/>
-        <path d="M36.5,56 H44.2 L49.2,44.5 L58.8,66.5 L63.8,56 H71.5" fill="none" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M48.9,73.9 H59.1" fill="none" stroke="#7E8AA4" stroke-width="3.4" stroke-linecap="round"/>
+  <!-- 左侧：品牌标识、产品定位与核心只读承诺 -->
+  <g id="title-block" transform="translate(48 34)">
+    <!-- 新版 84% 纯平哑光开放图标（严格匹配 ic_launcher_foreground.xml 与 #323548 底） -->
+    <g id="brand-icon" transform="translate(0 0) scale(0.888889)">
+      <rect x="0" y="0" width="72" height="72" rx="17" fill="#323548"/>
+      <g transform="translate(36 36) scale(0.84) translate(-54 -54)">
+        <path d="M35.48,44.87 A20.60,20.60 0 0,1 41.89,37.23" fill="none" stroke="#579DF8" stroke-width="5.3" stroke-linecap="round"/>
+        <path d="M50.07,33.68 A20.60,20.60 0 0,1 57.93,33.68" fill="none" stroke="#F6A641" stroke-width="5.3" stroke-linecap="round"/>
+        <path d="M66.11,37.23 A20.60,20.60 0 0,1 72.52,44.87" fill="none" stroke="#4BCE8B" stroke-width="5.3" stroke-linecap="round"/>
+        <path d="M35.0,55.3 L41.2,55.3 Q43.6,55.3 44.8,53.1 L47.8,47.1 Q49.5,43.7 51.1,47.2 L56.9,63.4 Q58.5,66.9 60.2,63.5 L63.2,57.5 Q64.4,55.3 66.8,55.3 L73.0,55.3" fill="none" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M49.55,72.65 H58.45" fill="none" stroke="#7D86A3" stroke-width="4.3" stroke-linecap="round"/>
       </g>
     </g>
 
-    <!-- 协议只读标识 -->
-    <g transform="translate(76 11)">
-      <rect x="0" y="0" width="196" height="38" rx="19" fill="#132924" stroke="#28664C" stroke-width="1.2"/>
-      <circle cx="22" cy="19" r="5" fill="#4CD08E"/>
-      <text x="38" y="25" fill="#7BE8B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="600">V1 严格只读监控</text>
+    <!-- 严格只读标识胶囊 -->
+    <g transform="translate(80 13)">
+      <rect x="0" y="0" width="220" height="38" rx="19" fill="#132924" stroke="#28664C" stroke-width="1.2"/>
+      <circle cx="20" cy="19" r="5" fill="#4BCE8B"/>
+      <text x="35" y="25" fill="#7BE8B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="600">v0.11 · 严格只读监控</text>
     </g>
 
-    <!-- 仓库名 -->
-    <text x="0" y="136" fill="#F4F7FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="56" font-weight="700" letter-spacing="-1.2">Agent Monitor</text>
+    <!-- 项目名称 -->
+    <text x="0" y="130" fill="#F4F7FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="54" font-weight="700" letter-spacing="-1.0">Agent Monitor</text>
 
-    <!-- 一句话价值 -->
-    <text x="0" y="184" fill="#CBD5E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="22" font-weight="400">面向 macOS 本地 AI 编程助手的只读 Android 监控端</text>
-    <text x="0" y="216" fill="#CBD5E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="22" font-weight="400">实时掌握 Codex、Antigravity 与 Claude Code 状态与配额</text>
+    <!-- 两行核心价值定位 -->
+    <text x="0" y="174" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="500">macOS &amp; Windows 桌面端 + Android 13–17 只读手机端</text>
+    <text x="0" y="208" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="20" font-weight="400">局域网优先 · 零终端直连 Codex · Claude Code · Antigravity</text>
 
-    <!-- 工程事实胶囊 -->
-    <g transform="translate(0 256)">
-      <rect x="0" y="0" width="182" height="40" rx="20" fill="#192338" stroke="#2D3C5C" stroke-width="1.2"/>
-      <text x="91" y="26" text-anchor="middle" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">零 CAMERA 权限</text>
+    <!-- 底部 3 枚工程事实徽章 -->
+    <g transform="translate(0 240)">
+      <rect x="0" y="0" width="214" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <circle cx="20" cy="19" r="4.5" fill="#579DF8"/>
+      <text x="34" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">局域网优先 · 零终端</text>
 
-      <rect x="194" y="0" width="194" height="40" rx="20" fill="#192338" stroke="#2D3C5C" stroke-width="1.2"/>
-      <text x="291" y="26" text-anchor="middle" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">控制接口恒定 403</text>
+      <rect x="226" y="0" width="194" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <circle cx="246" cy="19" r="4.5" fill="#F6A641"/>
+      <text x="260" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">控制接口恒定 403</text>
 
-      <rect x="400" y="0" width="214" height="40" rx="20" fill="#192338" stroke="#2D3C5C" stroke-width="1.2"/>
-      <text x="507" y="26" text-anchor="middle" fill="#DCE5F7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="500">Android 13+ / MIT</text>
+      <rect x="0" y="50" width="302" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <circle cx="20" cy="69" r="4.5" fill="#4BCE8B"/>
+      <text x="34" y="75" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">零 ACCESS_LOCAL_NETWORK</text>
     </g>
   </g>
 
-  <!-- 右侧复刻深色柔光总览的实时状态面板 -->
-  <g id="telemetry-proof" transform="translate(696 36)">
-    <rect x="0" y="0" width="452" height="318" rx="22" fill="#161E30" fill-opacity="0.94" stroke="#2F3D5C" stroke-width="1.4"/>
+  <!-- 右侧：产品原生态势面板 -->
+  <g id="telemetry-proof" transform="translate(676 34)">
+    <rect x="0" y="0" width="476" height="332" rx="22" fill="#1A2132" fill-opacity="0.96" stroke="#2F3E5D" stroke-width="1.4"/>
 
-    <!-- 顶栏连接态与只读锁 -->
-    <g transform="translate(22 20)">
-      <rect x="0" y="0" width="134" height="36" rx="18" fill="#1F2B44" stroke="#314163" stroke-width="1"/>
-      <circle cx="20" cy="18" r="5" fill="#58A6FF"/>
-      <text x="36" y="24" fill="#F1F5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">Mac 在线</text>
+    <!-- 顶行：跨平台电脑端在线 + 只读锁标 -->
+    <g transform="translate(20 18)">
+      <rect x="0" y="0" width="256" height="36" rx="18" fill="#1F2B44" stroke="#334569" stroke-width="1"/>
+      <circle cx="20" cy="18" r="5" fill="#579DF8"/>
+      <text x="34" y="24" fill="#F1F5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">电脑端在线 · 局域网 TLS</text>
 
-      <rect x="304" y="0" width="104" height="36" rx="18" fill="#142B26" stroke="#28644B" stroke-width="1"/>
-      <path d="M323,17 V14 A4.5,4.5 0 0,1 332,14 V17 M320.5,17 H334.5 V25 H320.5 Z" fill="none" stroke="#6FE3AB" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="346" y="24" fill="#7BE8B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">只读</text>
+      <rect x="330" y="0" width="106" height="36" rx="18" fill="#142B26" stroke="#28664C" stroke-width="1"/>
+      <path d="M350,17 V14 A4.5,4.5 0 0,1 359,14 V17 M347.5,17 H361.5 V25 H347.5 Z" fill="none" stroke="#4BCE8B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="372" y="24" fill="#7BE8B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">只读</text>
     </g>
 
-    <!-- 三态计数条 -->
-    <g transform="translate(22 72)">
-      <rect x="0" y="0" width="128" height="68" rx="14" fill="#1C263B" stroke="#2A3754" stroke-width="1"/>
-      <text x="16" y="34" fill="#58A6FF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700">4</text>
-      <text x="16" y="57" fill="#A0B0CB" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">运行中</text>
+    <!-- 三态计数卡 -->
+    <g transform="translate(20 68)">
+      <rect x="0" y="0" width="138" height="70" rx="14" fill="#141B2B" stroke="#2A3854" stroke-width="1"/>
+      <text x="16" y="34" fill="#579DF8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700">4</text>
+      <text x="16" y="58" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">运行中</text>
 
-      <rect x="140" y="0" width="128" height="68" rx="14" fill="#1C263B" stroke="#2A3754" stroke-width="1"/>
-      <text x="156" y="34" fill="#F5A54A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700">2</text>
-      <text x="156" y="57" fill="#A0B0CB" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">待处理</text>
+      <rect x="149" y="0" width="138" height="70" rx="14" fill="#141B2B" stroke="#2A3854" stroke-width="1"/>
+      <text x="165" y="34" fill="#F6A641" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700">2</text>
+      <text x="165" y="58" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">待审批</text>
 
-      <rect x="280" y="0" width="128" height="68" rx="14" fill="#1C263B" stroke="#2A3754" stroke-width="1"/>
-      <text x="296" y="34" fill="#F87171" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700">1</text>
-      <text x="296" y="57" fill="#A0B0CB" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">失败</text>
+      <rect x="298" y="0" width="138" height="70" rx="14" fill="#141B2B" stroke="#2A3854" stroke-width="1"/>
+      <text x="314" y="34" fill="#F87171" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700">1</text>
+      <text x="314" y="58" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">失败</text>
     </g>
 
-    <!-- 待审批卡片 -->
-    <g transform="translate(22 154)">
-      <rect x="0" y="0" width="408" height="78" rx="14" fill="#1E283E" stroke="#364668" stroke-width="1.1"/>
-      <rect x="12" y="13" width="4.5" height="52" rx="2.25" fill="#F5A54A"/>
-      <text x="28" y="34" fill="#F4F7FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="19" font-weight="600">Codex · wt-ui-perf</text>
-      <text x="392" y="34" text-anchor="end" fill="#F5A54A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">▲ 已等 5 分</text>
-      <text x="28" y="61" fill="#B5C3DC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">等待审批 · 仅在 Mac 本机原会话确认</text>
+    <!-- 待审批提醒卡 -->
+    <g transform="translate(20 152)">
+      <rect x="0" y="0" width="436" height="88" rx="15" fill="#202A40" stroke="#38496B" stroke-width="1.1"/>
+      <rect x="14" y="14" width="5" height="60" rx="2.5" fill="#F6A641"/>
+      <text x="30" y="37" fill="#F4F7FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="20" font-weight="600">Codex · wt-release</text>
+      <text x="418" y="37" text-anchor="end" fill="#F6A641" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">▲ 待审批</text>
+      <text x="30" y="68" fill="#CBD5E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18">仅在本机原会话确认 · 手机端严格只读</text>
     </g>
 
-    <!-- 本地配额窗口条 -->
-    <g transform="translate(22 250)">
-      <text x="0" y="20" fill="#CBD5E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">Codex 5 小时配额</text>
-      <text x="408" y="20" text-anchor="end" fill="#99A9C5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">64.5% · 1.48M</text>
-      <rect x="0" y="34" width="408" height="12" rx="6" fill="#26334D"/>
-      <rect x="0" y="34" width="263" height="12" rx="6" fill="url(#quota-fill)"/>
+    <!-- 底栏能力摘要 -->
+    <g transform="translate(20 256)">
+      <rect x="0" y="0" width="436" height="54" rx="14" fill="#141B2B" stroke="#293652" stroke-width="1"/>
+      <circle cx="20" cy="27" r="4.5" fill="#4BCE8B"/>
+      <text x="34" y="33" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">HyperOS 4 超级岛 · 小组件 · 可选 5G 中继</text>
     </g>
   </g>
 </svg>
