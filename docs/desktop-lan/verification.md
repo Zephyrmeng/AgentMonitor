@@ -24,6 +24,7 @@
 - **本轮新增改动当前验证边界（严格诚实，不外推至实体真机）**：
   - **Android 应用内离线 QR 扫码与两步连接引导**：CameraX 1.4.2 + ZXing Core 3.5.3（Apache-2.0，零 GMS；源码精确 7 项 / 合并 APK 精确 10 项权限，严格零 `ACCESS_LOCAL_NETWORK`），`OnboardingConnectSheet.kt` + `OnboardingConnectCards.kt` + `QrScannerDialog.kt`（底部手动粘贴兜底）+ `SettingsPairingSection.kt` 精简旧按钮 → 当前为 **`UNIT_TESTED` / 构建验证**，待在实体小米 17 Pro 完成新一轮真机复测。
   - **Windows / macOS Soft Glass + Animate UI 桌面端重设计**：`desktop_ui/` 双明暗柔光画布（`#EEF3FA` / `#0B1018`）、`SlidingCapsuleNav`、`SoftGlassButton`（`0.97` 按压缩放）、`SoftGlassSwitch`、`AnimatedCollapsible`、`AnimatedCopyButton`、减少动态与键盘导航支持 → 当前为 **`UNIT_TESTED` / 构建验证**，待 macOS 交互复核与物理 Windows 11 实机复测。
+  - **macOS 签名感知密钥存储**：ad-hoc 预览包将私钥存入经校验的 `0600` 无扩展 ACL 本地存储（保留既有 Keychain 回退读取兼容）以在覆盖升级时保留局域网身份与配对，仅非 ad-hoc 且含真实 `TeamIdentifier` 的正式 Developer ID 签名构建写入 macOS Keychain → 当前为 **`UNIT_TESTED`**，待新版 ad-hoc `AgentMonitor.app` 覆盖升级实测复验。
 
 ## 2. 实测性能、延迟与资源占用
 

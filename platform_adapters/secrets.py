@@ -76,6 +76,12 @@ class SecretStore:
             return keychain_call(method, self._service, name, *args)
         return False, None
 
+    def _can_persist_in_keychain(self):
+        if not self._keychain:
+            return False
+        from ._keychain import can_persist_in_keychain
+        return can_persist_in_keychain()
+
     def _read(self, fd, filename, *, decode=True):
         if os.name == "nt":
             from ._windows import dpapi, read_private_file
@@ -125,7 +131,7 @@ class SecretStore:
                 self._read(fd, filename, decode=False)
             except FileNotFoundError:
                 pass
-            if self._keychain_call("set_password", name, value)[0]:
+            if self._can_persist_in_keychain() and self._keychain_call("set_password", name, value)[0]:
                 self._remove(fd, filename)
                 self._remove(fd, "deleted-" + filename)
             else:

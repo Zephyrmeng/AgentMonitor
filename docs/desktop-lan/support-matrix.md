@@ -12,6 +12,8 @@ This document tracks exact platform support, packaging layout, agent onboarding 
 | macOS Intel | `x86_64` | Not built in `v0.11.0` | N/A | Unverified |
 | Windows ARM64 / Windows 10 / WSL2 | `arm64` / `x64` | Not built / not tested | N/A | Unverified |
 
+- **macOS secret storage boundary**: Ad-hoc preview builds store private keys in verified `0600` no-extended-ACL local storage (`secrets/`) so bundle replacement upgrades preserve LAN identity and pairings; formally Developer ID signed builds (non-ad-hoc with a real `TeamIdentifier`) persist secrets in macOS Keychain while retaining Keychain fallback read compatibility.
+
 ## 2. Local Coding Agents
 
 | Agent | Config Path Resolution | macOS Behavior | Windows Behavior | Trust & Policy Boundaries |
