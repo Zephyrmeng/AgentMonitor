@@ -1,0 +1,404 @@
+from collections import deque
+import json
+import sys
+
+from PySide6.QtCore import QTimer, Qt, Slot
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QMenu, QPlainTextEdit, QScrollArea, QSystemTrayIcon,
+    QTabWidget, QVBoxLayout, QWidget,
+)
+
+from desktop_ui.ipc_client import CoreState, IpcClient
+from desktop_ui.ipc_transport import Endpoint
+from desktop_ui.pages_agents import AgentsPage
+from desktop_ui.pages_devices import DevicesPage
+from desktop_ui.pages_settings import SettingsPage
+from desktop_ui.pages_status import StatusPage
+from desktop_ui.theme import apply_theme, pulse_icon
+from desktop_ui.widgets import button, diagnostic_text, label
+
+
+READ_ERRORS = {
+    Endpoint.STATUS: "无法读取监控状态",
+    Endpoint.AGENTS: "无法读取 Agent 接入状态",
+    Endpoint.PHONES: "无法读取配对记录",
+    Endpoint.PROFILES: "无法读取连接方式",
+    Endpoint.INTERFACES: "无法读取局域网网卡",
+    Endpoint.SETTINGS: "无法读取桌面设置",
+}
+ACTION_ERRORS = {
+    Endpoint.START: "无法开启监控",
+    Endpoint.STOP: "无法停止监控",
+    Endpoint.AGENT_ACTION: "未能完成 Agent 接入操作",
+    Endpoint.PAIR_START: "无法创建配对二维码。请确认监控已开启，电脑与手机在同一局域网。",
+    Endpoint.PAIR_CANCEL: "未能确认配对已取消。配对串会在有效期结束时失效。",
+    Endpoint.PHONE_REVOKE: "无法解除手机配对",
+    Endpoint.INTERFACE: "无法更改局域网网卡",
+    Endpoint.PROFILE_SWITCH: "无法切换连接方式",
+    Endpoint.REMOTE: "未能保存远程连接",
+    Endpoint.SAVE_SETTINGS: "未能保存桌面设置",
+}
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, supervisor=None, client=None):
+        super().__init__()
+        self.supervisor = supervisor
+        self.client = client if client is not None else IpcClient(self)
+        self.state = CoreState("starting", 0)
+        self._pending = set()
+        self._notes = deque(maxlen=30)
+        self._status = {}
+        self._core_error = None
+        self._recovery = None
+        self._busy = False
+        self._quitting = False
+        self.exit_ready = False
+        self._theme = "system"
+
+        self.setWindowTitle("AgentMonitor")
+        self.setWindowIcon(pulse_icon())
+        self.resize(790, 680)
+        self.setMinimumSize(570, 500)
+        root = QWidget()
+        shell = QVBoxLayout(root)
+        shell.setContentsMargins(14, 12, 14, 14)
+        self.feedback = label("")
+        self.feedback.hide()
+        shell.addWidget(self.feedback)
+
+        self.tabs = QTabWidget()
+        self.tabs.setAccessibleName("AgentMonitor 页面")
+        self.status = StatusPage(self.toggle_monitoring, self.recover)
+        self.agents = AgentsPage(self.perform)
+        self.devices = DevicesPage(
+            self.perform, self.submit, self.refresh_phones, lambda: self.tabs.setCurrentIndex(3), self._report_error
+        )
+        self.settings = SettingsPage(self.perform)
+        for title, content in (
+            ("状态", self.status), ("Agent", self.agents),
+            ("手机与连接", self.devices), ("设置", self.settings),
+        ):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(content.widget)
+            self.tabs.addTab(scroll, title)
+        self.tabs.currentChanged.connect(self.refresh_page)
+        shell.addWidget(self.tabs, stretch=1)
+
+        self.drawer = button("诊断信息 / Diagnostics", self.show_diagnostics)
+        self.drawer.setCheckable(True)
+        shell.addWidget(self.drawer)
+        self.diagnostics = QPlainTextEdit()
+        self.diagnostics.setReadOnly(True)
+        self.diagnostics.setAccessibleName("诊断信息")
+        self.diagnostics.setMaximumHeight(180)
+        self.diagnostics.hide()
+        shell.addWidget(self.diagnostics)
+        self.setCentralWidget(root)
+        self._build_tray()
+        self.timer = QTimer(self)
+        self.timer.setInterval(1800)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+        self._update_controls()
+
+        if supervisor is not None:
+            supervisor.state_changed.connect(self.set_core_state)
+            supervisor.finished.connect(self._core_finished)
+        QApplication.instance().styleHints().colorSchemeChanged.connect(self.update_theme)
+        self.update_theme()
+
+    def _build_tray(self):
+        self.tray = QSystemTrayIcon(pulse_icon(template=sys.platform == "darwin"), self)
+        self.tray.setToolTip("AgentMonitor")
+        self.tray_menu = QMenu(self)
+        self.tray_menu.addAction("打开主窗口", self.reveal)
+        self.tray_toggle = self.tray_menu.addAction("开启监控", self.toggle_monitoring)
+        self.tray_pair = self.tray_menu.addAction("连接手机", self.show_pairing)
+        self.tray_menu.addSeparator()
+        self.tray_menu.addAction("退出 AgentMonitor", self.quit_application)
+        self.tray.setContextMenu(self.tray_menu)
+        self.tray.activated.connect(self._tray_activated)
+        if self.tray.isSystemTrayAvailable():
+            self.tray.show()
+
+        app_menu = self.menuBar().addMenu("AgentMonitor")
+        quit_action = QAction("退出 AgentMonitor", self, menuRole=QAction.MenuRole.QuitRole)
+        quit_action.triggered.connect(self.quit_application)
+        app_menu.addAction(quit_action)
+
+    def closeEvent(self, event):
+        event.ignore()
+        if self.devices.dialog is not None:
+            self.devices.dialog.reject()
+        self.hide()
+
+    def reveal(self):
+        if not self._quitting:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def _tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self.reveal()
+
+    def show_pairing(self):
+        self.reveal()
+        self.tabs.setCurrentIndex(2)
+        if self.devices.add.isEnabled():
+            self.devices.open_pairing()
+
+    def update_theme(self):
+        apply_theme(QApplication.instance(), self._theme)
+
+    @Slot(object)
+    def set_core_state(self, state):
+        if self._quitting:
+            return
+        self.state = state
+        self.client.runtime = state.runtime
+        self._status = {}
+        self._core_error = None
+        self._recovery = None
+        if state.phase != "ready":
+            self.status.unavailable({
+                "starting": "正在连接", "restarting": "正在恢复连接", "error": "监控服务无法启动",
+            }.get(state.phase, "等待连接"))
+            self.agents.render([])
+            self.devices.render_phones([])
+            if self.devices.dialog is not None:
+                self.devices.dialog.reject()
+            self.status.show_error()
+            if state.detail:
+                self.note(state.detail)
+            if state.phase == "error":
+                self._recovery = self.supervisor.retry if self.supervisor else None
+                self.status.show_error("监控服务反复退出。请查看诊断信息，10 分钟后可以手动重试。", "重试")
+        else:
+            self.refresh()
+            self.read(Endpoint.SETTINGS, self._render_settings)
+        self.note(f"core: {state.phase} | restarts: {state.restarts}")
+        self._update_controls()
+
+    def submit(self, endpoint, callback, body=None, **target):
+        runtime = self.client.runtime
+
+        def receive(result):
+            if not self._quitting and runtime == self.client.runtime:
+                callback(result)
+        self.client.submit(endpoint, receive, body, **target)
+
+    def read(self, endpoint, callback):
+        if not self.client.runtime or endpoint in self._pending or self._quitting:
+            return
+        self._pending.add(endpoint)
+        runtime = self.client.runtime
+
+        def finished(result):
+            self._pending.discard(endpoint)
+            if runtime != self.client.runtime or self._quitting:
+                return
+            if result.error:
+                if endpoint == Endpoint.STATUS:
+                    self._status = {}
+                    self.status.unavailable("无法确认监控状态")
+                    self._update_controls()
+                self._report_error(endpoint, result.error)
+            else:
+                callback(result.data)
+        self.client.submit(endpoint, finished)
+
+    def refresh(self):
+        if not self._busy:
+            self.read(Endpoint.STATUS, self._render_status)
+            self.refresh_page(self.tabs.currentIndex())
+
+    def refresh_page(self, index):
+        if self._busy:
+            return
+        if index == 1:
+            self.read(Endpoint.AGENTS, self._render_agents)
+        if index == 2:
+            self.refresh_phones()
+            self.read(Endpoint.PROFILES, self.devices.render_profiles)
+            self.read(Endpoint.INTERFACES, self._render_interfaces)
+        if index == 3 and not self.settings.loaded:
+            self.read(Endpoint.SETTINGS, self._render_settings)
+
+    def refresh_phones(self):
+        self.read(Endpoint.PHONES, self._render_phones)
+
+    def _render_phones(self, data):
+        self.devices.render_phones(data.get("phones", []))
+        self.devices.update_offer(data.get("active_offer"))
+
+    def _render_agents(self, data):
+        agents = data.get("agents", [])
+        self.agents.render(agents)
+        details = [
+            {key: item[key] for key in ("name", "detail", "config_path", "guidance") if item.get(key)}
+            for item in agents
+        ]
+        self._note_data("Agent", details)
+
+    def _render_interfaces(self, data):
+        self.devices.render_network(data)
+        if data.get("diagnostics"):
+            self._note_data("网卡", data["diagnostics"])
+
+    def _render_settings(self, data):
+        self.settings.render(data)
+        theme = data.get("theme", "system")
+        if self._theme != theme:
+            self._theme = theme
+            self.update_theme()
+
+    def _render_status(self, data):
+        self._status = data
+        self.status.render(data)
+        self._note_data("当前连接", {
+            key: data[key] for key in ("core_pid", "version", "lan_running", "lan_host", "lan_port", "mdns_active")
+            if key in data
+        })
+        error = data.get("last_error")
+        if error != self._core_error:
+            self._core_error = error
+            if error:
+                self._note_data("监控服务", error)
+                if data.get("monitoring"):
+                    self.status.show_error("监控服务报告连接问题。", "重启监控")
+                    self._recovery = lambda: self.perform(
+                        Endpoint.STOP, on_success=lambda _: self.perform(Endpoint.START))
+                else:
+                    self.status.show_error("监控服务报告连接问题。请检查当前连接设置。", "查看连接设置")
+                    self._recovery = lambda: self.tabs.setCurrentIndex(2)
+            else:
+                self.status.show_error()
+        if self._recovery == self.refresh and not error:
+            self.status.show_error()
+            self._recovery = None
+        self._update_controls()
+
+    def _update_controls(self):
+        ready = self.client.runtime is not None and not self._quitting
+        self.agents.widget.setEnabled(ready and not self._busy)
+        self.devices.widget.setEnabled(ready and not self._busy)
+        self.settings.widget.setEnabled(ready and not self._busy)
+        can_toggle = ready and bool(self._status) and not self._busy
+        self.status.toggle.setEnabled(can_toggle)
+        self.tray_toggle.setEnabled(can_toggle)
+        self.tray_toggle.setText(self.status.toggle.text())
+        self.tray_pair.setEnabled(ready and not self._busy)
+
+    def toggle_monitoring(self):
+        if self.status.toggle.isEnabled():
+            endpoint = Endpoint.STOP if self._status.get("monitoring") else Endpoint.START
+            self.perform(endpoint)
+
+    def recover(self):
+        if self._recovery is not None:
+            self._recovery()
+
+    def _report_error(self, endpoint, error):
+        text = READ_ERRORS.get(endpoint) or ACTION_ERRORS.get(endpoint) or "未能完成操作"
+        if endpoint in {Endpoint.MIGRATION_APPLY, Endpoint.MIGRATION_ROLLBACK} and self._status.get("monitoring"):
+            text = "请先在「状态」中停止监控，再继续迁移或回滚"
+        if error.code == "autostart_unavailable":
+            text = "请在已打包的 AgentMonitor 应用中设置登录时启动"
+        self.feedback.setText(f"⚠ {text.rstrip('。')}。可在诊断信息中查看详情。")
+        self.feedback.show()
+        self._note_data("本地请求", vars(error))
+        if endpoint == Endpoint.STATUS:
+            self._recovery = self.refresh
+            self.status.show_error(text, "重试")
+
+    def perform(self, endpoint, on_success=None, body=None, on_error=None, **target):
+        if self._busy or self._quitting or self.client.runtime is None:
+            return
+        self.feedback.hide()
+        self._busy = True
+        self._update_controls()
+        runtime = self.client.runtime
+
+        def finished(result):
+            self._busy = False
+            if endpoint in {Endpoint.START, Endpoint.STOP} and result.data and "monitoring" in result.data:
+                self._status["monitoring"] = result.data["monitoring"]
+                self.status.render(self._status)
+            self._update_controls()
+            if self._quitting or runtime != self.client.runtime:
+                return
+            if result.error:
+                self._report_error(endpoint, result.error)
+                if on_error:
+                    on_error()
+            else:
+                if endpoint in {
+                    Endpoint.MIGRATION_DETECT, Endpoint.MIGRATION_PLAN, Endpoint.MIGRATION_APPLY,
+                    Endpoint.MIGRATION_ROLLBACK, Endpoint.CLEANUP,
+                }:
+                    self._note_data("维护", result.data)
+                if on_success:
+                    on_success(result.data)
+            if endpoint in {Endpoint.SAVE_SETTINGS, Endpoint.MIGRATION_APPLY,
+                            Endpoint.MIGRATION_ROLLBACK, Endpoint.CLEANUP}:
+                self.read(Endpoint.SETTINGS, self._render_settings)
+            if endpoint == Endpoint.PAIR_START:
+                self.refresh_phones()
+            self.refresh()
+        self.client.submit(endpoint, finished, body, **target)
+
+    def show_diagnostics(self, visible):
+        self.diagnostics.setVisible(visible)
+        if visible:
+            self.diagnostics.setPlainText("\n".join(self._notes))
+
+    def note(self, text):
+        text = diagnostic_text(text)
+        if self._notes and self._notes[-1] == text:
+            return
+        self._notes.append(text)
+        if self.drawer.isChecked():
+            self.diagnostics.setPlainText("\n".join(self._notes))
+
+    def _note_data(self, title, data):
+        line = f"{title} · {json.dumps(data, ensure_ascii=False)}"
+        if diagnostic_text(line) not in self._notes:
+            self.note(line)
+
+    def quit_application(self):
+        if self._quitting:
+            return
+        self._begin_exit()
+        if self.supervisor is None:
+            self.client.drained.connect(self._finish_exit)
+        else:
+            self.client.drained.connect(self.supervisor.shutdown)
+        self.client.drain()
+
+    def _begin_exit(self):
+        if self.devices.dialog is not None:
+            self.devices.dialog.reject()
+        self._quitting = True
+        self.timer.stop()
+        self._update_controls()
+        self.feedback.setText("正在退出 AgentMonitor…")
+        self.feedback.show()
+
+    @Slot()
+    def _core_finished(self):
+        if self._quitting:
+            self._finish_exit()
+        else:
+            self._begin_exit()
+            self.client.drained.connect(self._finish_exit)
+            self.client.drain()
+
+    @Slot()
+    def _finish_exit(self):
+        self.tray.hide()
+        self.exit_ready = True
+        QApplication.instance().quit()

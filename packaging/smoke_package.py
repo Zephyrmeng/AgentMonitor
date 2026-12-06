@@ -1,0 +1,161 @@
+"""Verify staged native packages away from the checkout with no Python on PATH."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import ProxyHandler, Request, build_opener
+
+
+def isolated_env(data_dir: Path, scratch: Path) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(("PYTHON", "PYINSTALLER", "_PYI_", "QT_", "VIRTUAL_ENV"))}
+    if os.name == "nt":
+        windows = Path(os.environ["SystemRoot"])
+        env["PATH"] = os.pathsep.join((str(windows / "System32"), str(windows)))
+        env["USERPROFILE"] = str(scratch)
+        env["LOCALAPPDATA"] = str(scratch / "AppData/Local")
+        env["APPDATA"] = str(scratch / "AppData/Roaming")
+    else:
+        env["PATH"] = "/usr/bin:/bin"
+    env.update(AGENT_MONITOR_DATA_DIR=str(data_dir), PYINSTALLER_RESET_ENVIRONMENT="1")
+    env["HOME"] = str(scratch)
+    return env
+
+
+def smoke_hook(helper, cwd, env, state):
+    # Existing stopped-state descriptor exercises helper dispatch and inherited pipes.
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text('{"collection_enabled":false}', encoding="utf-8")
+    result = subprocess.run([helper, "--source", "codex_cli", "--state", state],
+                            cwd=cwd, env=env, input=b"{}", capture_output=True, timeout=12)
+    assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"{}\n", (
+        "Hook helper did not return neutral output", result.returncode, result.stderr,
+    )
+    assert not (state.parent / "profiles").exists(), "Stopped hook created an outbox"
+
+
+def get_runtime(process, path):
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline and process.poll() is None:
+        try:
+            runtime = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        else:
+            assert runtime["pid"] == process.pid, "Unexpected runtime owner"
+            assert 0 < runtime["port"] <= 65535 and runtime["version"] == "0.11.0"
+            return runtime
+        time.sleep(0.1)
+    raise AssertionError(f"Packaged core did not publish IPC (exit code: {process.poll()})")
+
+
+def ipc(runtime, suffix, method="GET"):
+    url = f"http://127.0.0.1:{runtime['port']}/ipc/v1/{suffix}"
+    req = Request(url, method=method, headers={"Authorization": f"Bearer {runtime['bearer']}"})
+    with build_opener(ProxyHandler({})).open(req, timeout=4) as response:
+        return json.load(response)
+
+
+def smoke_windows(bundle: Path, installer: Path | None = None, *, scratch_root: Path | None = None):
+    bundle = bundle.resolve()
+    installer = installer.resolve() if installer else None
+    root = scratch_root or Path(r"C:\Temp\Agent Monitor 测试")
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        cwd = Path(temp)
+        stage = cwd / "Agent Monitor 程序"
+        data_dir = cwd / "Agent Monitor 数据"
+        env = isolated_env(data_dir, cwd)
+        Path(env["LOCALAPPDATA"]).mkdir(parents=True, exist_ok=True)
+        Path(env["APPDATA"]).mkdir(parents=True, exist_ok=True)
+        if installer:
+            subprocess.run([installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={stage}"],
+                           cwd=cwd, env=env, timeout=180, check=True)
+        else:
+            shutil.copytree(bundle, stage)
+        exe = stage / "AgentMonitor.exe"
+        sentinel = None
+        try:
+            # The frozen helper must still work with the Qt bindings unavailable.
+            qt = stage / "_internal/PySide6"
+            qt_disabled = qt.with_name("PySide6-disabled")
+            qt.rename(qt_disabled)
+            try:
+                smoke_hook(stage / "agent-monitor-hook.exe", cwd, env, data_dir / "stopped.json")
+            finally:
+                qt_disabled.rename(qt)
+            proc = subprocess.Popen([exe, "--core"], cwd=cwd, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                runtime_path = data_dir / "ipc-runtime.json"
+                runtime = get_runtime(proc, runtime_path)
+                assert ipc(runtime, "status")["core_pid"] == proc.pid
+                contender = subprocess.run([exe, "--core"], cwd=cwd, env=env,
+                                           capture_output=True, timeout=15)
+                assert contender.returncode != 0, "Second core unexpectedly accepted the same data directory"
+                assert get_runtime(proc, runtime_path) == runtime
+                assert ipc(runtime, "status")["core_pid"] == proc.pid
+                if installer:
+                    sentinel = data_dir / "upgrade-check.txt"
+                    sentinel.write_text("preserve", encoding="utf-8")
+                    subprocess.run([installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={stage}"],
+                                   cwd=cwd, env=env, timeout=180, check=True)
+                    assert sentinel.read_text(encoding="utf-8") == "preserve"
+                else:
+                    ipc(runtime, "shutdown", "POST")
+                assert proc.wait(timeout=15) == 0, "Core did not shut down cleanly"
+                assert not runtime_path.exists(), "Core did not clear its IPC descriptor"
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        finally:
+            if installer:
+                uninstaller = stage / "unins000.exe"
+                if uninstaller.is_file():
+                    subprocess.run([uninstaller, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                                   cwd=cwd, env=env, timeout=120, check=True)
+                    if sentinel is not None:
+                        assert sentinel.read_text(encoding="utf-8") == "preserve"
+    print("PASS: Windows no-Python-PATH helper, exclusive core lock and graceful shutdown")
+
+
+def smoke_macos(app: Path):
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    assert info["CFBundleIdentifier"] == "dev.agentmonitor.desktop"
+    assert info["CFBundleShortVersionString"] == "0.11.0"
+    assert info["NSLocalNetworkUsageDescription"].strip()
+    assert info["NSBonjourServices"] == ["_agentmonitor._tcp"]
+    assert info["LSUIElement"] is False and info["NSHighResolutionCapable"] is True
+    with tempfile.TemporaryDirectory(prefix="Agent Monitor 测试 ") as temp:
+        cwd = Path(temp)
+        stage = cwd / app.name
+        subprocess.run(["ditto", app, stage], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", stage], check=True)
+        data_dir = cwd / "Agent Monitor 数据"
+        env = isolated_env(data_dir, cwd)
+        smoke_hook(stage / "Contents/MacOS/agent-monitor-hook", cwd, env, data_dir / "stopped.json")
+        core = subprocess.run([stage / "Contents/MacOS/AgentMonitor", "--core", "--help"],
+                              cwd=cwd, env=env, capture_output=True, timeout=12)
+        assert core.returncode == 0 and b"--data-dir" in core.stdout, (
+            "Frozen core dispatcher did not load", core.returncode, core.stderr,
+        )
+    print("PASS: macOS Info.plist, code signature, isolated helper and core dispatcher")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("platform", choices=("windows", "macos"))
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--installer", type=Path)
+    args = parser.parse_args()
+    if args.platform == "windows":
+        smoke_windows(args.bundle, args.installer)
+    else:
+        smoke_macos(args.bundle)
