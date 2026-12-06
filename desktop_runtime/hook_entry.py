@@ -11,6 +11,8 @@ from platform_adapters.process import is_pid_alive
 from .profiles import _read_json, current_core_lease, read_runtime_state, routing_lock
 
 _MAX_BODY = 1024 * 1024
+_LOCK_TIMEOUT_SECONDS = 0.35
+_OUTBOX_TIMEOUT_SECONDS = 0.15
 _SOURCES = ("codex", "codex_cli", "codex_desktop", "claude", "claude_code", "antigravity")
 
 
@@ -33,7 +35,8 @@ def run_hook_helper(argv):
         record = json.loads(raw)
         if not isinstance(record, dict):
             return 0
-        with routing_lock(args.state):
+        # Keep the helper well below the 2s host hook timeout so neutral "{}" is always emitted.
+        with routing_lock(args.state, timeout=_LOCK_TIMEOUT_SECONDS):
             state = read_runtime_state(args.state)
             if (not state.collection_enabled or not is_pid_alive(state.core_pid)
                     or not current_core_lease(args.state, state)):
@@ -44,7 +47,8 @@ def run_hook_helper(argv):
                 return 0
             redactor = Redactor(mapping)
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with Outbox(path, redactor.config.get("max_queue_size", 4096), producer_id="desktop-collector") as queue:
+            with Outbox(path, redactor.config.get("max_queue_size", 4096),
+                        producer_id="desktop-collector", timeout=_OUTBOX_TIMEOUT_SECONDS) as queue:
                 observe_record(record, args.source, redactor, queue)
     except (Exception, KeyboardInterrupt):
         pass  # Hooks must never block agent operations or print local input.

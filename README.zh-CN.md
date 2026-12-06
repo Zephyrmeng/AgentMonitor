@@ -29,13 +29,13 @@
 
 ## 下载安装
 
-> **发布状态说明（`v0.11.0` 桌面端 + 局域网预览）**：当前公开 [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) 页面仍为上一个稳定版 `v0.10.2`（仅含 Android APK 与远程自托管方案）。`v0.11.0` 双平台桌面安装包与新版 APK 已在开发分支与 CI 产物中构建完成，正等待维护者完成正式签名、真机复验与公开发布。
+> **发布状态说明（`v0.11.0` 桌面端 + 局域网预览）**：公开 [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) 页面当前**尚未上传任何正式二进制附件**（`v0.10.2` 为 `main` 分支源码基线）。`v0.11.0` macOS 与 Windows 桌面预览包已在 `feat/desktop-lan-v0.11` 分支的 CI 流水线中产出（最近通过记录：[Actions Run #47613802891](https://github.com/Zephyrmeng/AgentMonitor/actions/runs/47613802891)），Android APK 已在 CI 与本机构建，均待维护者签名、真机复验后统一上传至 Releases。
 
 | 平台 | 支持架构 | 产物形式 | 当前状态与签名 |
 | --- | --- | --- | --- |
-| **Android** | Android 13+（API 33–37） | `app-release.apk` / `app-debug.apk` | `v0.10.2` 已发布于 [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases)；`v0.11.0` 已通过 CI 构建（待维护者签名密钥签名后发布） |
-| **macOS** | Apple Silicon（`arm64`） | `AgentMonitor-0.11.0-macos-arm64.dmg` | 预览包已在本机 Apple Silicon 与 GitHub Actions `macos-15` 构建冒烟通过（当前为 ad-hoc 签名；正式 Developer ID 签名与 Apple 公证待凭据） |
-| **Windows** | Windows 11 `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` 与便携 `.zip` | 预览包已在 GitHub Actions `windows-latest` 通过 Inno Setup 构建与无 Python PATH 冒烟验证（当前未签名；Authenticode 证书待凭据） |
+| **Android** | Android 13+（API 33–37） | `app-release.apk` / `app-debug.apk` | 已在 CI 与本机构建验证（`v0.11.0`，`versionCode = 20`）；未签名 Release APK 待维护者密钥签名后上传至 [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) |
+| **macOS** | Apple Silicon（`arm64`） | `AgentMonitor-0.11.0-macos-arm64.dmg` | 预览包已在本机 Apple Silicon 与 [CI `macos-15`](https://github.com/Zephyrmeng/AgentMonitor/actions/runs/47613802891) 构建并冒烟通过（当前为 ad-hoc 签名；正式 Developer ID 签名与 Apple 公证待凭据） |
+| **Windows** | Windows 11 `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` 与便携 `.zip` | 预览包已在 [CI `windows-latest`](https://github.com/Zephyrmeng/AgentMonitor/actions/runs/47613802891) 通过 Inno Setup 构建与无 Python PATH 冒烟验证（当前未签名；Authenticode 证书待凭据） |
 
 正式版发布后请对照随附的 `SHA256SUMS.txt` 校验文件完整性。不要为安装测试包而全局关闭系统防火墙、Gatekeeper 或 SmartScreen。
 
@@ -88,7 +88,7 @@
 - **访客 Wi-Fi / AP 隔离**：公司、酒店或路由器的「访客网络」通常开启了客户端隔离（AP Isolation），会阻止电脑与手机互访。请切回普通私有局域网，或改用远程自托管模式。
 - **VPN 与多网卡（有线 + Wi-Fi）**：默认自动过滤 VPN 与常见虚拟网卡（Docker、Hyper-V、WireGuard、Tailscale），但部分分流规则仍会影响局域网路由。可在桌面端 **设置 → 网络** 手动指定要监听的局域网 IPv4 地址。
 - **电脑睡眠唤醒 / IP 变化**：电脑休眠或切网期间，手机端会诚实显示 **失联 / 数据已过期** 与最后更新时间，不会误判任务已完成；唤醒恢复后依托已保存的设备身份与证书指纹自动重连，无需重新配对。
-- **mDNS 发现受限但 IP 可直达**：若路由器拦截组播发现，可直接复制粘贴桌面端生成的一次性配对链接完成连接（Android 17 仍需通过系统设备选择器授予局域网访问）。
+- **mDNS 发现受限但 IP 可直达**：在 **Android 13–16（API 33–36）** 上，若路由器拦截组播发现，可直接复制粘贴桌面端生成的一次性配对链接完成连接。在 **Android 17（API 37）** 上，系统要求通过原生局域网设备选择器选中电脑，若 mDNS 被拦截导致系统选择器发现不到服务，单靠粘贴配对链接无法完成 LAN 配对（需放通私有局域网 mDNS 或切换远程中继模式）。
 - **系统权限与防火墙**：
   - **macOS**：若误点了拒绝，请在「系统设置 → 隐私与安全性 → 本地网络」重新开启 **Agent Monitor**。
   - **Windows**：仅需在 Windows Defender 防火墙放行「专用网络」，不要关闭全局防火墙。
@@ -103,7 +103,7 @@
 
 - **服务器中继部署（Docker Compose / Caddy / Nginx / systemd）**：[deploy/relay/README.md](deploy/relay/README.md)
 - **手工接入与回滚指南**：[docs/manual-setup-guide.md](docs/manual-setup-guide.md)
-- **从旧版 `v0.10.x` 手工安装平滑迁移**：在桌面端 **设置 → 旧版迁移** 中预览迁移计划，程序会先私密备份旧配置与未发送队列，核验并停用旧版 LaunchAgent 后再导入独立远程配置，杜绝双采集双发并支持回滚。
+- **从旧版 `v0.10.x` 手工安装平滑迁移**：在桌面端 **设置 → 旧版迁移** 中预览迁移计划，程序会先私密备份旧配置与未发送队列，核验并停用受管 LaunchAgent、备份并清理指向旧队列的 `collector.hook_cli` 旧条目后再导入独立远程配置，并支持在迁移队列清空后安全回滚（注：无法从外部阻止事后再次手动启动未托管前台脚本）。
 - **干净卸载顺序**：在将 macOS 应用拖入废纸篓或运行 Windows 卸载程序前，请先在桌面端设置中执行 **撤销接入并清理后台配置**；卸载默认保留用户数据与备份，不静默删除历史。
 
 ---

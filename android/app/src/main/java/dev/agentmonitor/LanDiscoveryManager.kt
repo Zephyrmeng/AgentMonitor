@@ -34,8 +34,25 @@ internal data class LanService(
     val address: InetAddress,
 )
 
+internal enum class LanDiscoveryBranch {
+    LEGACY_NSD,
+    API37_PICKER,
+    API37_APPROVED_ONLY,
+}
+
+internal fun lanDiscoveryBranch(sdkInt: Int, interactive: Boolean): LanDiscoveryBranch = when {
+    sdkInt < 37 -> LanDiscoveryBranch.LEGACY_NSD
+    interactive -> LanDiscoveryBranch.API37_PICKER
+    else -> LanDiscoveryBranch.API37_APPROVED_ONLY
+}
+
+internal fun mapDiscoveryFailure(sdkInt: Int, error: Int, picker: Boolean): IOException =
+    if (sdkInt >= 37 && (error == NsdManager.FAILURE_PERMISSION_DENIED || picker)) {
+        LanAuthorizationRequired()
+    } else DiscoveryUnavailable()
+
 internal class LanAuthorizationRequired : IOException()
-private class DiscoveryUnavailable : IOException()
+internal class DiscoveryUnavailable : IOException()
 
 internal class LanDiscoveryManager(context: Context) {
     private val nsd = requireNotNull(context.getSystemService(NsdManager::class.java))
@@ -97,8 +114,12 @@ internal class LanDiscoveryManager(context: Context) {
             }
         }
         try {
-            if (Build.VERSION.SDK_INT >= 37) discover37(interactive, deviceId, listener)
-            else nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+            when (lanDiscoveryBranch(Build.VERSION.SDK_INT, interactive)) {
+                LanDiscoveryBranch.API37_PICKER, LanDiscoveryBranch.API37_APPROVED_ONLY ->
+                    discover37(interactive, deviceId, listener)
+                LanDiscoveryBranch.LEGACY_NSD ->
+                    nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+            }
         } catch (_: SecurityException) {
             close(LanAuthorizationRequired())
         } catch (_: IllegalStateException) {
@@ -209,9 +230,7 @@ internal class LanDiscoveryManager(context: Context) {
     }
 
     private fun discoveryFailure(error: Int, picker: Boolean): IOException =
-        if (Build.VERSION.SDK_INT >= 37 && (error == NsdManager.FAILURE_PERMISSION_DENIED || picker)) {
-            LanAuthorizationRequired()
-        } else DiscoveryUnavailable()
+        mapDiscoveryFailure(Build.VERSION.SDK_INT, error, picker)
 
     companion object {
         const val SERVICE_TYPE = "_agentmonitor._tcp"

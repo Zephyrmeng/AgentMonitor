@@ -20,8 +20,8 @@ _SCHEMA_VERSION = 1
 _DRAIN_SECONDS = 2.0
 
 
-def routing_lock(state_path):
-    return RoutingLock(Path(state_path).with_name("routing.lock"))
+def routing_lock(state_path, *, timeout=2.0):
+    return RoutingLock(Path(state_path).with_name("routing.lock"), timeout=timeout)
 
 
 def core_lease_path(state_path, state):

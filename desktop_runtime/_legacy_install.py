@@ -14,6 +14,7 @@ from time import monotonic
 from collector.sender import validate_endpoint
 from platform_adapters.atomic_fs import atomic_write
 from platform_adapters.locks import ProcessLock
+from ._agent_hooks import config_dir, digest, json_bytes, windows_powershell
 
 SERVICE = "com.agentmonitor.collector"
 FILES = ("mapping.json", "relay-endpoint", "relay-write.secret", "relay-viewer-remote.secret")
@@ -197,9 +198,9 @@ class LegacyLaunchAgent:
             raise MigrationConflict("The legacy LaunchAgent has reappeared. Stop it before starting this profile.")
 
 
-def assert_no_manual_sender(root, platform, run=subprocess.run):
+def assert_no_manual_sender(root, platform, run=subprocess.run, env=None):
     if platform == "win32":
-        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        command = [windows_powershell(env), "-NoProfile", "-NonInteractive", "-Command",
                    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
                    "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"]
     else:
@@ -213,3 +214,127 @@ def assert_no_manual_sender(root, platform, run=subprocess.run):
         if (re.search(r"collector\.sender|agent-monitor-sender", commandline)
                 and (legacy_db in commandline or re.search(r"""--db[= ]+["']?outbox\.sqlite\b""", commandline))):
             raise MigrationConflict("A legacy sender is still running. Stop it and retry migration.")
+
+
+def _is_legacy_hook_cmd(command, legacy_db):
+    if not isinstance(command, str):
+        return False
+    folded = command.casefold()
+    return "collector.hook_cli" in folded and (legacy_db in folded or "agentmonitor-p0" in folded)
+
+
+def _strip_legacy_entries(agent, doc, legacy_db):
+    changed = False
+    if agent == "antigravity":
+        if not isinstance(doc, dict):
+            return False
+        for group_name in list(doc):
+            if group_name == "agent_monitor_desktop":
+                continue
+            group = doc.get(group_name)
+            if not isinstance(group, dict):
+                continue
+            for ev, entries in list(group.items()):
+                if not isinstance(entries, list):
+                    continue
+                kept = []
+                for item in entries:
+                    if isinstance(item, dict) and _is_legacy_hook_cmd(item.get("command"), legacy_db):
+                        changed = True
+                        continue
+                    if isinstance(item, dict) and isinstance(item.get("hooks"), list):
+                        sub = [h for h in item["hooks"]
+                               if not (isinstance(h, dict) and _is_legacy_hook_cmd(h.get("command"), legacy_db))]
+                        if len(sub) != len(item["hooks"]):
+                            changed = True
+                            if sub:
+                                kept.append({**item, "hooks": sub})
+                            continue
+                    kept.append(item)
+                group[ev] = kept
+            if changed and all((k == "enabled" or v == []) for k, v in group.items()):
+                doc.pop(group_name, None)
+        return changed
+    hooks = doc.get("hooks") if isinstance(doc, dict) else None
+    if not isinstance(hooks, dict):
+        return False
+    for ev, groups in list(hooks.items()):
+        if not isinstance(groups, list):
+            continue
+        kept_groups = []
+        for grp in groups:
+            if not isinstance(grp, dict) or not isinstance(grp.get("hooks"), list):
+                kept_groups.append(grp)
+                continue
+            sub = [h for h in grp["hooks"]
+                   if not (isinstance(h, dict) and _is_legacy_hook_cmd(h.get("command"), legacy_db))]
+            if len(sub) != len(grp["hooks"]):
+                changed = True
+                if sub:
+                    kept_groups.append({**grp, "hooks": sub})
+            else:
+                kept_groups.append(grp)
+        hooks[ev] = kept_groups
+    return changed
+
+
+def retire_legacy_hooks(home, env, legacy_dir, bundle):
+    """Backup and remove legacy collector.hook_cli entries targeting the legacy outbox."""
+    legacy_db = str(legacy_dir / OUTBOX).casefold()
+    targets = {
+        "claude": config_dir(home, env.get("CLAUDE_CONFIG_DIR"), ".claude", env) / "settings.json",
+        "codex": config_dir(home, env.get("CODEX_HOME"), ".codex", env) / "hooks.json",
+        "antigravity": (home / ".gemini" / "config").resolve() / "hooks.json",
+    }
+    retired = []
+    for agent, path in targets.items():
+        raw = read_file(path)
+        if raw is None:
+            continue
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not _strip_legacy_entries(agent, doc, legacy_db):
+            continue
+        backup_name = f"legacy-hook-{agent}.json"
+        atomic_write(bundle / backup_name, raw)
+        updated = json_bytes(doc)
+        atomic_write(path, updated)
+        retired.append({
+            "agent": agent, "path": str(path), "backup": backup_name,
+            "before_digest": digest(raw), "after_digest": digest(updated),
+        })
+    return retired
+
+
+def validate_legacy_hook_restore(bundle, retired):
+    for entry in retired or ():
+        path = Path(entry["path"])
+        backup = read_file(bundle / entry["backup"])
+        if backup is None or digest(backup) != entry["before_digest"]:
+            raise MigrationConflict("Legacy hook backup is missing or damaged.")
+        current = read_file(path)
+        if current is not None and digest(current) not in (entry["after_digest"], entry["before_digest"]):
+            raise MigrationConflict(
+                f"Legacy hook config ({path.name}) changed after migration. Disable desktop hooks or reconcile before rollback."
+            )
+
+
+def restore_legacy_hooks(bundle, retired):
+    validate_legacy_hook_restore(bundle, retired)
+    for entry in retired or ():
+        path = Path(entry["path"])
+        backup = read_file(bundle / entry["backup"])
+        if digest(read_file(path)) != entry["before_digest"]:
+            atomic_write(path, backup)
+
+
+def pending_queue_count(path):
+    if not regular_file(path):
+        return 0
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "queue" not in tables:
+            return 0
+        return int(db.execute("SELECT count(*) FROM queue").fetchone()[0])

@@ -53,6 +53,10 @@ def main(argv=None):
         from desktop_ui.installer_control import stop_running_core
 
         return stop_running_core()
+    if arguments == ["--uninstall-cleanup"]:
+        from desktop_ui.installer_control import uninstall_cleanup
+
+        return uninstall_cleanup()
     if getattr(sys, "frozen", False):
         qt = Path(sys._MEIPASS) / "PySide6"
         plugins = (qt if sys.platform == "win32" else qt / "Qt") / "plugins"

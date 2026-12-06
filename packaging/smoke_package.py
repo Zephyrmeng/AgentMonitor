@@ -1,10 +1,12 @@
 """Verify staged native packages away from the checkout with no Python on PATH."""
+from contextlib import closing
 import argparse
 import json
 import os
 from pathlib import Path
 import plistlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -28,16 +30,109 @@ def isolated_env(data_dir: Path, scratch: Path) -> dict[str, str]:
     return env
 
 
-def smoke_hook(helper, cwd, env, state):
-    # Existing stopped-state descriptor exercises helper dispatch and inherited pipes.
-    state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text('{"collection_enabled":false}', encoding="utf-8")
-    result = subprocess.run([helper, "--source", "codex_cli", "--state", state],
-                            cwd=cwd, env=env, input=b"{}", capture_output=True, timeout=12)
+def _run_hook(helper, cwd, env, state, payload):
+    result = subprocess.run([helper, "--source", "claude_code", "--state", state],
+                            cwd=cwd, env=env, input=json.dumps(payload).encode("utf-8"),
+                            capture_output=True, timeout=12)
     assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"{}\n", (
         "Hook helper did not return neutral output", result.returncode, result.stderr,
     )
-    assert not (state.parent / "profiles").exists(), "Stopped hook created an outbox"
+
+
+def _queue_count(data_dir: Path) -> int:
+    total = 0
+    for db_path in (data_dir / "profiles").glob("*/outbox.sqlite"):
+        with closing(sqlite3.connect(db_path)) as db:
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "queue" in tables:
+                total += int(db.execute("SELECT count(*) FROM queue").fetchone()[0])
+    return total
+
+
+def _relay_event_count(data_dir: Path) -> int:
+    relay_db = data_dir / "lan-relay.sqlite"
+    if not relay_db.is_file():
+        return 0
+    with closing(sqlite3.connect(relay_db)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "events" in tables:
+            return int(db.execute("SELECT count(*) FROM events").fetchone()[0])
+    return 0
+
+
+def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str], data_dir: Path,
+                        installer: Path | None = None, stage: Path | None = None):
+    """Verify real core-generated runtime state: active enqueue, stopped zero-enqueue, lock, and backlog preservation."""
+    proc = subprocess.Popen([exe, "--core"], cwd=cwd, env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sentinel = None
+    try:
+        runtime_path = data_dir / "ipc-runtime.json"
+        state_path = data_dir / "runtime-state.json"
+        runtime = get_runtime(proc, runtime_path)
+        assert ipc(runtime, "status")["core_pid"] == proc.pid
+        contender = subprocess.run([exe, "--core"], cwd=cwd, env=env, capture_output=True, timeout=15)
+        assert contender.returncode != 0, "Second core unexpectedly accepted the same data directory"
+        assert get_runtime(proc, runtime_path) == runtime
+
+        # Start monitoring -> core writes real runtime-state.json -> helper enqueues real event -> core delivers to LAN relay
+        assert ipc(runtime, "monitoring/start", "POST")["monitoring"] is True
+        assert state_path.is_file()
+        _run_hook(helper, cwd, env, state_path, {
+            "hook_event_name": "SessionStart", "session_id": "smoke-active-1", "cwd": str(cwd / "demo"),
+        })
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and _relay_event_count(data_dir) == 0 and _queue_count(data_dir) == 0:
+            time.sleep(0.1)
+        assert _relay_event_count(data_dir) > 0 or _queue_count(data_dir) > 0, (
+            "Active packaged helper failed to enqueue an event using core runtime-state.json"
+        )
+
+        # Stop monitoring -> core publishes collection_enabled=false -> subsequent hook emits {} and enqueues zero rows
+        assert ipc(runtime, "monitoring/stop", "POST")["monitoring"] is False
+        before_q = _queue_count(data_dir)
+        _run_hook(helper, cwd, env, state_path, {
+            "hook_event_name": "UserPromptSubmit", "session_id": "smoke-stopped-1", "cwd": str(cwd / "demo"),
+        })
+        assert _queue_count(data_dir) == before_q, "Stopped hook enqueued an event"
+
+        if installer is not None and stage is not None:
+            # Stage a real pending row in the active profile outbox to verify upgrade preserves backlog + data
+            outboxes = list((data_dir / "profiles").glob("*/outbox.sqlite"))
+            assert outboxes, "Expected profile outbox to exist before upgrade"
+            with closing(sqlite3.connect(outboxes[0])) as db:
+                db.execute(
+                    "INSERT INTO queue (id, body) VALUES (?, ?)",
+                    ("upgrade-backlog-1", json.dumps({"event_id": "upgrade-backlog-1", "event_type": "collector.heartbeat"})),
+                )
+                db.commit()
+            sentinel = data_dir / "upgrade-check.txt"
+            sentinel.write_text("preserve", encoding="utf-8")
+            subprocess.run([installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={stage}"],
+                           cwd=cwd, env=env, timeout=180, check=True)
+            assert sentinel.read_text(encoding="utf-8") == "preserve"
+            with closing(sqlite3.connect(outboxes[0])) as db:
+                preserved = db.execute("SELECT count(*) FROM queue WHERE id='upgrade-backlog-1'").fetchone()[0]
+            assert preserved == 1, "Upgrade lost staged pending outbox backlog row"
+        else:
+            ipc(runtime, "shutdown", "POST")
+        assert proc.wait(timeout=15) == 0, "Core did not shut down cleanly"
+        assert not runtime_path.exists(), "Core did not clear its IPC descriptor"
+        return sentinel
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_hook_no_qt(helper, cwd, env, state):
+    # Verify frozen helper exits cleanly with neutral {} even when PySide6 directory is temporarily absent.
+    state.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run([helper, "--source", "codex_cli", "--state", state],
+                            cwd=cwd, env=env, input=b"{}", capture_output=True, timeout=12)
+    assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"{}\n", (
+        "Hook helper did not return neutral output without Qt", result.returncode, result.stderr,
+    )
 
 
 def get_runtime(process, path):
@@ -87,34 +182,13 @@ def smoke_windows(bundle: Path, installer: Path | None = None, *, scratch_root: 
             qt_disabled = qt.with_name("PySide6-disabled")
             qt.rename(qt_disabled)
             try:
-                smoke_hook(stage / "agent-monitor-hook.exe", cwd, env, data_dir / "stopped.json")
+                smoke_hook_no_qt(stage / "agent-monitor-hook.exe", cwd, env, data_dir / "missing-state.json")
             finally:
                 qt_disabled.rename(qt)
-            proc = subprocess.Popen([exe, "--core"], cwd=cwd, env=env,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                runtime_path = data_dir / "ipc-runtime.json"
-                runtime = get_runtime(proc, runtime_path)
-                assert ipc(runtime, "status")["core_pid"] == proc.pid
-                contender = subprocess.run([exe, "--core"], cwd=cwd, env=env,
-                                           capture_output=True, timeout=15)
-                assert contender.returncode != 0, "Second core unexpectedly accepted the same data directory"
-                assert get_runtime(proc, runtime_path) == runtime
-                assert ipc(runtime, "status")["core_pid"] == proc.pid
-                if installer:
-                    sentinel = data_dir / "upgrade-check.txt"
-                    sentinel.write_text("preserve", encoding="utf-8")
-                    subprocess.run([installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={stage}"],
-                                   cwd=cwd, env=env, timeout=180, check=True)
-                    assert sentinel.read_text(encoding="utf-8") == "preserve"
-                else:
-                    ipc(runtime, "shutdown", "POST")
-                assert proc.wait(timeout=15) == 0, "Core did not shut down cleanly"
-                assert not runtime_path.exists(), "Core did not clear its IPC descriptor"
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=5)
+            sentinel = smoke_core_and_hook(
+                exe, stage / "agent-monitor-hook.exe", cwd, env, data_dir,
+                installer=installer, stage=stage,
+            )
         finally:
             if installer:
                 uninstaller = stage / "unins000.exe"
@@ -140,7 +214,9 @@ def smoke_macos(app: Path):
         subprocess.run(["codesign", "--verify", "--deep", "--strict", stage], check=True)
         data_dir = cwd / "Agent Monitor 数据"
         env = isolated_env(data_dir, cwd)
-        smoke_hook(stage / "Contents/MacOS/agent-monitor-hook", cwd, env, data_dir / "stopped.json")
+        smoke_hook_no_qt(stage / "Contents/MacOS/agent-monitor-hook", cwd, env, data_dir / "missing-state.json")
+        smoke_core_and_hook(stage / "Contents/MacOS/AgentMonitor",
+                            stage / "Contents/MacOS/agent-monitor-hook", cwd, env, data_dir)
         core = subprocess.run([stage / "Contents/MacOS/AgentMonitor", "--core", "--help"],
                               cwd=cwd, env=env, capture_output=True, timeout=12)
         assert core.returncode == 0 and b"--data-dir" in core.stdout, (

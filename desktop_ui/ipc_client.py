@@ -11,7 +11,7 @@ from typing import Any, Callable, Sequence
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
 
 from desktop_ui.ipc_transport import Endpoint, IpcError, IpcResult, Runtime, read_runtime, request
-from platform_adapters.process import terminate_process_tree
+from platform_adapters.process import is_pid_alive, terminate_process_tree
 
 
 @dataclass(frozen=True)
@@ -80,6 +80,18 @@ class CoreProcessSupervisor(QObject):
                         break
                     restarts.append(time.monotonic())
                 self.state_changed.emit(CoreState("starting", len(restarts)))
+                attached = self._attach_existing()
+                if attached is not None:
+                    runtime = attached
+                    self.state_changed.emit(CoreState("ready", len(restarts), runtime))
+                    while is_pid_alive(runtime.pid) and not self._exit.wait(0.15):
+                        pass
+                    if self._exit.is_set():
+                        break
+                    detail = "core_exit (detached)"
+                    runtime = None
+                    restart_pending = True
+                    continue
                 try:
                     process = subprocess.Popen(
                         self.core_command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -112,7 +124,31 @@ class CoreProcessSupervisor(QObject):
         finally:
             if process is not None and process.poll() is None:
                 self._terminate(process, runtime)
+            elif runtime is not None and is_pid_alive(runtime.pid):
+                self._shutdown_attached(runtime)
             self.finished.emit()
+
+    def _attach_existing(self) -> Runtime | None:
+        """Reattach to a surviving core instance after a GUI crash so Stop/Quit stay functional."""
+        try:
+            candidate = read_runtime(self.data_dir)
+        except (OSError, ValueError):
+            return None
+        if not is_pid_alive(candidate.pid):
+            return None
+        probe = request(candidate, Endpoint.STATUS)
+        if probe.error is None and isinstance(probe.data, dict) and probe.data.get("core_pid") == candidate.pid:
+            return candidate
+        return None
+
+    def _shutdown_attached(self, runtime: Runtime) -> None:
+        deadline = time.monotonic() + self.SHUTDOWN_TIMEOUT
+        request(runtime, Endpoint.SHUTDOWN)
+        while time.monotonic() < deadline:
+            if not is_pid_alive(runtime.pid):
+                return
+            time.sleep(0.1)
+        terminate_process_tree(runtime.pid)
 
     def _await_runtime(self, process: subprocess.Popen) -> Runtime | None:
         deadline = time.monotonic() + self.START_TIMEOUT

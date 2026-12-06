@@ -17,7 +17,7 @@
 | `REVIEW-T03-T04-CORE` (`review-t03-t04-core-7c285aa5`) | `gpt-6.2-astra` | `gpt-6.2-astra` (`verified: true`) | `high` | `read` | `DONE` | 独立评审 `b1448a3`：6 `MUST_FIX` + 3 `SHOULD_FIX` 均已在 `0a7924a` 闭环 |
 | `T06-T12-UI-PKG` (`t06-t12-ui-pkg-cb687c56`) | `gpt-6.2-sol` | `gpt-6.2-sol` (`verified: true`) | `high` | `write` | `DONE` | PySide6 4 页桌面 UI/托盘 + macOS/Windows 打包、许可与 CI（合入 `74e7de8`） |
 | `T07-T10-CORE-IPC` (`t07-t10-core-ipc-cb23c845`) | `gpt-6.2-sol` | `gpt-6.2-sol` (`verified: true`) | `high` | `write` | `DONE` | Agent 自动接入、旧安装迁移、脱敏诊断与无界面核心 IPC（合入 `7f44b93` / `d11e7e2`） |
-| `T14-ASTRA-FINAL-AUDIT` | `gpt-6.2-astra` | 待执行最终冻结快照只读评审 | `high` | `read` | `IN_PROGRESS` | 针对最终 `feat/desktop-lan-v0.11` 冻结提交执行独立终审 |
+| `T14-ASTRA-FINAL-AUDIT` (`t14-astra-final-audit-529b025f`) | `gpt-6.2-astra` | `gpt-6.2-astra` (`verified: true`, session `01a249da-1ad1-7910-8cad-72ac00632ac6`) | `high` | `read` | `DONE` | 独立评审 `218ba3a`：检出 8 `MUST_FIX` + 4 `SHOULD_FIX`，已全部在本轮闭环并重过全套本地门禁与 7/7 CI |
 
 ## 8. 冻结的本地 GUI ↔ Core IPC 契约（`127.0.0.1:0`）
 

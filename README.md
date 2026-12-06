@@ -29,13 +29,13 @@ Screenshots below use **synthetic demo data** captured on an Android 17 ARM64 em
 
 ## Download
 
-> **Release status (`v0.11.0` Desktop + LAN preview)**: The current public [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) page still hosts the previous stable `v0.10.2` Android / self-hosted release. `v0.11.0` desktop installers and Android APK are built on the development branch and CI artifacts and are awaiting maintainer signing, final physical-device checks, and public release publication.
+> **Release status (`v0.11.0` Desktop + LAN preview)**: The public [GitHub Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) page currently has **no published binary releases yet** (`v0.10.2` is the source baseline on `main`). `v0.11.0` desktop preview builds are generated on the `feat/desktop-lan-v0.11` branch CI workflow (latest verified run: [Actions Run #47613802891](https://github.com/Zephyrmeng/AgentMonitor/actions/runs/47613802891), containing macOS and Windows artifacts), while Android APKs are built in CI and locally awaiting maintainer signing and public release publication.
 
 | Platform | Architecture | Package | Status & Signing |
 | --- | --- | --- | --- |
-| **Android** | Android 13+ (API 33–37) | `app-release.apk` / `app-debug.apk` | `v0.10.2` published on [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases); `v0.11.0` built on CI (unsigned Release APK pending maintainer keystore signing) |
-| **macOS** | Apple Silicon (`arm64`) | `AgentMonitor-0.11.0-macos-arm64.dmg` | Preview build verified on local Apple Silicon & GitHub Actions `macos-15` (ad-hoc signed; Developer ID signing & Apple notarization pending credentials) |
-| **Windows** | Windows 11 `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` & portable `.zip` | Preview build verified on GitHub Actions `windows-latest` with Inno Setup (unsigned; Authenticode certificate pending credentials) |
+| **Android** | Android 13+ (API 33–37) | `app-release.apk` / `app-debug.apk` | Built and verified on CI & locally (`v0.11.0`, `versionCode = 20`); unsigned Release APK pending maintainer keystore signing before upload to [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases) |
+| **macOS** | Apple Silicon (`arm64`) | `AgentMonitor-0.11.0-macos-arm64.dmg` | Preview artifact built & smoke-tested on local Apple Silicon and [CI `macos-15`](https://github.com/Zephyrmeng/AgentMonitor/actions/runs/47613802891) (ad-hoc signed; Developer ID signing & Apple notarization pending credentials) |
+| **Windows** | Windows 11 `x64` | `AgentMonitor-0.11.0-windows-x64-setup.exe` & portable `.zip` | Preview artifact built & smoke-tested on [CI `windows-latest`](https://github.com/Zephyrmeng/AgentMonitor/actions/runs/47613802891) with Inno Setup (unsigned; Authenticode certificate pending credentials) |
 
 Always verify downloaded release files against `SHA256SUMS.txt` once published. Do not disable Gatekeeper, SmartScreen, or system firewalls globally to install test builds.
 
@@ -88,7 +88,7 @@ Full capability details, packaging layout, and migration rules are tracked in [d
 - **Guest Wi-Fi / AP isolation**: Hotel, office, or router "Guest" networks often block device-to-device traffic (AP/client isolation). Switch both computer and phone to your regular private Wi-Fi/LAN, or use remote self-hosted mode.
 - **VPN or multiple network interfaces (wired + Wi-Fi)**: VPN tunnels and virtual adapters (Docker, Hyper-V, WireGuard, Tailscale) are skipped by default, but split-tunnel routing can still block LAN reachability. Open desktop **Settings → Network** to pick the active LAN IPv4 address explicitly.
 - **Computer sleep & wake / IP change**: While the computer sleeps or its IP changes, the phone shows **Disconnected / Stale** with the last update timestamp rather than marking runs finished. After wake, Android reconnects using the saved device identity and certificate fingerprint without re-pairing.
-- **mDNS blocked but direct IP reachable**: If your router blocks multicast mDNS discovery, paste the one-time pairing link directly (on Android 17, system picker approval is still required by the OS for local-network access).
+- **mDNS blocked but direct IP reachable**: On **Android 13–16 (API 33–36)**, if your router blocks multicast mDNS discovery, paste the one-time pairing link directly. On **Android 17 (API 37)**, the OS requires selecting your computer through the system local-network service picker; if mDNS discovery is blocked so the picker cannot find the service, a pasted link alone cannot complete LAN pairing (enable mDNS on your private LAN or use Remote Relay mode).
 - **System permissions & firewall**:
   - **macOS**: If you declined Local Network access, re-enable **Agent Monitor** in **System Settings → Privacy & Security → Local Network**.
   - **Windows**: Allow **Agent Monitor** on **Private networks** only in Windows Defender Firewall; never disable the firewall globally.
@@ -103,7 +103,7 @@ If you want read-only monitoring over 4G/5G away from your LAN, you can run the 
 
 - **Relay deployment (Docker Compose, Caddy/Nginx, systemd)**: [deploy/relay/README.md](deploy/relay/README.md)
 - **Manual setup & rollback guide**: [docs/manual-setup-guide.md](docs/manual-setup-guide.md)
-- **Migrating from manual `v0.10.x` CLI/LaunchAgent installs**: Open desktop **Settings → Legacy Migration** to preview a backup plan, cleanly stop and detach the old LaunchAgent, copy your remote profile and pending queue without dual-sending, and roll back at any time if needed.
+- **Migrating from manual `v0.10.x` CLI/LaunchAgent installs**: Open desktop **Settings → Legacy Migration** to preview a backup plan, cleanly stop and detach the managed LaunchAgent, retire legacy `collector.hook_cli` entries targeting the legacy outbox, and copy your remote profile and pending queue with rollback support (note: manual foreground scripts restarted outside launchd cannot be blocked externally).
 - **Uninstalling cleanly on macOS / Windows**: First click **Disable Hooks & Clean Background Config** inside desktop Settings before dragging `AgentMonitor.app` to Trash (macOS) or running the Windows uninstaller; user history and backups are preserved by default unless you choose to remove them.
 
 ---

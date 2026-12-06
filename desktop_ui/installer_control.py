@@ -1,4 +1,6 @@
-"""Ask the configured local core to finish before a Windows upgrade."""
+"""Installer/uninstaller lifecycle control: graceful stop and ownership-checked cleanup."""
+from pathlib import Path
+import sys
 import time
 
 from desktop_ui.ipc_transport import Endpoint, read_runtime, request
@@ -24,3 +26,32 @@ def stop_running_core() -> int:
             return 0
         time.sleep(0.1)
     return 1
+
+
+def uninstall_cleanup() -> int:
+    """Remove only AgentMonitor-owned hooks and autostart; return non-zero on conflict."""
+    data_dir = user_data_dir()
+    try:
+        runtime = read_runtime(data_dir)
+    except (OSError, ValueError):
+        runtime = None
+    if runtime is not None and is_pid_alive(runtime.pid):
+        res = request(runtime, Endpoint.UNINSTALL_CLEANUP)
+        if res.error is None:
+            return 0
+        if res.error.code != "ipc_unavailable":
+            return 1
+    try:
+        from desktop_runtime.agent_manager import AgentManager
+        from platform_adapters.autostart import AutostartManager
+
+        helper = Path(sys.executable).with_name(
+            "agent-monitor-hook.exe" if sys.platform == "win32" else "agent-monitor-hook"
+        )
+        manager = AgentManager(data_dir, helper, data_dir / "runtime-state.json")
+        statuses = manager.cleanup_all()
+        conflict = any(item.get("status") == "error" for item in statuses.values())
+        AutostartManager(sys.executable).disable()
+        return 1 if conflict else 0
+    except Exception:
+        return 1

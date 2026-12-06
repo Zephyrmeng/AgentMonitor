@@ -94,7 +94,17 @@ def helper_args(executable, env):
     return command
 
 
-def hook_command(args, state_file, source, platform):
+def windows_powershell(env=None):
+    source = env if env is not None else os.environ
+    root = (source.get("SystemRoot") or source.get("SYSTEMROOT")
+            or os.environ.get("SystemRoot") or r"C:\Windows")
+    root = str(root).rstrip("\\/")
+    if not re.match(r"^[A-Za-z]:\\", root):
+        root = r"C:\Windows"
+    return root + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def hook_command(args, state_file, source, platform, env=None):
     args = [*args, "--source", source, "--state", str(state_file)]
     if platform != "win32":
         return shlex.join(args) + " 2>/dev/null || printf '{}\\n'"
@@ -116,7 +126,8 @@ def hook_command(args, state_file, source, platform):
         "} catch { Write-Output '{}' }"
     )
     encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
-    return f"powershell.exe -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand {encoded}"
+    ps = windows_powershell(env)
+    return f'"{ps}" -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand {encoded}'
 
 
 def expected_groups(agent, command):

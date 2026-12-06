@@ -20,7 +20,8 @@ from platform_adapters.secrets import SecretStore, _private_directory
 from ._agent_hooks import digest, json_bytes
 from ._legacy_install import (
     FILES, OUTBOX, SERVICE, LegacyLaunchAgent, MigrationConflict, assert_no_manual_sender, delivery_lock,
-    private_file, read_file, regular_file, sqlite_snapshot,
+    pending_queue_count, private_file, read_file, regular_file, restore_legacy_hooks, retire_legacy_hooks,
+    sqlite_snapshot, validate_legacy_hook_restore,
 )
 from .profiles import (
     Profile, ProfileStore, _json_object, _read_json, current_core_lease,
@@ -46,13 +47,13 @@ class MigrationManager:
         self.store = ProfileStore(self.data_dir)
         self.secrets = secret_store if secret_store is not None else SecretStore(self.data_dir)
         self.platform = platform or sys.platform
-        env = os.environ if env is None else env
+        self.env = dict(os.environ if env is None else env)
         home_key = "USERPROFILE" if self.platform == "win32" else "HOME"
-        home = Path(home_dir or env.get(home_key) or Path.home()).resolve()
-        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local").resolve()
-        self.legacy = (local if self.platform == "win32" else home / "Library/Application Support") / "AgentMonitor-P0"
+        self.home = Path(home_dir or self.env.get(home_key) or Path.home()).resolve()
+        local = Path(self.env.get("LOCALAPPDATA") or self.home / "AppData/Local").resolve()
+        self.legacy = (local if self.platform == "win32" else self.home / "Library/Application Support") / "AgentMonitor-P0"
         self.launch_agent = (
-            LegacyLaunchAgent(home / "Library/LaunchAgents" / f"{SERVICE}.plist", self.legacy, command_runner)
+            LegacyLaunchAgent(self.home / "Library/LaunchAgents" / f"{SERVICE}.plist", self.legacy, command_runner)
             if self.platform == "darwin" else None
         )
         self.run = command_runner
@@ -77,7 +78,8 @@ class MigrationManager:
         status = detection["migration"]
         steps = [
             "Create a private backup of legacy configuration, credentials and the unacknowledged SQLite queue.",
-            "Verify and detach the managed LaunchAgent, or verify the manually stopped legacy sender.",
+            "Verify and detach the managed LaunchAgent, or verify the manually stopped legacy sender (note: manual foreground relaunches cannot be blocked externally).",
+            "Back up and retire legacy collector.hook_cli entries targeting the legacy outbox so dual capture does not continue.",
             "Copy the workspace mapping and stage credentials in the current user's secure store.",
             "Import a consistent queue into a new REMOTE profile. Select that profile separately to send.",
             "Preserve legacy data for rollback. Enable the desktop hooks for new activity.",
@@ -111,7 +113,7 @@ class MigrationManager:
             self.launch_agent.verify() if self.launch_agent else (None, None, False, None)
         )
         if launch is None:
-            assert_no_manual_sender(self.legacy, self.platform, self.run)
+            assert_no_manual_sender(self.legacy, self.platform, self.run, self.env)
             if not confirmed:
                 raise MigrationConflict("Stop the manual legacy sender, disable any login registration, and confirm.")
         files = {"mapping.json": read_file(self.legacy / "mapping.json"),
@@ -191,13 +193,17 @@ class MigrationManager:
                       "launch_agent_loaded": setup.was_loaded, "launch_agent_saved": setup.plist is not None,
                       "launch_agent_digest": digest(setup.plist), "mapping_before": digest(before),
                       "mapping_after": digest(copied), "legacy_dir": str(self.legacy),
-                      "viewer_saved": setup.viewer is not None}
+                      "viewer_saved": setup.viewer is not None, "retired_legacy_hooks": []}
             self._backup(bundle, setup, before, record)
             atomic_write(self.journal, json_bytes(record))
             try:
                 if setup.plist is not None:
                     self.launch_agent.detach(setup.plist, setup.was_loaded, setup.installer_manifest)
-                assert_no_manual_sender(self.legacy, self.platform, self.run)
+                assert_no_manual_sender(self.legacy, self.platform, self.run, self.env)
+                retired = retire_legacy_hooks(self.home, self.env, self.legacy, bundle)
+                if retired:
+                    record["retired_legacy_hooks"] = retired
+                    atomic_write(self.journal, json_bytes(record))
                 if regular_file(self.legacy / OUTBOX):
                     # Copy only after legacy ACKs have stopped, and keep the pre-cutover snapshot too.
                     cutover = bundle / "cutover-outbox.sqlite"
@@ -255,7 +261,7 @@ class MigrationManager:
                 raise MigrationConflict("This migrated profile is unavailable. Finish migration or rollback.")
             if record["launch_agent_saved"]:
                 self.launch_agent.assert_detached()
-            assert_no_manual_sender(self.legacy, self.platform, self.run)
+            assert_no_manual_sender(self.legacy, self.platform, self.run, self.env)
 
     def rollback(self):
         with ProcessLock(self.data_dir / "migration.lock"), self._idle_delivery():
@@ -281,6 +287,12 @@ class MigrationManager:
             if original is None or digest(original) != record["launch_agent_digest"]:
                 raise MigrationConflict("The backed-up LaunchAgent plist is missing or damaged.")
             self.launch_agent.validate_restore(original)
+        retired_hooks = record.get("retired_legacy_hooks") or []
+        validate_legacy_hook_restore(bundle, retired_hooks)
+        if record["phase"] == "applied" and pending_queue_count(queue) > 0:
+            raise MigrationConflict(
+                "Migrated profile still has unacknowledged events. Drain or clear them before rolling back."
+            )
         with routing_lock(self.state_path):
             self._require_stopped()
             current = digest(read_file(self.mapping))
@@ -308,6 +320,7 @@ class MigrationManager:
             self.secrets.delete(f"viewer-{profile_id}")
         if original is not None:
             self.launch_agent.restore(original, record["launch_agent_loaded"])
+        restore_legacy_hooks(bundle, retired_hooks)
         record["phase"] = "rolled_back"
         record["preserved_outbox"] = queue.is_file()
         atomic_write(self.journal, json_bytes(record))

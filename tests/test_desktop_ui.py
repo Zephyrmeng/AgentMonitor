@@ -414,3 +414,69 @@ def test_legacy_migration_requires_preview_and_uses_reviewed_plan(window, ipc_se
         QMessageBox.StandardButton.Yes).click()
     eventually(lambda: routes(calls)["migration/rollback"] == 1 and not window._busy)
     assert ("POST", "migration/rollback", {"migration_id": "migration-test"}) in calls
+
+
+def test_supervisor_reattaches_surviving_core_and_shuts_it_down(app, tmp_path):
+    """After a GUI crash, a reopened GUI reattaches to the surviving core instead of stranding Stop/Quit."""
+    release = tmp_path / "release-survivor"
+    survivor = subprocess.Popen(
+        [sys.executable, "-c",
+         "from pathlib import Path; import sys, time\n"
+         "p = Path(sys.argv[1])\n"
+         "while not p.exists(): time.sleep(0.02)", str(release)],
+    )
+    seen = []
+
+    class SurvivorHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(("GET", self.path))
+            body = json.dumps({"core_pid": survivor.pid}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            seen.append(("POST", self.path))
+            if self.path == "/ipc/v1/shutdown":
+                release.touch()
+                survivor.wait(timeout=2)
+            body = json.dumps({"shutdown": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", 0), SurvivorHandler) as srv:
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                (tmp_path / "ipc-runtime.json").write_text(json.dumps({
+                    "port": srv.server_port, "bearer": "survive-secret",
+                    "launch_id": "surviving-core", "pid": survivor.pid, "version": "0.11.0",
+                }), encoding="utf-8")
+                # Command exits non-zero if launched, proving supervisor attached instead of spawning a duplicate.
+                supervisor = CoreProcessSupervisor(tmp_path, [sys.executable, "-c", "import sys; sys.exit(99)"])
+                states, finished = [], []
+                supervisor.state_changed.connect(states.append)
+                supervisor.finished.connect(lambda: finished.append(True))
+                supervisor.start()
+                try:
+                    eventually(lambda: any(s.phase == "ready" and s.runtime and s.runtime.pid == survivor.pid
+                                           for s in states))
+                finally:
+                    supervisor.shutdown()
+                    eventually(lambda: finished)
+                assert ("POST", "/ipc/v1/shutdown") in seen
+                assert survivor.wait(timeout=5) == 0
+            finally:
+                srv.shutdown()
+    finally:
+        release.touch()
+        if survivor.poll() is None:
+            survivor.kill()
+            survivor.wait(timeout=2)

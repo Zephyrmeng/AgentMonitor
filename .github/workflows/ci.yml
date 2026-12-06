@@ -242,6 +242,7 @@ jobs:
           path: |
             dist/AgentMonitor-*-windows-x64-setup.exe
             dist/AgentMonitor-*-windows-x64-portable.zip
+            dist/LGPL_CORRESPONDING_SOURCES.txt
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -274,5 +275,6 @@ jobs:
           path: |
             dist/AgentMonitor-*-macos-arm64.dmg
             dist/macos-signature.txt
+            dist/LGPL_CORRESPONDING_SOURCES.txt
             dist/SHA256SUMS.txt
           if-no-files-found: error

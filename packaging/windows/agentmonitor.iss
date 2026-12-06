@@ -39,6 +39,20 @@ Filename: "{app}\AgentMonitor.exe"; Description: "Open AgentMonitor"; Flags: pos
 [Code]
 var
   RemoveUserData: Boolean;
+  HookCleanupOk: Boolean;
+
+function RunUninstallCleanup(): Boolean;
+var
+  ProgramPath: String;
+  ExitCode: Integer;
+begin
+  ProgramPath := ExpandConstant('{app}\AgentMonitor.exe');
+  Result := not FileExists(ProgramPath);
+  if not Result then
+    if Exec(ProgramPath, '--uninstall-cleanup', ExtractFileDir(ProgramPath),
+            SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+      Result := ExitCode = 0;
+end;
 
 function StopRunningAgentMonitor(): Boolean;
 var
@@ -165,25 +179,46 @@ end;
 function InitializeUninstall(): Boolean;
 begin
   RemoveUserData := False;
+  HookCleanupOk := False;
+  // Confirm before stopping the running core so cancelling leaves monitoring active.
+  if UninstallSilent then
+    Result := True
+  else
+    Result := ConfirmUninstallOptions();
+  if not Result then
+    Exit;
+  HookCleanupOk := RunUninstallCleanup();
   Result := StopRunningAgentMonitor();
   if Result then
     Result := WaitForBundleUnlock();
   if not Result then
     SuppressibleMsgBox('Quit AgentMonitor from the system tray before uninstalling.',
                        mbError, MB_OK, IDOK);
-  // Silent uninstall always preserves user data.
-  if Result and not UninstallSilent then
-    Result := ConfirmUninstallOptions();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  DataDir: String;
+  DataDir, ManifestPath, SavedManifest: String;
 begin
   if (CurUninstallStep = usPostUninstall) and RemoveUserData then
   begin
     DataDir := ExpandConstant('{localappdata}\AgentMonitor');
+    ManifestPath := AddBackslash(DataDir) + 'managed-hooks.json';
+    SavedManifest := '';
+    if (not HookCleanupOk) and FileExists(ManifestPath) then
+    begin
+      SavedManifest := ExpandConstant('{tmp}\agentmonitor-managed-hooks-preserve.json');
+      FileCopy(ManifestPath, SavedManifest, False);
+    end;
     if DirExists(DataDir) and not DelTree(DataDir, True, True, True) then
       MsgBox('Some AgentMonitor user files could not be removed.', mbError, MB_OK);
+    if (SavedManifest <> '') and FileExists(SavedManifest) then
+    begin
+      ForceDirectories(DataDir);
+      FileCopy(SavedManifest, ManifestPath, False);
+      DeleteFile(SavedManifest);
+      MsgBox('One or more agent hook entries could not be removed automatically. managed-hooks.json was preserved so you can review and clean them safely.',
+             mbInformation, MB_OK);
+    end;
   end;
 end;

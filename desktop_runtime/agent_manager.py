@@ -121,7 +121,7 @@ class AgentManager:
                 groups = hook_groups(doc, agent)
                 if not installed and not owned:
                     return self._inactive(agent, installed)
-                command = hook_command(self.helper, self.state_file, SOURCES[agent], self.platform)
+                command = hook_command(self.helper, self.state_file, SOURCES[agent], self.platform, self.env)
                 desired = expected_groups(agent, command)
                 missing = self._inspect(agent, path, groups, record)
                 if action == "disable":
@@ -163,9 +163,12 @@ class AgentManager:
                 # Only current managed hooks can prove a new registration is functioning.
                 if signal and self._timestamp(signal) < self._timestamp(record["registered_at"]):
                     signal, recent = None, False
-                if agent == "codex" and not trusted(path, record["slots"]) and not recent:
-                    return self._status(agent, installed, "awaiting_trust", "Codex hooks are registered.",
-                                        "Review and trust Agent Monitor in /hooks or Settings → Hooks.", owned=True)
+                if agent == "codex" and not trusted(path, record["slots"]):
+                    detail = ("Recent Codex signal observed, but not all managed hooks are trusted."
+                              if recent else "Codex hooks are registered.")
+                    return self._status(agent, installed, "awaiting_trust", detail,
+                                        "Review and trust Agent Monitor in /hooks or Settings → Hooks.",
+                                        owned=True, signal=signal)
                 return self._status(agent, installed, "connected_active" if recent else "connected_idle",
                                     "Recent agent signal observed." if recent else "Hook configuration verified.",
                                     owned=True, signal=signal)

@@ -134,14 +134,14 @@ def test_windows_command_and_userprofile_resolution(tmp_path, agent_home):
     _json(directory / "settings.json", {})
     manager = AgentManager(tmp_path / "data", [helper, "--hook-helper"], state, platform="win32",
                            env={"USERPROFILE": str(home), "CLAUDE_CONFIG_DIR": "%USERPROFILE%/自定义 settings",
-                                "PATH": ""})
+                                "SystemRoot": r"C:\Windows", "PATH": ""})
     status = manager.enable("claude")
     assert status["config_path"] == str(directory / "settings.json")
     assert status["status"] == "connected_idle"
     command = _read(manager.manifest)["agents"]["claude"]["command"]
     argv = command.split()
     assert argv[:8] == [
-        "powershell.exe", "-NoProfile", "-NonInteractive",
+        r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"', "-NoProfile", "-NonInteractive",
         "-InputFormat", "Text", "-OutputFormat", "Text", "-EncodedCommand",
     ]
     script = base64.b64decode(argv[-1]).decode("utf-16-le")
@@ -151,6 +151,21 @@ def test_windows_command_and_userprofile_resolution(tmp_path, agent_home):
     assert "[Console]::In.ReadBlock(" in script
     assert "2>$null; if ($LASTEXITCODE -ne 0)" in script
     assert "Write-Output '{}'" in script
+
+
+def test_codex_partial_untrusted_slots_stay_awaiting_trust_even_with_recent_signal(tmp_path, agent_home):
+    home, helper, state = agent_home
+    path = home / ".codex/hooks.json"
+    _json(path, {"hooks": {}})
+    signal_at = [None]
+    manager = AgentManager(tmp_path / "data", helper, state, home_dir=home, env={"PATH": ""},
+                           platform="test", last_signal=lambda _: (signal_at[0], bool(signal_at[0])))
+    assert manager.enable("codex")["status"] == "awaiting_trust"
+    signal_at[0] = datetime.now(timezone.utc).isoformat()
+    checked = manager.check("codex")
+    assert checked["status"] == "awaiting_trust"
+    assert checked["last_signal_at"] == signal_at[0]
+    assert "not all managed hooks are trusted" in checked["detail"]
 
 
 def test_codex_preserves_later_group_slot_and_refuses_unowned_duplicate(tmp_path, agent_home):
@@ -182,7 +197,8 @@ class _LegacyCommands:
         self.calls = []
 
     def __call__(self, argv, **_):
-        assert argv[0] in ("/bin/launchctl", "/bin/ps", "powershell.exe")
+        assert (argv[0] in ("/bin/launchctl", "/bin/ps")
+                or argv[0].lower().endswith(r"\windowspowershell\v1.0\powershell.exe")), argv[0]
         self.calls.append(argv[1])
         operation = argv[1]
         if operation == "print":
@@ -260,8 +276,14 @@ def test_migration_plan_apply_rollback_without_shared_queue(tmp_path, platform):
     assert plan["can_apply"] and len(plan["steps"]) >= 4
     assert not manager.journal.exists()
     assert "bootout" not in commands.calls and manager.store.list_profiles() == []
+    # Install a legacy hook pointing to legacy outbox alongside an unrelated user hook.
+    claude_cfg = manager.home / ".claude/settings.json"
+    unrelated = {"hooks": [{"type": "command", "command": "echo keep-me"}]}
+    legacy_hook = {"hooks": [{"type": "command", "command": f"python -m collector.hook_cli claude_code {legacy / 'outbox.sqlite'}"}]}
+    _json(claude_cfg, {"hooks": {"SessionStart": [unrelated, legacy_hook]}})
     result = manager.apply(confirm_manual_stopped=platform == "win32", plan_id=plan["plan_id"])
     assert result["applied"] and result["phase"] == "applied"
+    assert _read(claude_cfg)["hooks"]["SessionStart"] == [unrelated]
     assert not plist.exists()
     if loaded:
         assert not commands.loaded
@@ -279,6 +301,11 @@ def test_migration_plan_apply_rollback_without_shared_queue(tmp_path, platform):
         assert (bundle / "relay-write.secret").stat().st_mode & 0o777 == 0o600
     queue_path = manager._queue(profile.profile_id)
     assert queue_path != legacy / "outbox.sqlite"
+    # Rollback must refuse to strand unacknowledged events while the migrated queue is non-empty.
+    with pytest.raises(MigrationConflict, match="unacknowledged events"):
+        manager.rollback()
+    assert manager.store.get(profile.profile_id) is not None
+    assert secrets.load(profile.cred_ref) == "test-collector-only"
     with Outbox(queue_path) as queue:
         assert queue.retry_state() == (0, 0)
         assert queue.peek_batch(64)[0] == [pending]
@@ -287,6 +314,7 @@ def test_migration_plan_apply_rollback_without_shared_queue(tmp_path, platform):
         assert queue.peek_batch(64)[0] == [pending]
     assert manager.rollback()["rolled_back"]
     assert manager.rollback()["rolled_back"]
+    assert _read(claude_cfg)["hooks"]["SessionStart"] == [unrelated, legacy_hook]
     assert _read(manager.mapping) == {"workspaces": {}}
     assert manager.store.list_profiles() == []
     assert secrets.load(profile.cred_ref) is None
@@ -348,6 +376,9 @@ def test_migration_stale_plan_and_rollback_conflict_leave_original_state(tmp_pat
     assert commands.loaded and plist.is_file()
     assert not manager.journal.exists()
     result = manager.apply(plan_id=manager.plan()["plan_id"])
+    with Outbox(manager._queue(result["profile_id"])) as queue:
+        pending_rows, _ = queue.peek_batch(64)
+        queue.acknowledge_many([row["event_id"] for row in pending_rows])
     _json(manager.mapping, {"workspaces": {"edited": True}})
     with pytest.raises(MigrationConflict, match="edited after migration"):
         manager.rollback()

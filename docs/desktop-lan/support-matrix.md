@@ -16,7 +16,7 @@ This document tracks exact platform support, packaging layout, agent onboarding 
 
 | Agent | Config Path Resolution | macOS Behavior | Windows Behavior | Trust & Policy Boundaries |
 | --- | --- | --- | --- | --- |
-| **Codex CLI / Desktop** | `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) | Packaged `agent-monitor-hook` shell command with `2>/dev/null \|\| printf '{}\n'` | PowerShell `-NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand` UTF-8 wrapper invoking packaged `agent-monitor-hook.exe` | Desktop app never writes `trusted_hash` into `config.toml`; reports `awaiting_trust` until the user trusts the hook in Codex `/hooks` or Settings → Hooks |
+| **Codex CLI / Desktop** | `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) | Packaged `agent-monitor-hook` shell command with `2>/dev/null \|\| printf '{}\n'` | Trusted `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` `-NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand` UTF-8 wrapper invoking packaged `agent-monitor-hook.exe` | Desktop app never writes `trusted_hash` into `config.toml`; reports `awaiting_trust` whenever any managed slot lacks trust verification (even if partial events arrive) |
 | **Claude Code** | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`) | Same packaged helper with neutral `{}` fallback | Same PowerShell UTF-8 wrapper | Preserves unrelated hooks and settings; surfaces error when `disableAllHooks` or `allowManagedHooksOnly` blocks user hooks |
 | **Antigravity** | `~/.gemini/config/hooks.json` (`agent_monitor_desktop` group) | Same packaged helper with neutral `{}` fallback | Same PowerShell UTF-8 wrapper | Isolates desktop-managed entries in `agent_monitor_desktop` without mutating user-managed hook groups |
 
@@ -31,7 +31,7 @@ This document tracks exact platform support, packaging layout, agent onboarding 
 
 ## 4. Legacy Migration & Uninstall Guarantees
 
-- **Legacy `AgentMonitor-P0` migration**: Previews a plan, creates a `0600` / private-ACL backup bundle (including WAL-consistent SQLite online backup), verifies and detaches only an AgentMonitor-owned LaunchAgent on macOS (or requires manual stop confirmation on Windows), copies queued records into a separate `REMOTE` profile queue, and supports rollback without dual senders.
+- **Legacy `AgentMonitor-P0` migration**: Previews a plan, creates a `0600` / private-ACL backup bundle (including WAL-consistent SQLite online backup), verifies and detaches only an AgentMonitor-owned LaunchAgent on macOS (or requires manual stop confirmation on Windows; manual foreground relaunches outside launchd cannot be blocked externally), retires legacy `collector.hook_cli` entries targeting the legacy outbox, copies queued records into a separate `REMOTE` profile queue, and blocks rollback while desktop-side unacknowledged records remain so pending events are not stranded.
 - **Stop / Quit / Uninstall**:
   - Closing the desktop window minimizes to menu bar / system tray without stopping monitoring.
   - Clicking **Stop Monitoring** or **Quit** sets `collection_enabled = false`, tears down the core lease cleanly, and causes subsequent hook invocations to return `{}` without enqueuing.
