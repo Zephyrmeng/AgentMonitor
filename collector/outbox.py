@@ -1,0 +1,471 @@
+"""Transactional, bounded SQLite FIFO. Network I/O never holds a writer lock."""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import re
+import sqlite3
+from uuid import uuid4
+
+from collector.redactor import UNMAPPED_PROJECT
+from shared.protocol import DISPLAY_FIELDS, TELEMETRY_FIELDS, run_identity, validate_event
+
+# Preserve both sides of waits and all terminal outcomes, including cancellation.
+EVICTABLE = {"collector.heartbeat", "run.observed", "tool.started", "tool.finished",
+             "tool.failed", "run.started", "turn.started", "run.idle"}
+_CORE_IDENTITY = ("source", "run_id", "session_id", "parent_run_id")
+_TERMINAL_EVENTS = {"turn.ended", "run.completed", "run.failed", "turn.failed",
+                    "stop_failure", "run.cancelled"}
+_TERMINAL_STATES = {"turn_ended", "completed", "failed", "cancelled"}
+_HOOK_STATE_BY_KIND = {
+    "run.started": "running", "turn.started": "running", "tool.started": "running",
+    "tool.finished": "running", "tool.failed": "running", "run.observed": "running",
+    "run.idle": "idle", "approval.requested": "approval_requested",
+    "approval.resolved": "running", "reply.requested": "awaiting_reply",
+    "reply.received": "running", "activity.confirmed": "running",
+    "turn.ended": "turn_ended", "run.completed": "completed", "run.failed": "failed",
+    "turn.failed": "failed", "stop_failure": "failed", "run.cancelled": "cancelled",
+}
+_HOOK_SESSION_EXTRA_COLS = (
+    ("last_active_at", "TEXT"),
+    ("state", "TEXT"),
+    ("raw_session_id", "TEXT"),
+)
+_SAFE_RAW_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+def now_utc():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _parse_utc_epoch(value):
+    if not isinstance(value, str) or not value:
+        return None
+    iso = value[:-1] + "+00:00" if value.endswith("Z") else value
+    iso = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), iso)
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+class Outbox:
+    def __init__(self, path, max_queue_size=4096, producer_id="mac-collector", *, timeout=0.15):
+        if type(max_queue_size) is not int or max_queue_size < 1:
+            raise ValueError("Invalid queue capacity")
+        self.capacity = max_queue_size
+        self.producer = producer_id
+        self.epoch = uuid4().hex
+        self.seq = 0
+        self._peek_cache = None
+        self.db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS queue (
+                position INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
+                evictable INTEGER NOT NULL, body TEXT NOT NULL, validated_v1 INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS eviction_order ON queue(evictable, position);
+            CREATE INDEX IF NOT EXISTS heartbeat_eviction_order ON queue(position)
+                WHERE evictable=1 AND
+                      CASE WHEN json_valid(body) THEN json_extract(body,'$.event_type') END='collector.heartbeat';
+            CREATE TABLE IF NOT EXISTS in_flight (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_position INTEGER, size INTEGER);
+            CREATE TABLE IF NOT EXISTS quarantined_queue (
+                position INTEGER NOT NULL, event_id TEXT NOT NULL, body TEXT NOT NULL, reason TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS counts (name TEXT PRIMARY KEY, n INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS hook_sessions (
+                run TEXT PRIMARY KEY, identity TEXT NOT NULL, turn TEXT NOT NULL, closed INTEGER NOT NULL,
+                last_active_at TEXT, state TEXT, raw_session_id TEXT);
+            CREATE TABLE IF NOT EXISTS retry (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER, next_at REAL);
+            INSERT OR IGNORE INTO retry VALUES(1,0,0);
+        """)
+
+        # Old collectors INSERT explicit columns. Their rows, including ones
+        # appended after upgrade, keep the default and are checked on first read.
+        if not self._has_validation_column():
+            with self.transaction():
+                if not self._has_validation_column():
+                    self.db.execute("ALTER TABLE queue ADD COLUMN validated_v1 INTEGER NOT NULL DEFAULT 0")
+        if self._missing_hook_session_columns():
+            with self.transaction():
+                for col, decl in self._missing_hook_session_columns():
+                    self.db.execute(f"ALTER TABLE hook_sessions ADD COLUMN {col} {decl}")
+
+        self.db.execute("""
+            CREATE TRIGGER IF NOT EXISTS revalidate_queue_edit AFTER UPDATE OF body,id ON queue
+            WHEN NEW.validated_v1 != 0 BEGIN
+                UPDATE queue SET validated_v1=0 WHERE position=NEW.position;
+            END
+        """)
+
+    def _has_validation_column(self):
+        return any(row[1] == "validated_v1" for row in self.db.execute("PRAGMA table_info(queue)"))
+
+    def _missing_hook_session_columns(self):
+        existing = {row[1] for row in self.db.execute("PRAGMA table_info(hook_sessions)")}
+        return [(col, decl) for col, decl in _HOOK_SESSION_EXTRA_COLS if col not in existing]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.db.close()
+
+    @contextmanager
+    def transaction(self, *, immediate=True):
+        self.db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def _count(self, name, n=1):
+        self.db.execute("INSERT INTO counts VALUES(?,?) ON CONFLICT(name) DO UPDATE SET n=n+excluded.n",
+                        (name, n))
+
+    def stats(self):
+        return dict(self.db.execute("SELECT name,n FROM counts"))
+
+    def _prepare_event(self, event):
+        validate_event(event)
+        return json.dumps(event, separators=(",", ":"), sort_keys=True)
+
+    def _insert(self, event, body=None):
+        if body is None:
+            body = self._prepare_event(event)
+        existing = self.db.execute("SELECT body FROM queue WHERE id=?", (event["event_id"],)).fetchone()
+        if existing:
+            if existing[0] == body:
+                return True
+            # An old Launcher import may still be queued when the same receipt is
+            # imported after upgrade. Keep the original (possibly in-flight) bytes.
+            if event["producer_id"] == "mac-launcher" and event.get("is_replay"):
+                legacy_payload = {k: v for k, v in event["payload"].items() if k not in DISPLAY_FIELDS}
+                legacy = {**event, "payload": legacy_payload}
+                if existing[0] == json.dumps(legacy, separators=(",", ":"), sort_keys=True):
+                    return True
+            raise ValueError("Conflicting event ID")
+        excess = self.db.execute("SELECT count(*) FROM queue").fetchone()[0] + 1 - self.capacity
+        if excess > 0:
+            flight = self.db.execute("SELECT last_position FROM in_flight").fetchone()
+            protected = flight[0] if flight else 0
+            # A periodic heartbeat must never push a business observation out of
+            # a full queue. Under pressure it may supersede an older heartbeat.
+            if event["event_type"] == "collector.heartbeat":
+                victims = self.db.execute(
+                    "SELECT position FROM queue INDEXED BY heartbeat_eviction_order "
+                    "WHERE evictable=1 AND position>? AND CASE WHEN json_valid(body) THEN "
+                    "json_extract(body,'$.event_type') END='collector.heartbeat' ORDER BY position LIMIT ?",
+                    (protected, excess)
+                ).fetchall()
+            else:
+                victims = self.db.execute(
+                    "SELECT position FROM queue WHERE evictable=1 AND position>? ORDER BY position LIMIT ?",
+                    (protected, excess)
+                ).fetchall()
+            if len(victims) < excess:
+                self._count("rejected_normal" if event["event_type"] in EVICTABLE else "rejected_critical")
+                return False
+            self.db.executemany("DELETE FROM queue WHERE position=?", victims)
+            self._count("evicted_normal", excess)
+        self.db.execute("INSERT INTO queue(id,evictable,body,validated_v1) VALUES(?,?,?,1)",
+                        (event["event_id"], event["event_type"] in EVICTABLE, body))
+        return True
+
+    def enqueue(self, event):
+        """Import a complete envelope without regenerating replay metadata."""
+        body = self._prepare_event(event)
+        with self.transaction():
+            return self._insert(event, body)
+
+    def _make_envelope(self, kind, payload):
+        self.seq += 1
+        return dict(protocol_version=1, event_id=uuid4().hex, producer_id=self.producer,
+                    producer_epoch=self.epoch, seq=self.seq, observed_at=now_utc(),
+                    event_type=kind, payload=payload)
+
+    def _emit(self, kind, payload):
+        event = self._make_envelope(kind, payload)
+        return event if self._insert(event) else None
+
+    def emit(self, kind, payload):
+        event = self._make_envelope(kind, payload)
+        body = self._prepare_event(event)
+        with self.transaction():
+            return event if self._insert(event, body) else None
+
+    def _resolve_hook_payload(self, base_identity, ownership, display, telemetry, clean_raw_sid,
+                              row, kind, turn, request, error, new_turn):
+        ident = base_identity
+        disp = dict(display)
+        telem = dict(telemetry)
+        raw_sid = clean_raw_sid
+        if row:
+            frozen = json.loads(row[0])
+            frozen_id = run_identity(frozen)
+            if frozen_id != ownership:
+                if any(frozen_id[k] != ownership[k] for k in _CORE_IDENTITY):
+                    disp.clear()
+                    telem.clear()
+                    raw_sid = None
+                else:
+                    same_mapped_project = (
+                        frozen_id["project_id"] == ownership["project_id"]
+                        and frozen_id["project_id"] != UNMAPPED_PROJECT
+                    )
+                    unmapped_refinement = (
+                        frozen_id["project_id"] == UNMAPPED_PROJECT
+                        and frozen_id["worktree_id"] in (None, ownership["worktree_id"])
+                    )
+                    same_project = same_mapped_project or unmapped_refinement
+                    if not same_project:
+                        disp.pop("project_name", None)
+                    if (not same_project
+                            or not frozen_id["task_id_confirmed"]
+                            or not ownership["task_id_confirmed"]
+                            or frozen_id["task_id"] != ownership["task_id"]):
+                        disp.pop("task_title", None)
+            ident = frozen
+        if not ident["task_id_confirmed"]:
+            disp.pop("task_title", None)
+        resolved_turn = turn
+        if resolved_turn is None:
+            resolved_turn = uuid4().hex if not row or new_turn or (row[2] and kind == "turn.started") else row[1]
+        payload = dict(ident, **disp, **telem, turn_id=resolved_turn, request_id=request)
+        if error is not None:
+            payload["error_code"] = error
+        return ident, resolved_turn, raw_sid, payload
+
+    def observe_hook(self, identity, kind, *, turn=None, request=None, error=None, new_turn=False,
+                     raw_session_id=None):
+        """Serialize fallback turn boundaries and freeze first-seen identity across CLI calls."""
+        run = identity["run_id"]
+        display = {k: identity[k] for k in DISPLAY_FIELDS if identity.get(k) is not None}
+        if kind in _TERMINAL_EVENTS or kind == "run.idle":
+            telemetry = {}
+        else:
+            telemetry = {k: identity[k] for k in TELEMETRY_FIELDS if identity.get(k) is not None}
+            if "activity" not in telemetry:
+                telemetry.pop("activity_detail", None)
+        clean_raw_sid = (
+            raw_session_id
+            if isinstance(raw_session_id, str) and _SAFE_RAW_SESSION_ID.fullmatch(raw_session_id)
+            else None
+        )
+        ownership = run_identity(identity)
+        base_identity = {**ownership, "capabilities": identity["capabilities"]}
+
+        # Pre-validate and serialize outside the SQLite write lock for the common non-racing path.
+        pre_row = self.db.execute(
+            "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?",
+            (run,),
+        ).fetchone()
+        pre_ident, pre_turn, pre_raw_sid, pre_payload = self._resolve_hook_payload(
+            base_identity, ownership, display, telemetry, clean_raw_sid,
+            pre_row, kind, turn, request, error, new_turn,
+        )
+        pre_event = self._make_envelope(kind, pre_payload)
+        pre_body = self._prepare_event(pre_event)
+
+        with self.transaction():
+            row = self.db.execute(
+                "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?",
+                (run,),
+            ).fetchone()
+            if row == pre_row:
+                ident, resolved_turn, eff_raw_sid = pre_ident, pre_turn, pre_raw_sid
+                event = pre_event if self._insert(pre_event, pre_body) else None
+            else:
+                ident, resolved_turn, eff_raw_sid, payload = self._resolve_hook_payload(
+                    base_identity, ownership, display, telemetry, clean_raw_sid,
+                    row, kind, turn, request, error, new_turn,
+                )
+                rebuilt = dict(pre_event, payload=payload)
+                event = rebuilt if self._insert(rebuilt) else None
+            # Explicit late events keep their own turn, never replace the fallback
+            # binding for a newer turn unless a start boundary was observed.
+            if (event is not None or row) and (not row or resolved_turn == row[1] or kind == "turn.started"):
+                already_closed_same_turn = bool(row and resolved_turn == row[1] and row[2])
+                closed = kind in _TERMINAL_EVENTS or already_closed_same_turn
+                if already_closed_same_turn and kind not in _TERMINAL_EVENTS:
+                    state = row[4] or "turn_ended"
+                else:
+                    state = _HOOK_STATE_BY_KIND.get(kind, row[4] if row and row[4] else "running")
+                active_at = event["observed_at"] if event is not None else now_utc()
+                stored_raw_sid = (row[5] if row and row[5] else eff_raw_sid)
+                self.db.execute(
+                    "INSERT OR REPLACE INTO hook_sessions"
+                    "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
+                    (run, json.dumps(ident), resolved_turn, int(closed), active_at, state, stored_raw_sid),
+                )
+            return event
+
+    def open_codex_sessions(self):
+        """Return currently active non-terminal Codex hook sessions for liveness checks."""
+        rows = self.db.execute(
+            "SELECT run,identity,turn,closed,last_active_at,state,raw_session_id "
+            "FROM hook_sessions WHERE closed=0"
+        ).fetchall()
+        sessions = {}
+        for run_id, raw_identity, turn, closed, last_active_at, state, raw_sid in rows:
+            if closed or state in _TERMINAL_STATES or not last_active_at:
+                continue
+            try:
+                frozen = json.loads(raw_identity)
+            except ValueError:
+                continue
+            source = frozen.get("source") if isinstance(frozen, dict) else None
+            if source not in ("codex_cli", "codex_desktop"):
+                continue
+            sessions[run_id] = {
+                "identity": frozen,
+                "source": source,
+                "session_id": frozen.get("session_id"),
+                "raw_session_id": raw_sid,
+                "turn_id": turn,
+                "closed": False,
+                "work_state": state or "running",
+                "last_seen_at": last_active_at,
+            }
+        return sessions
+
+    def cancel_stale_session(self, run_id, *, cutoff_epoch=None):
+        """Emit run.cancelled for an open Codex session and mark closed if still stale."""
+        with self.transaction():
+            row = self.db.execute(
+                "SELECT identity,turn,closed,last_active_at,state,raw_session_id "
+                "FROM hook_sessions WHERE run=?",
+                (run_id,),
+            ).fetchone()
+            if not row:
+                return None
+            raw_identity, turn, closed, last_active_at, state, raw_sid = row
+            if closed or state in _TERMINAL_STATES:
+                return None
+            if cutoff_epoch is not None:
+                last_ts = _parse_utc_epoch(last_active_at)
+                if last_ts is None or last_ts > cutoff_epoch:
+                    return None
+            try:
+                frozen = json.loads(raw_identity)
+            except ValueError:
+                return None
+            if not isinstance(frozen, dict) or frozen.get("source") not in ("codex_cli", "codex_desktop"):
+                return None
+            payload = dict(frozen, turn_id=turn, request_id=None, activity=None)
+            event = self._emit("run.cancelled", payload)
+            if event is not None:
+                self.db.execute(
+                    "UPDATE hook_sessions SET closed=1, state='cancelled', last_active_at=?, raw_session_id=? "
+                    "WHERE run=?",
+                    (event["observed_at"], raw_sid, run_id),
+                )
+            return event
+
+    def _decode_rows(self, rows):
+        # Decode and check legacy envelopes outside the reservation transaction.
+        events, invalid = [], []
+        for position, eid, body, validated in rows:
+            try:
+                event = json.loads(body)
+                if not validated:
+                    validate_event(event)
+                if event["event_id"] != eid:
+                    raise ValueError("Mismatched queue ID")
+                events.append(event)
+            except (ValueError, RecursionError):
+                invalid.append((position, eid, body))
+        if invalid:
+            with self.transaction():
+                for position, eid, body in invalid:
+                    removed = self.db.execute("DELETE FROM queue WHERE position=? AND id=? AND body=?",
+                                              (position, eid, body)).rowcount
+                    if removed:
+                        self.db.execute("INSERT INTO quarantined_queue VALUES(?,?,?,?)",
+                                        (position, eid, body, "Invalid V1 MonitorEvent"))
+                        self._count("quarantined_invalid")
+                self._refresh_flight()
+            return None  # Re-read the FIFO after quarantine.
+        return events
+
+    def peek(self):
+        while True:
+            rows = self.db.execute("SELECT position,id,body,validated_v1 FROM queue ORDER BY position LIMIT 1").fetchall()
+            events = self._decode_rows(rows)
+            if events is not None:
+                return events[0] if events else None
+
+    def peek_batch(self, limit):
+        """Reserve the FIFO prefix across HTTP, backoff and sender restarts."""
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError("Invalid batch size (expected 1..256)")
+        while True:
+            rows = batch = None
+            with self.transaction(immediate=False):
+                flight = self.db.execute("SELECT last_position,size FROM in_flight").fetchone()
+                if flight:
+                    cand_rows = self.db.execute(
+                        "SELECT position,id,body,validated_v1 FROM queue ORDER BY position LIMIT ?",
+                        (flight[1] + 1,),
+                    ).fetchall()
+                    cand_batch = [row for row in cand_rows if row[0] <= flight[0]]
+                    if cand_batch:
+                        rows, batch = cand_rows, cand_batch
+            if batch is None:
+                with self.transaction():
+                    # An older writer can evict the reserved prefix without updating in_flight.
+                    self._discard_empty_flight()
+                    flight = self.db.execute("SELECT last_position,size FROM in_flight").fetchone()
+                    size = flight[1] if flight else limit
+                    rows = self.db.execute(
+                        "SELECT position,id,body,validated_v1 FROM queue ORDER BY position LIMIT ?", (size + 1,)
+                    ).fetchall()
+                    if flight:
+                        batch = [row for row in rows if row[0] <= flight[0]]
+                    else:
+                        batch = rows[:size]
+                        if batch:
+                            self.db.execute("INSERT INTO in_flight VALUES(1,?,?)", (batch[-1][0], len(batch)))
+            target_rows = rows[:len(batch) + 1]
+            cache_key = tuple(target_rows)
+            if self._peek_cache is not None and self._peek_cache[0] == cache_key:
+                checked = self._peek_cache[1]
+                return list(checked[:len(batch)]), len(checked) > len(batch)
+            # Check the lookahead too: an invalid final row must not advertise
+            # another batch and leave the last real wait waiting for a timeout.
+            checked = self._decode_rows(target_rows)
+            if checked is not None:
+                if all(row[3] for row in target_rows):
+                    self._peek_cache = (cache_key, checked)
+                return list(checked[:len(batch)]), len(checked) > len(batch)
+
+    def _discard_empty_flight(self):
+        self.db.execute("DELETE FROM in_flight WHERE NOT EXISTS "
+                        "(SELECT 1 FROM queue WHERE position <= in_flight.last_position)")
+
+    def _refresh_flight(self):
+        self._discard_empty_flight()
+        # If quarantine or an ID-only ACK removed part of the reserved prefix,
+        # a later INSERT may reuse its tail rowid. Keep only surviving members.
+        self.db.execute("UPDATE in_flight SET (last_position,size) = "
+                        "(SELECT max(position),count(*) FROM queue WHERE position <= in_flight.last_position)")
+
+    def retry_state(self):
+        return self.db.execute("SELECT failures,next_at FROM retry WHERE singleton=1").fetchone()
+
+    def defer(self, deadline, failures):
+        self.db.execute("UPDATE retry SET failures=?,next_at=? WHERE singleton=1", (failures, deadline))
+
+    def acknowledge(self, event_id):
+        self.acknowledge_many([event_id])
+
+    def acknowledge_many(self, event_ids):
+        with self.transaction():
+            self.db.executemany("DELETE FROM queue WHERE id=?", ((eid,) for eid in event_ids))
+            self._refresh_flight()
+            self.defer(0, 0)

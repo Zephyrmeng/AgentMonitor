@@ -1,0 +1,38 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Adaptive icon visible viewport is centered 72x72; scale by 0.67 so optical ratio matches 1:1 preview. -->
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.67" android:scaleY="0.67">
+        <path
+            android:pathData="M54,24.5 A29.5,29.5 0 1,1 54,83.5 A29.5,29.5 0 1,1 54,24.5 Z"
+            android:fillColor="#1D2133" />
+        <path
+            android:pathData="M33.2,50.5 A21.2,21.2 0 0,1 44.2,35.2"
+            android:strokeColor="#58A6FF"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M49.2,33.4 A21.2,21.2 0 0,1 58.8,33.4"
+            android:strokeColor="#F5A54A"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M63.8,35.2 A21.2,21.2 0 0,1 74.8,50.5"
+            android:strokeColor="#4CD08E"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M36.5,56 H44.2 L49.2,44.5 L58.8,66.5 L63.8,56 H71.5"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="3.0"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M48.9,73.9 H59.1"
+            android:strokeColor="#7E8AA4"
+            android:strokeWidth="2.8"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

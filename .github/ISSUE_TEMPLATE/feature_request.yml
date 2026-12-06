@@ -1,0 +1,20 @@
+name: Feature Request
+description: Suggest a strictly read-only enhancement for Agent Monitor
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: "Note: Agent Monitor V1 is **strictly read-only** (no remote approval, denial, or command execution)."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Read-Only Solution
+    validations:
+      required: true

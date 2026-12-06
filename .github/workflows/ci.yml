@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: Hygiene & Static Gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run public export hygiene check
+        run: python3 scripts/check_public_export.py
+
+  python-relay-linux:
+    name: Python Relay & Protocol (Linux ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install relay and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[relay,dev]"
+      - name: Run protocol, relay, pairing & compat tests (3.10+ subset)
+        run: |
+          pytest \
+            tests/test_reducer.py \
+            tests/test_relay.py \
+            tests/test_display_protocol.py \
+            tests/test_v1_forward_compat.py \
+            tests/test_remote_relay_deploy.py \
+            tests/test_pairing.py \
+            tests/test_activity_classifier.py \
+            tests/test_usage_probe.py \
+            tests/test_liveness_probe.py \
+            tests/test_claude_hook_and_installer.py \
+            tests/test_v10_integration.py -q
+      - name: Run Android structure & loopback relay self-check
+        run: python scripts/android_test_harness.py --self-check
+      - name: Validate Docker image build & Compose config (Python 3.12 only)
+        if: matrix.python-version == '3.12'
+        run: |
+          docker build -f deploy/relay/Dockerfile -t agent-monitor-relay:ci .
+          mkdir -p deploy/relay/secrets
+          printf 'amc_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/collector_token.secret
+          printf 'amv_%s\n' "$(openssl rand -hex 24)" > deploy/relay/secrets/viewer_tokens.secret
+          docker compose -f deploy/relay/docker-compose.yml config --quiet
+          rm -rf deploy/relay/secrets
+
+  python-collector-macos:
+    name: Python Full Suite & Packaging (macOS 3.12)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install editable package with relay and dev extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[relay,dev]"
+      - name: Run full pytest suite (including plutil, lsof, jq, TLS E2E)
+        run: pytest tests/ -q
+      - name: Verify non-editable wheel installation & hook enqueue outside checkout
+        run: |
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install --upgrade pip
+          /tmp/wheel-smoke/bin/pip install ".[relay]"
+          cd /tmp
+          /tmp/wheel-smoke/bin/python -c "import shared.protocol as p, relay, collector.hook_installer as hi; assert len(p.ACTIVITY_KINDS) == 8; assert 'events' in hi.load_claude_patch_plan()"
+          /tmp/wheel-smoke/bin/agent-monitor-claude-hooks install --target /tmp/claude-dryrun.json --installed
+          echo '{}' > /tmp/smoke-mapping.json
+          printf '{"hook_event_name":"SessionStart","session_id":"smoke-1","cwd":"/tmp/demo"}\n' | \
+            /tmp/wheel-smoke/bin/python -IB -m collector.hook_cli claude_code /tmp/smoke-outbox.sqlite /tmp/smoke-mapping.json
+          /tmp/wheel-smoke/bin/python - <<'PY'
+          from collector.outbox import Outbox
+          with Outbox('/tmp/smoke-outbox.sqlite') as q:
+              ev = q.peek()
+              assert ev is not None and ev['payload']['source'] == 'claude_code', ev
+          PY
+          rm -rf /tmp/wheel-smoke /tmp/claude-dryrun.json /tmp/smoke-mapping.json /tmp/smoke-outbox.sqlite*
+
+  android:
+    name: Android Official-Source Build & Unit Tests (JDK 21 / API 37.2)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Verify Gradle Wrapper JAR SHA-256
+        run: |
+          echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  android/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+      - name: Install Android SDK 37.2 & Build-Tools 36.0.0
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.2" "build-tools;36.0.0" "platform-tools"
+      - name: Run Android unit tests, Debug & Release APK builds
+        run: |
+          ./android/gradlew -p android --no-daemon \
+            :app:checkReleaseAarMetadata \
+            :app:testDebugUnitTest --rerun \
+            :app:assembleDebug \
+            :app:assembleRelease
+      - name: Verify merged Debug & Release APK permissions (exact 9 uses-permission, zero CAMERA)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          python3 - "$SDK_ROOT/build-tools/36.0.0/aapt2" \
+            android/app/build/outputs/apk/debug/app-debug.apk \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk <<'PY'
+          import re, subprocess, sys
+          aapt2, apks = sys.argv[1], sys.argv[2:]
+          expected = {
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.POST_PROMOTED_NOTIFICATIONS",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+              "android.permission.WAKE_LOCK",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+              "dev.agentmonitor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+          }
+          for apk in apks:
+              out = subprocess.check_output([aapt2, "dump", "permissions", apk], text=True)
+              perms = set(re.findall(r"^uses-permission(?:-sdk-23)?: name='([^']+)'", out, re.M))
+              assert "android.permission.CAMERA" not in perms, f"CAMERA forbidden in {apk}"
+              assert perms == expected, f"Permission drift in {apk}: {sorted(perms)}"
+          print("PASS: Debug and Release APKs match exact 9 permissions")
+          PY

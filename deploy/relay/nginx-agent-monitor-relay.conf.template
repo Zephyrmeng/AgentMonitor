@@ -1,0 +1,79 @@
+# Agent Monitor V1 Relay - Nginx HTTPS/WSS Reverse Proxy Template
+#
+# Requirements & Compatibility Notes:
+# 1. Dedicated subdomain at root path "/" (Android RelayConfig rejects subpaths).
+# 2. Do NOT add 301/302 redirects on HTTPS (Android OkHttp & Mac sender do not follow redirects).
+# 3. Replace "monitor.example.com" and certificate paths before enabling.
+# 4. Keep upstream bound to loopback 127.0.0.1:8765 only (do not expose 8765 publicly).
+# 5. Top-level `map` must be placed in an `http {}` include directory (e.g., sites-enabled/ or conf.d/).
+# 6. Nginx >= 1.25.1: replace `listen 443 ssl http2;` with `listen 443 ssl;` + `http2 on;`.
+# 7. If the host has no IPv6 interface, comment out both `listen [::]:...` lines.
+# 8. Never log `$http_authorization` in custom access log formats.
+
+map $http_upgrade $agent_monitor_connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name monitor.example.com;
+
+    # Allow ACME HTTP-01 challenge for Let's Encrypt / Certbot.
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://monitor.example.com$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name monitor.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/monitor.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/monitor.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:AgentMonitorSSL:10m;
+
+    server_tokens off;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    # Reject oversized write payloads early (single batch <= 256 redacted events).
+    client_max_body_size 2m;
+
+    # Live read-only WebSocket stream (Android sends ping every 20s).
+    location = /ws/v1/stream {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $agent_monitor_connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 60s;
+    }
+
+    # REST endpoints (/api/v1/snapshot, /api/v1/events, /api/v1/heartbeat, /api/v1/commands, /healthz).
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 30s;
+        proxy_send_timeout 30s;
+    }
+}

@@ -1,0 +1,329 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent Monitor V1",
+  "description": "read_only_v1 = true. Only observation events and snapshots are wire messages.",
+  "oneOf": [{"$ref": "#/$defs/MonitorEvent"}, {"$ref": "#/$defs/MonitorSnapshot"}],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}(?![\\s\\S])"},
+    "NullableId": {"anyOf": [{"$ref": "#/$defs/Id"}, {"type": "null"}]},
+    "UtcTime": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z(?![\\s\\S])"
+    },
+    "Count": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+    "PositiveInteger": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+    "WorkState": {
+      "enum": [
+        "running",
+        "approval_requested",
+        "awaiting_reply",
+        "idle",
+        "turn_ended",
+        "completed",
+        "failed",
+        "cancelled",
+        "unknown"
+      ]
+    },
+    "LinkHealth": {"enum": ["online", "collector_stale", "relay_disconnected", "unsynced"]},
+    "Source": {"enum": ["codex_cli", "codex_desktop", "antigravity"]},
+    "Capabilities": {
+      "type": "object",
+      "properties": {
+        "approval_wait": {"enum": ["supported", "unsupported", "unknown"]},
+        "parent_relation": {"enum": ["supported", "unsupported", "unknown"]}
+      },
+      "required": ["approval_wait", "parent_relation"],
+      "additionalProperties": false
+    },
+    "ToolErrorCode": {"enum": ["timeout", "nonzero_exit", "denied", "unavailable", "other"]},
+    "RunPayload": {
+      "type": "object",
+      "properties": {
+        "source": {"$ref": "#/$defs/Source"},
+        "project_id": {"$ref": "#/$defs/Id"},
+        "worktree_id": {"$ref": "#/$defs/NullableId"},
+        "task_id": {"$ref": "#/$defs/NullableId"},
+        "task_id_confirmed": {"type": "boolean"},
+        "run_id": {"$ref": "#/$defs/Id"},
+        "parent_run_id": {"$ref": "#/$defs/NullableId"},
+        "session_id": {"$ref": "#/$defs/Id"},
+        "turn_id": {"$ref": "#/$defs/Id"},
+        "request_id": {"$ref": "#/$defs/NullableId"},
+        "capabilities": {"$ref": "#/$defs/Capabilities"},
+        "wait_state": {
+          "enum": ["approval_requested", "awaiting_reply"],
+          "description": "For activity.confirmed only. Without a type, resolve exactly one open wait on the request key or leave all waits unchanged."
+        },
+        "error_code": {"$ref": "#/$defs/ToolErrorCode"}
+      },
+      "required": [
+        "source",
+        "project_id",
+        "worktree_id",
+        "task_id",
+        "task_id_confirmed",
+        "run_id",
+        "parent_run_id",
+        "session_id",
+        "turn_id",
+        "request_id",
+        "capabilities"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"task_id_confirmed": {"const": true}}},
+          "then": {"properties": {"task_id": {"$ref": "#/$defs/Id"}}},
+          "else": {"properties": {"task_id": {"type": "null"}}}
+        }
+      ]
+    },
+    "HeartbeatPayload": {
+      "type": "object",
+      "properties": {"status": {"const": "alive"}},
+      "required": ["status"],
+      "additionalProperties": false
+    },
+    "EventType": {
+      "enum": [
+        "collector.heartbeat",
+        "run.observed",
+        "run.started",
+        "turn.started",
+        "tool.started",
+        "tool.finished",
+        "tool.failed",
+        "run.idle",
+        "approval.requested",
+        "approval.resolved",
+        "reply.requested",
+        "reply.received",
+        "activity.confirmed",
+        "turn.ended",
+        "run.completed",
+        "run.failed",
+        "turn.failed",
+        "stop_failure",
+        "run.cancelled"
+      ]
+    },
+    "MonitorEvent": {
+      "type": "object",
+      "properties": {
+        "protocol_version": {"const": 1},
+        "event_id": {"$ref": "#/$defs/Id"},
+        "producer_id": {"$ref": "#/$defs/Id"},
+        "producer_epoch": {"$ref": "#/$defs/Id"},
+        "seq": {"$ref": "#/$defs/PositiveInteger"},
+        "observed_at": {"$ref": "#/$defs/UtcTime"},
+        "event_type": {"$ref": "#/$defs/EventType"},
+        "is_replay": {"type": "boolean"},
+        "payload": {}
+      },
+      "required": [
+        "protocol_version",
+        "event_id",
+        "producer_id",
+        "producer_epoch",
+        "seq",
+        "observed_at",
+        "event_type",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"event_type": {"const": "collector.heartbeat"}}},
+          "then": {"properties": {"payload": {"$ref": "#/$defs/HeartbeatPayload"}}},
+          "else": {"properties": {"payload": {"$ref": "#/$defs/RunPayload"}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"const": "activity.confirmed"}}},
+          "else": {"properties": {"payload": {"not": {"required": ["wait_state"]}}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"const": "tool.failed"}}},
+          "then": {"properties": {"payload": {"required": ["error_code"]}}},
+          "else": {"properties": {"payload": {"not": {"required": ["error_code"]}}}}
+        }
+      ]
+    },
+    "ToolError": {
+      "type": "object",
+      "properties": {
+        "event_id": {"$ref": "#/$defs/Id"},
+        "observed_at": {"$ref": "#/$defs/UtcTime"},
+        "turn_id": {"$ref": "#/$defs/Id"},
+        "error_code": {"$ref": "#/$defs/ToolErrorCode"}
+      },
+      "required": ["event_id", "observed_at", "turn_id", "error_code"],
+      "additionalProperties": false
+    },
+    "Run": {
+      "type": "object",
+      "properties": {
+        "source": {"$ref": "#/$defs/Source"},
+        "project_id": {"$ref": "#/$defs/Id"},
+        "worktree_id": {"$ref": "#/$defs/NullableId"},
+        "task_id": {"$ref": "#/$defs/NullableId"},
+        "task_id_confirmed": {"type": "boolean"},
+        "run_id": {"$ref": "#/$defs/Id"},
+        "parent_run_id": {"$ref": "#/$defs/NullableId"},
+        "session_id": {"$ref": "#/$defs/Id"},
+        "turn_id": {"$ref": "#/$defs/Id"},
+        "work_state": {"$ref": "#/$defs/WorkState"},
+        "capabilities": {"$ref": "#/$defs/Capabilities"},
+        "last_tool_error": {"anyOf": [{"$ref": "#/$defs/ToolError"}, {"type": "null"}]},
+        "state_observed_at": {"$ref": "#/$defs/UtcTime"}
+      },
+      "required": [
+        "source",
+        "project_id",
+        "worktree_id",
+        "task_id",
+        "task_id_confirmed",
+        "run_id",
+        "parent_run_id",
+        "session_id",
+        "turn_id",
+        "work_state",
+        "capabilities",
+        "last_tool_error",
+        "state_observed_at"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"task_id_confirmed": {"const": true}}},
+          "then": {"properties": {"task_id": {"$ref": "#/$defs/Id"}}},
+          "else": {"properties": {"task_id": {"type": "null"}}}
+        }
+      ]
+    },
+    "PendingItem": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/Id"},
+        "run_id": {"$ref": "#/$defs/Id"},
+        "session_id": {"$ref": "#/$defs/Id"},
+        "turn_id": {"$ref": "#/$defs/Id"},
+        "request_id": {"$ref": "#/$defs/NullableId"},
+        "work_state": {"enum": ["approval_requested", "awaiting_reply"]},
+        "waiting_since": {"$ref": "#/$defs/UtcTime"}
+      },
+      "required": ["project_id", "run_id", "session_id", "turn_id", "request_id", "work_state", "waiting_since"],
+      "additionalProperties": false
+    },
+    "TaskGroup": {
+      "type": "object",
+      "properties": {"task_id": {"$ref": "#/$defs/Id"}, "run_ids": {"type": "array", "items": {"$ref": "#/$defs/Id"}}},
+      "required": ["task_id", "run_ids"],
+      "additionalProperties": false
+    },
+    "SessionGroup": {
+      "type": "object",
+      "properties": {"session_id": {"$ref": "#/$defs/Id"}, "run_ids": {"type": "array", "items": {"$ref": "#/$defs/Id"}}},
+      "required": ["session_id", "run_ids"],
+      "additionalProperties": false
+    },
+    "Project": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/Id"},
+        "tasks": {"type": "array", "items": {"$ref": "#/$defs/TaskGroup"}},
+        "independent_sessions": {"type": "array", "items": {"$ref": "#/$defs/SessionGroup"}}
+      },
+      "required": ["project_id", "tasks", "independent_sessions"],
+      "additionalProperties": false
+    },
+    "CapabilityCounts": {
+      "type": "object",
+      "properties": {
+        "supported": {"$ref": "#/$defs/Count"},
+        "unsupported": {"$ref": "#/$defs/Count"},
+        "unknown": {"$ref": "#/$defs/Count"}
+      },
+      "required": ["supported", "unsupported", "unknown"],
+      "additionalProperties": false
+    },
+    "MonitorSnapshot": {
+      "type": "object",
+      "properties": {
+        "authority_id": {"$ref": "#/$defs/Id"},
+        "protocol_version": {"const": 1},
+        "read_only": {"const": true},
+        "snapshot_version": {"$ref": "#/$defs/PositiveInteger"},
+        "generated_at": {"$ref": "#/$defs/UtcTime"},
+        "mac_last_seen_at": {"anyOf": [{"$ref": "#/$defs/UtcTime"}, {"type": "null"}]},
+        "data_as_of": {"anyOf": [{"$ref": "#/$defs/UtcTime"}, {"type": "null"}]},
+        "cursor_seq": {"$ref": "#/$defs/Count"},
+        "link_health": {"$ref": "#/$defs/LinkHealth"},
+        "summary": {
+          "type": "object",
+          "properties": {
+            "pending_attention_count": {"$ref": "#/$defs/Count"},
+            "running_count": {"$ref": "#/$defs/Count"},
+            "failed_count": {"$ref": "#/$defs/Count"},
+            "recent_ended_count": {"$ref": "#/$defs/Count"},
+            "total_runs": {"$ref": "#/$defs/Count"}
+          },
+          "required": ["pending_attention_count", "running_count", "failed_count", "recent_ended_count", "total_runs"],
+          "additionalProperties": false
+        },
+        "pending_items": {"type": "array", "items": {"$ref": "#/$defs/PendingItem"}},
+        "projects": {"type": "array", "items": {"$ref": "#/$defs/Project"}},
+        "runs": {"type": "array", "items": {"$ref": "#/$defs/Run"}},
+        "capabilities_summary": {
+          "type": "object",
+          "properties": {
+            "approval_wait": {"$ref": "#/$defs/CapabilityCounts"},
+            "parent_relation": {"$ref": "#/$defs/CapabilityCounts"}
+          },
+          "required": ["approval_wait", "parent_relation"],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol_version",
+        "read_only",
+        "snapshot_version",
+        "generated_at",
+        "mac_last_seen_at",
+        "data_as_of",
+        "cursor_seq",
+        "link_health",
+        "summary",
+        "pending_items",
+        "projects",
+        "runs",
+        "capabilities_summary"
+      ],
+      "additionalProperties": false
+    },
+    "FutureCommandRequest": {
+      "type": "object",
+      "properties": {
+        "read_only_v1": {"const": true},
+        "request_id": {"$ref": "#/$defs/Id"},
+        "requested_at": {"$ref": "#/$defs/UtcTime"}
+      },
+      "required": ["read_only_v1", "request_id", "requested_at"],
+      "additionalProperties": false,
+      "description": "Reserved for future negotiation. V1 has no command transport or execution."
+    },
+    "FutureCommandReceipt": {
+      "type": "object",
+      "properties": {
+        "read_only_v1": {"const": true},
+        "request_id": {"$ref": "#/$defs/Id"},
+        "recorded_at": {"$ref": "#/$defs/UtcTime"},
+        "status": {"const": "unsupported"}
+      },
+      "required": ["read_only_v1", "request_id", "recorded_at", "status"],
+      "additionalProperties": false,
+      "description": "Reserved for future negotiation. V1 has no command transport or execution."
+    }
+  }
+}

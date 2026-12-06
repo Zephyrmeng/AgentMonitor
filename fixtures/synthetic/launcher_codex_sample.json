@@ -1,0 +1,107 @@
+[
+  {
+    "protocol_version": 1,
+    "event_id": "event-10000000000000000000000000000001",
+    "producer_id": "mac-launcher",
+    "producer_epoch": "epoch-10000000000000000000000000000001",
+    "seq": 1,
+    "observed_at": "2026-06-01T08:00:00Z",
+    "is_replay": true,
+    "event_type": "run.started",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-demo-app",
+      "worktree_id": "wt-sample-01",
+      "task_id": "task-demo-01",
+      "task_id_confirmed": true,
+      "run_id": "demo-codex-01",
+      "parent_run_id": "orchestrator-main",
+      "session_id": "session-10000000000000000000000000000001",
+      "turn_id": "turn-10000000000000000000000000000001",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "unknown",
+        "parent_relation": "supported"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "event-10000000000000000000000000000002",
+    "producer_id": "mac-launcher",
+    "producer_epoch": "epoch-10000000000000000000000000000001",
+    "seq": 2,
+    "observed_at": "2026-06-01T08:00:02Z",
+    "is_replay": true,
+    "event_type": "tool.failed",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-demo-app",
+      "worktree_id": "wt-sample-01",
+      "task_id": "task-demo-01",
+      "task_id_confirmed": true,
+      "run_id": "demo-codex-01",
+      "parent_run_id": "orchestrator-main",
+      "session_id": "session-10000000000000000000000000000001",
+      "turn_id": "turn-10000000000000000000000000000001",
+      "request_id": null,
+      "error_code": "nonzero_exit",
+      "capabilities": {
+        "approval_wait": "unknown",
+        "parent_relation": "supported"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "event-10000000000000000000000000000003",
+    "producer_id": "mac-launcher",
+    "producer_epoch": "epoch-10000000000000000000000000000001",
+    "seq": 3,
+    "observed_at": "2026-06-01T08:00:05Z",
+    "is_replay": true,
+    "event_type": "turn.ended",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-demo-app",
+      "worktree_id": "wt-sample-01",
+      "task_id": "task-demo-01",
+      "task_id_confirmed": true,
+      "run_id": "demo-codex-01",
+      "parent_run_id": "orchestrator-main",
+      "session_id": "session-10000000000000000000000000000001",
+      "turn_id": "turn-10000000000000000000000000000001",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "unknown",
+        "parent_relation": "supported"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "event-10000000000000000000000000000004",
+    "producer_id": "mac-launcher",
+    "producer_epoch": "epoch-10000000000000000000000000000001",
+    "seq": 4,
+    "observed_at": "2026-06-01T08:00:06Z",
+    "is_replay": true,
+    "event_type": "run.completed",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-demo-app",
+      "worktree_id": "wt-sample-01",
+      "task_id": "task-demo-01",
+      "task_id_confirmed": true,
+      "run_id": "demo-codex-01",
+      "parent_run_id": "orchestrator-main",
+      "session_id": "session-10000000000000000000000000000001",
+      "turn_id": "turn-10000000000000000000000000000001",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "unknown",
+        "parent_relation": "supported"
+      }
+    }
+  }
+]

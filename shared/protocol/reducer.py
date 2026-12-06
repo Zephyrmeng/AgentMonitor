@@ -1,0 +1,459 @@
+"""Single-writer reference projection for the read-only Agent Monitor V1 wire format."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from .telemetry import (
+    DISPLAY_FIELDS,
+    TELEMETRY_FIELDS,
+    _DEFS,
+    _parse_iso_utc,
+    _utc,
+    _valid,
+    _validate,
+    _wire_time,
+    validate_event,
+)
+
+_TERMINAL = {
+    "turn.ended": "turn_ended", "run.completed": "completed",
+    "run.failed": "failed", "turn.failed": "failed", "stop_failure": "failed",
+    "run.cancelled": "cancelled",
+}
+_ACTIVITY = {
+    "run.started": "running", "turn.started": "running", "tool.started": "running",
+    "tool.finished": "running", "tool.failed": "running", "run.idle": "idle",
+}
+_WAIT = {"approval.requested": "approval_requested", "reply.requested": "awaiting_reply"}
+_RESOLVES = {
+    "approval.resolved": ("approval_requested",), "reply.received": ("awaiting_reply",),
+    "activity.confirmed": (),  # Selected from the explicit type or the open requests.
+}
+_CRITICAL = set(_WAIT) | (set(_TERMINAL) - {"run.cancelled"})
+_IDENTITY = ("source", "project_id", "worktree_id", "task_id", "task_id_confirmed",
+             "run_id", "parent_run_id", "session_id")
+
+
+def run_identity(payload):
+    """Return the immutable V1 ownership fields, independent of display metadata."""
+    return {key: payload[key] for key in _IDENTITY}
+
+
+def binding_turn(payload):
+    """A collector cannot use a conflicting run identity as evidence for closing a wait."""
+    return (*(payload[key] for key in _IDENTITY), payload["turn_id"])
+
+
+def requested_wait(event):
+    return _WAIT.get(event["event_type"])
+
+
+def wait_effects(event, terminal, open_states):
+    """Return the accepted terminal transition and types closed at this exact request key."""
+    kind, payload = event["event_type"], event["payload"]
+    if kind in _TERMINAL:
+        target = _TERMINAL[kind]
+        if terminal and (terminal != "turn_ended" or target == "turn_ended"):
+            return None, ()
+        return target, _WAIT.values()
+    if kind == "activity.confirmed":
+        if "wait_state" in payload:
+            return None, (payload["wait_state"],)
+        return None, open_states if len(open_states) == 1 else ()
+    return None, _RESOLVES.get(kind, ())
+
+
+def merge_remote_snapshot(current: dict | None, incoming: dict, received_at, *,
+                          allow_authority_reset=False) -> dict:
+    """Atomically replace a client view; a rejected version preserves its receipt time."""
+    _validate(incoming, "MonitorSnapshot")
+    if current is not None:
+        if current.get("authority_id") != incoming.get("authority_id"):
+            if not allow_authority_reset:
+                return current
+        elif (incoming["snapshot_version"] <= current["snapshot_version"]
+              or incoming["cursor_seq"] < current["cursor_seq"]):
+            return current
+    return {**deepcopy(incoming), "received_at": _wire_time(_utc(received_at))}
+
+
+def link_health(now_utc, mac_last_seen_at, *, relay_connected=True, synced=True,
+                stale_after_seconds=90) -> str:
+    """Client transport overrides freshness of the last observed Mac heartbeat."""
+    now = _utc(now_utc)
+    if not relay_connected:
+        return "relay_disconnected"
+    if not synced or mac_last_seen_at is None:
+        return "unsynced"
+    if now - _utc(mac_last_seen_at) > timedelta(seconds=stale_after_seconds):
+        return "collector_stale"
+    return "online"
+
+
+@dataclass(frozen=True)
+class ApplyResult:
+    """applied describes projection changes; cursor_seq orders unique timeline entries."""
+
+    applied: bool
+    duplicate: bool
+    should_alert: bool
+    alert_level: str
+    cursor_seq: int
+    out_of_order: bool
+
+
+@dataclass(frozen=True)
+class _Stamp:
+    stream: tuple[str, str]
+    seq: int
+    at: datetime
+
+
+@dataclass
+class _Order:
+    """Local sequences fence each stream. Time breaks ties between incomparable streams."""
+
+    seq: dict = field(default_factory=dict)
+    last: _Stamp | None = None
+
+    def allows(self, stamp):
+        if stamp.seq <= self.seq.get(stamp.stream, 0):
+            return False
+        return self.last is None or self.last.stream == stamp.stream or stamp.at > self.last.at
+
+    def record(self, stamp):
+        self.seq[stamp.stream] = stamp.seq
+        self.last = stamp
+
+
+@dataclass
+class _DisplayField:
+    value: str | None = None
+    applied: _Stamp | None = None
+    seen_seq: dict[tuple[str, str], int] = field(default_factory=dict)
+
+    def observe(self, value, stamp, *, group_label):
+        previous = self.seen_seq.get(stamp.stream, 0)
+        self.seen_seq[stamp.stream] = max(previous, stamp.seq)
+        changed = True
+        if self.applied is not None:
+            if stamp.seq <= previous or (stamp.stream != self.applied.stream and stamp.at <= self.applied.at):
+                return False
+            # Refreshing an identical group label can change which run supplies it.
+            changed = self.value != value or (group_label and self.applied.at != stamp.at)
+        self.value, self.applied = value, stamp
+        return changed
+
+
+@dataclass
+class _Turn:
+    retired: bool = False
+    state: str = "unknown"
+    order: _Order = field(default_factory=_Order)
+    state_at: datetime | None = None
+
+    @property
+    def ended(self):
+        return self.state in _TERMINAL.values()
+
+
+def _priority(item):
+    return (item["work_state"] != "approval_requested", _utc(item["waiting_since"]),
+            item["run_id"], item["turn_id"], item["request_id"] or "")
+
+
+class _Run:
+    def __init__(self, payload):
+        self.identity = run_identity(payload)
+        self.display = defaultdict(_DisplayField)
+        self.capabilities = payload["capabilities"].copy()
+        self.current = None
+        self.turns = {}
+        self.order = _Order()
+        self.pending = {}
+        self.resolved = set()
+        self.error_order = _Order()
+        self.last_tool_error = None
+        self.activity = None
+        self.activity_detail = None
+
+    def _clear_telemetry(self) -> bool:
+        if self.activity is None and self.activity_detail is None:
+            return False
+        self.activity = self.activity_detail = None
+        return True
+
+    def apply(self, event, stamp):
+        p = event["payload"]
+        if any(p[k] != v for k, v in self.identity.items()):
+            return False, False
+        changed, alert = self._apply_work(event, stamp)
+        for name in DISPLAY_FIELDS:
+            value = p.get(name)
+            if value is not None and self.display[name].observe(value, stamp, group_label=name != "run_title"):
+                changed = True
+        return changed, alert
+
+    def _apply_work(self, event, stamp):
+        p = event["payload"]
+        kind, tid = event["event_type"], p["turn_id"]
+        if kind == "run.observed" and self.current is not None and tid != self.current:
+            return False, False
+        key = (tid, p["request_id"])
+        if kind in _WAIT and (*key, _WAIT[kind]) in self.resolved:
+            return False, False
+        # A previously seen, superseded turn can never become current again.
+        previous = self.current
+        newer = self.order.allows(stamp)
+        turn = self.turns.setdefault(tid, _Turn())
+        was_ended = turn.ended
+        if self.current is None:
+            self.current = tid
+        elif tid != self.current and not turn.retired and not was_ended and kind not in _RESOLVES:
+            if newer:
+                self.turns[self.current].retired = True
+                self.current = tid
+            else:
+                turn.retired = True
+        switched = previous != self.current
+        active = self.current == tid
+        fresh = turn.order.allows(stamp)
+        advanced = active and newer and fresh
+        if turn.state_at is None:
+            turn.state_at = stamp.at
+
+        changed = False
+        alert = False
+        if switched and self._clear_telemetry():
+            changed = True
+        open_states = [state for state in _WAIT.values() if (*key, state) in self.pending]
+        target, resolves = wait_effects(event, turn.state if was_ended else None, open_states)
+        if kind in _TERMINAL:
+            if target is None:
+                return False, False
+            turn.state, turn.state_at = target, stamp.at
+            if active:
+                self._clear_telemetry()
+            changed = True
+            alert = active and fresh
+        for state in resolves:
+            binding = (*key, state)
+            self.resolved.add(binding)
+            if self.pending.pop(binding, None) is not None:
+                changed = True
+
+        if kind in _WAIT and not turn.ended:
+            state = _WAIT[kind]
+            binding = (*key, state)
+            if binding not in self.pending:
+                self.pending[binding] = {
+                    "project_id": p["project_id"], "run_id": p["run_id"],
+                    "session_id": p["session_id"], "turn_id": tid,
+                    "request_id": p["request_id"], "work_state": state,
+                    "waiting_since": _wire_time(stamp.at),
+                }
+                changed, alert = True, active
+        elif active and not turn.ended and fresh:
+            target = _ACTIVITY.get(kind)
+            if kind in _RESOLVES and changed:
+                target = "running"
+            if target:
+                turn.state, turn.state_at = target, stamp.at
+                changed = True
+
+        if active and not turn.ended and fresh:
+            has_open_wait = any(t == self.current for (t, _, _) in self.pending)
+            if kind == "run.idle" or (turn.state == "idle" and not has_open_wait):
+                if self._clear_telemetry():
+                    changed = True
+            elif any(k in p for k in TELEMETRY_FIELDS):
+                new_act = p["activity"] if "activity" in p else self.activity
+                new_det = p["activity_detail"] if "activity_detail" in p else (
+                    None if "activity" in p else self.activity_detail
+                )
+                if (new_act, new_det) != (self.activity, self.activity_detail):
+                    self.activity, self.activity_detail = new_act, new_det
+                    changed = True
+
+        if kind == "tool.failed" and active and not turn.ended and self.error_order.allows(stamp):
+            self.last_tool_error = {
+                "event_id": event["event_id"], "turn_id": tid, "observed_at": _wire_time(stamp.at),
+                "error_code": p["error_code"],
+            }
+            self.error_order.record(stamp)
+            changed = True
+
+        # Historical and already-resolved observations must not move the active
+        # watermark past a legitimate new turn. Capability-only observations count.
+        observation = kind == "run.observed" and not turn.ended
+        if fresh and (changed or switched or observation):
+            turn.order.record(stamp)
+            if advanced and not was_ended:
+                self.order.record(stamp)
+                if p["capabilities"] != self.capabilities:
+                    self.capabilities = p["capabilities"].copy()
+                    changed = True
+        return changed or switched, alert
+
+    def view(self):
+        turn = self.turns[self.current]
+        state, at = turn.state, turn.state_at
+        if not turn.ended:
+            items = (v for (tid, _, _), v in self.pending.items() if tid == self.current)
+            first = min(items, key=_priority, default=None)
+            if first:
+                state, at = first["work_state"], _utc(first["waiting_since"])
+        labels = {key: item.value for key, item in self.display.items()}
+        telemetry = {
+            key: val for key, val in (("activity", self.activity), ("activity_detail", self.activity_detail))
+            if val is not None
+        }
+        return {**self.identity, **labels, **telemetry, "turn_id": self.current, "work_state": state,
+                "state_observed_at": _wire_time(at), "capabilities": self.capabilities.copy(),
+                "last_tool_error": deepcopy(self.last_tool_error)}
+
+
+class Reducer:
+    """One ordered caller per authority. Persist its event log and snapshot version floor."""
+
+    def __init__(self, *, snapshot_version=0, stale_after_seconds=90, authority_id=None):
+        if authority_id is not None:
+            _validate(authority_id, "Id")
+        self.authority_id = authority_id
+        if not _valid(snapshot_version, _DEFS["Count"]):
+            raise ValueError("Invalid snapshot version floor")
+        if type(stale_after_seconds) is not int or stale_after_seconds < 0:
+            raise ValueError("Invalid heartbeat threshold")
+        self._version = snapshot_version
+        self._stale_after = stale_after_seconds
+        self._runs = {}
+        self._ids = {}
+        self._positions = set()
+        self._high_seq = {}
+        self._timeline = []
+        self._mac_seen = self._data_as_of = None
+        self._usage_summary = None
+        self._usage_stamp = None
+
+    @property
+    def snapshot_version(self):
+        return self._version
+
+    @property
+    def timeline(self):
+        """Detached unique events in relay arrival order, including suppressed history."""
+        return deepcopy(self._timeline)
+
+    def wait_is_pending(self, event):
+        """Check the exact wait binding in the current projection without building a snapshot."""
+        state = _WAIT[event["event_type"]]
+        p = event["payload"]
+        run = self._runs.get(p["run_id"])
+        return (run is not None and run.identity["session_id"] == p["session_id"]
+                and (p["turn_id"], p["request_id"], state) in run.pending)
+
+    def apply_event(self, event: dict, *, is_replay=False) -> ApplyResult:
+        """Ingest one redacted observation. Only live, actionable critical edges alert."""
+        validate_event(event)
+        eid, kind = event["event_id"], event["event_type"]
+        level = "critical" if kind in _CRITICAL else "normal"
+        if eid in self._ids:
+            return ApplyResult(False, True, False, level, self._ids[eid], False)
+
+        stream = event["producer_id"], event["producer_epoch"]
+        seq = event["seq"]
+        at = _utc(event["observed_at"])
+        high = self._high_seq.get(stream, 0)
+        cursor = len(self._timeline) + 1
+        applied = alert = False
+        if (stream, seq) not in self._positions:
+            self._positions.add((stream, seq))
+            self._high_seq[stream] = max(high, seq)
+            if kind == "collector.heartbeat":
+                if self._mac_seen is None or at > self._mac_seen:
+                    self._mac_seen, applied = at, True
+                usage = event["payload"].get("usage_summary")
+                if usage is not None:
+                    usage_stamp = (_utc(usage["captured_at"]), at)
+                    if self._usage_stamp is None or usage_stamp > self._usage_stamp:
+                        self._usage_stamp = usage_stamp
+                        if usage != self._usage_summary:
+                            self._usage_summary = deepcopy(usage)
+                            applied = True
+            else:
+                p = event["payload"]
+                if p["run_id"] not in self._runs:
+                    self._runs[p["run_id"]] = _Run(p)
+                applied, alert = self._runs[p["run_id"]].apply(event, _Stamp(stream, seq, at))
+                if self._data_as_of is None or at > self._data_as_of:
+                    self._data_as_of = at
+
+        replay = bool(is_replay or event.get("is_replay"))
+        result = ApplyResult(applied, False, alert and level == "critical" and not replay,
+                             level, cursor, seq <= high)
+        self._ids[eid] = cursor
+        self._timeline.append({"cursor_seq": cursor, "event": deepcopy(event),
+                               "is_replay": replay, "applied": applied,
+                               "should_alert": result.should_alert})
+        return result
+
+    def _group_label(self, field, run_ids):
+        newest = max((self._runs[r] for r in run_ids if field in self._runs[r].display),
+                     key=lambda r: (r.display[field].applied.at, r.identity["run_id"]),
+                     default=None)
+        return {field: newest.display[field].value} if newest else {}
+
+    def build_snapshot(self, now_utc) -> dict:
+        """Emit a new authoritative version, including heartbeat-only time transitions."""
+        now = _utc(now_utc)
+        runs = [self._runs[k].view() for k in sorted(self._runs)]
+        pending = sorted((deepcopy(v) for r in self._runs.values() for v in r.pending.values()),
+                         key=_priority)
+        groups = defaultdict(lambda: {"run_ids": [], "tasks": defaultdict(list),
+                                      "independent_sessions": defaultdict(list)})
+        counts = {k: dict(supported=0, unsupported=0, unknown=0)
+                  for k in ("approval_wait", "parent_relation")}
+        for run in runs:
+            group = groups[run["project_id"]]
+            group["run_ids"].append(run["run_id"])
+            if run["task_id_confirmed"]:
+                group["tasks"][run["task_id"]].append(run["run_id"])
+            else:
+                group["independent_sessions"][run["session_id"]].append(run["run_id"])
+            for k in counts:
+                counts[k][run["capabilities"][k]] += 1
+        projects = [
+            {"project_id": project,
+             **(self._group_label("project_name", g["run_ids"]) if project != "project-unmapped" else {}),
+             "tasks": [{"task_id": k, "run_ids": v, **self._group_label("task_title", v)}
+                       for k, v in sorted(g["tasks"].items())],
+             "independent_sessions": [{"session_id": k, "run_ids": v}
+                                      for k, v in sorted(g["independent_sessions"].items())]}
+            for project, g in sorted(groups.items())
+        ]
+        summary = {
+            "pending_attention_count": len(pending),
+            "running_count": sum(r["work_state"] == "running" for r in runs),
+            "failed_count": sum(r["work_state"] == "failed" for r in runs),
+            "recent_ended_count": sum(r["work_state"] in _TERMINAL.values()
+                                      and timedelta(0) <= now - _utc(r["state_observed_at"])
+                                      <= timedelta(hours=24) for r in runs),
+            "total_runs": len(runs),
+        }
+        if self._version == _DEFS["PositiveInteger"]["maximum"]:
+            raise ValueError("V1 snapshot version exhausted")
+        self._version += 1
+        return {
+            **({"authority_id": self.authority_id} if self.authority_id is not None else {}),
+            "protocol_version": 1, "read_only": True, "snapshot_version": self._version,
+            "generated_at": _wire_time(now), "mac_last_seen_at": _wire_time(self._mac_seen),
+            "data_as_of": _wire_time(self._data_as_of), "cursor_seq": len(self._timeline),
+            "link_health": link_health(now, self._mac_seen, stale_after_seconds=self._stale_after),
+            **({"usage_summary": deepcopy(self._usage_summary)} if self._usage_summary is not None else {}),
+            "projects": projects, "runs": runs, "pending_items": pending, "summary": summary,
+            "capabilities_summary": counts,
+        }

@@ -1,0 +1,152 @@
+[
+  {
+    "protocol_version": 1,
+    "event_id": "parallel_projects.e-1",
+    "producer_id": "parallel_projects.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 1,
+    "observed_at": "2026-12-04T04:00:01Z",
+    "event_type": "run.started",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-one",
+      "worktree_id": "tree-one",
+      "task_id": "task-alpha",
+      "task_id_confirmed": true,
+      "run_id": "alpha",
+      "parent_run_id": null,
+      "session_id": "session-alpha",
+      "turn_id": "turn-1",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "parallel_projects.e-2",
+    "producer_id": "parallel_projects.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 2,
+    "observed_at": "2026-12-04T04:00:02Z",
+    "event_type": "turn.started",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-one",
+      "worktree_id": "tree-one",
+      "task_id": "task-beta",
+      "task_id_confirmed": true,
+      "run_id": "beta",
+      "parent_run_id": "alpha",
+      "session_id": "session-beta",
+      "turn_id": "turn-1",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "parallel_projects.e-3",
+    "producer_id": "parallel_projects.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 3,
+    "observed_at": "2026-12-04T04:00:03Z",
+    "event_type": "run.started",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-two",
+      "worktree_id": "tree-two",
+      "task_id": "task-gamma",
+      "task_id_confirmed": true,
+      "run_id": "gamma",
+      "parent_run_id": null,
+      "session_id": "session-gamma",
+      "turn_id": "turn-1",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "parallel_projects.e-4",
+    "producer_id": "parallel_projects.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 4,
+    "observed_at": "2026-12-04T04:00:04Z",
+    "event_type": "approval.requested",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-one",
+      "worktree_id": "tree-one",
+      "task_id": "task-alpha",
+      "task_id_confirmed": true,
+      "run_id": "alpha",
+      "parent_run_id": null,
+      "session_id": "session-alpha",
+      "turn_id": "turn-1",
+      "request_id": "r-1",
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "parallel_projects.e-5",
+    "producer_id": "parallel_projects.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 5,
+    "observed_at": "2026-12-04T04:00:05Z",
+    "event_type": "reply.requested",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-two",
+      "worktree_id": "tree-two",
+      "task_id": "task-gamma",
+      "task_id_confirmed": true,
+      "run_id": "gamma",
+      "parent_run_id": null,
+      "session_id": "session-gamma",
+      "turn_id": "turn-1",
+      "request_id": "r-1",
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "parallel_projects.e-6",
+    "producer_id": "parallel_projects.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 6,
+    "observed_at": "2026-12-04T04:00:06Z",
+    "event_type": "tool.finished",
+    "payload": {
+      "source": "codex_cli",
+      "project_id": "project-one",
+      "worktree_id": "tree-one",
+      "task_id": "task-beta",
+      "task_id_confirmed": true,
+      "run_id": "beta",
+      "parent_run_id": "alpha",
+      "session_id": "session-beta",
+      "turn_id": "turn-1",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  }
+]

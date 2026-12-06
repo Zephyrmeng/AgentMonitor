@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-monitor"
+version = "0.10.2"
+description = "Read-only mobile monitor, V1 single-authority relay, and macOS collector for local AI coding agents."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+relay = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn>=0.30,<1.0",
+    "websockets>=15.0,<18.0",
+    "httpx>=0.27,<1.0",
+]
+dev = [
+    "pytest>=8.0,<10.0",
+    "jsonschema>=4.20,<5.0",
+]
+
+[project.scripts]
+agent-monitor-relay = "relay.cli:main"
+agent-monitor-pair = "collector.pairing:main"
+agent-monitor-claude-hooks = "collector.hook_installer:main"
+agent-monitor-sender = "collector.sender:main"
+
+[tool.setuptools.packages.find]
+include = ["shared*", "relay*", "collector*"]
+
+[tool.setuptools.package-data]
+"shared.protocol" = ["schema.json"]
+"collector.install_plan" = ["*.json", "*.template", "*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

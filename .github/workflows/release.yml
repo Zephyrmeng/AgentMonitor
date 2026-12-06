@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Signed Release APK & Publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run hygiene & Python relay verification
+        run: |
+          python3 scripts/check_public_export.py
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[relay,dev]"
+          python scripts/android_test_harness.py --self-check
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Verify Gradle Wrapper SHA-256 & install SDK 37.2
+        run: |
+          echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  android/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.2" "build-tools;36.0.0" "platform-tools"
+
+      - name: Validate signing secrets & decode temporary keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.AGENT_MONITOR_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.AGENT_MONITOR_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.AGENT_MONITOR_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.AGENT_MONITOR_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "ERROR: Configure all four AGENT_MONITOR_KEYSTORE_* / KEY_* Actions secrets before tagging a public Release." >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "AGENT_MONITOR_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK & run unit tests
+        env:
+          AGENT_MONITOR_KEYSTORE_PASSWORD: ${{ secrets.AGENT_MONITOR_KEYSTORE_PASSWORD }}
+          AGENT_MONITOR_KEY_ALIAS: ${{ secrets.AGENT_MONITOR_KEY_ALIAS }}
+          AGENT_MONITOR_KEY_PASSWORD: ${{ secrets.AGENT_MONITOR_KEY_PASSWORD }}
+        run: |
+          ./android/gradlew -p android --no-daemon \
+            :app:checkReleaseAarMetadata \
+            :app:testDebugUnitTest --rerun \
+            :app:assembleRelease
+
+      - name: Verify tag matches Android versionName
+        run: |
+          python3 - "$GITHUB_REF_NAME" <<'PY'
+          from pathlib import Path
+          import re, sys
+          tag = sys.argv[1]
+          gradle = Path("android/app/build.gradle.kts").read_text(encoding="utf-8")
+          m = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
+          assert m, "versionName not found in android/app/build.gradle.kts"
+          expected = "v" + m.group(1)
+          assert tag == expected, f"Tag {tag!r} does not match Android versionName ({expected!r})"
+          print(f"PASS: tag {tag} matches Android versionName")
+          PY
+
+      - name: Verify APK signature, exact permissions & generate checksums
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          TAG="${GITHUB_REF_NAME}"
+          OUT_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$OUT_DIR"
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          APK_DST="$OUT_DIR/AgentMonitor-${TAG}-release.apk"
+          cp "$APK_SRC" "$APK_DST"
+          "$SDK_ROOT/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK_DST"
+          python3 - "$SDK_ROOT/build-tools/36.0.0/aapt2" "$APK_DST" <<'PY'
+          import re, subprocess, sys
+          aapt2, apk = sys.argv[1], sys.argv[2]
+          expected = {
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.POST_PROMOTED_NOTIFICATIONS",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+              "android.permission.WAKE_LOCK",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+              "dev.agentmonitor.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+          }
+          out = subprocess.check_output([aapt2, "dump", "permissions", apk], text=True)
+          perms = set(re.findall(r"^uses-permission(?:-sdk-23)?: name='([^']+)'", out, re.M))
+          assert "android.permission.CAMERA" not in perms, "CAMERA permission is strictly forbidden"
+          assert perms == expected, f"Release APK permission drift: {sorted(perms)}"
+          print("PASS: signed Release APK matches exact 9 permissions")
+          PY
+          cp LICENSE THIRD_PARTY_NOTICES.md "$OUT_DIR/"
+          (cd "$OUT_DIR" && sha256sum "AgentMonitor-${TAG}-release.apk" LICENSE THIRD_PARTY_NOTICES.md > SHA256SUMS.txt)
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Shred temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ runner.temp }}/release-assets/AgentMonitor-${{ github.ref_name }}-release.apk
+            ${{ runner.temp }}/release-assets/SHA256SUMS.txt
+            ${{ runner.temp }}/release-assets/LICENSE
+            ${{ runner.temp }}/release-assets/THIRD_PARTY_NOTICES.md

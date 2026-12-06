@@ -1,0 +1,9 @@
+{
+  "operation": "add_named_group_if_absent",
+  "target": "~/.gemini/config/hooks.json",
+  "name": "agent_monitor",
+  "events": ["SessionStart", "PreInvocation", "PostInvocation", "PostToolUse", "Stop"],
+  "isolated_trial_only": ["PreToolUse"],
+  "flat_handler": {"type": "command", "command": "@AG_OBSERVER@", "timeout": 2},
+  "tool_handler": {"matcher": "*", "hooks": [{"type": "command", "command": "@AG_OBSERVER@", "timeout": 2}]}
+}

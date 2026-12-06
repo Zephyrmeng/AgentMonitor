@@ -1,0 +1,77 @@
+[
+  {
+    "protocol_version": 1,
+    "event_id": "unknown_sources.e-1",
+    "producer_id": "unknown_sources.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 1,
+    "observed_at": "2026-12-04T04:00:01Z",
+    "event_type": "run.observed",
+    "payload": {
+      "source": "antigravity",
+      "project_id": "project-one",
+      "worktree_id": null,
+      "task_id": null,
+      "task_id_confirmed": false,
+      "run_id": "swarm",
+      "parent_run_id": null,
+      "session_id": "session-swarm",
+      "turn_id": "turn-1",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "unknown",
+        "parent_relation": "unknown"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "unknown_sources.e-2",
+    "producer_id": "unknown_sources.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 2,
+    "observed_at": "2026-12-04T04:00:02Z",
+    "event_type": "run.observed",
+    "payload": {
+      "source": "codex_desktop",
+      "project_id": "project-one",
+      "worktree_id": "tree-one",
+      "task_id": null,
+      "task_id_confirmed": false,
+      "run_id": "desktop",
+      "parent_run_id": null,
+      "session_id": "session-desktop",
+      "turn_id": "turn-1",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "event_id": "unknown_sources.e-3",
+    "producer_id": "unknown_sources.collector-a",
+    "producer_epoch": "boot-a",
+    "seq": 3,
+    "observed_at": "2026-12-04T04:00:03Z",
+    "event_type": "run.idle",
+    "payload": {
+      "source": "codex_desktop",
+      "project_id": "project-one",
+      "worktree_id": "tree-one",
+      "task_id": null,
+      "task_id_confirmed": false,
+      "run_id": "desktop",
+      "parent_run_id": null,
+      "session_id": "session-desktop",
+      "turn_id": "turn-1",
+      "request_id": null,
+      "capabilities": {
+        "approval_wait": "supported",
+        "parent_relation": "unknown"
+      }
+    }
+  }
+]

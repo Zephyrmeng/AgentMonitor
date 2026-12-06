@@ -1,0 +1,512 @@
+"""Future approved user deployment only. Run from a reviewed, stable checkout."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import tomllib
+from uuid import uuid4
+
+PLAN = Path(__file__).resolve().parent
+ROOT = PLAN.parents[1]
+HOME = Path.home()
+STATE = HOME / "Library/Application Support/AgentMonitor-P0"
+BACKUP = STATE / "install-backup"
+CONFIG = HOME / ".codex/config.toml"
+TARGETS = {"codex": HOME / ".codex/hooks.json", "antigravity": HOME / ".gemini/config/hooks.json",
+           "service": HOME / "Library/LaunchAgents/com.agentmonitor.collector.plist"}
+SERVICE = "com.agentmonitor.collector"
+DOMAIN = f"gui/{os.getuid()}"
+
+
+def stopped(message):
+    raise SystemExit(message + "; inspect manually / 请人工核查")
+
+
+@contextmanager
+def locked():
+    BACKUP.mkdir(mode=0o700, exist_ok=True)
+    if BACKUP.is_symlink() or BACKUP.stat().st_mode & 0o077:
+        stopped("Expected private install-backup directory")
+    with os.fdopen(os.open(BACKUP / "deploy.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                           0o600), "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        os.fchmod(lock.fileno(), 0o600)
+        yield
+
+
+def contents(path):
+    if path.is_symlink():
+        stopped(f"Refusing symlink: {path}")
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def verify(path, expected):
+    data = contents(path)
+    if digest(data) != expected:
+        stopped(f"External edit detected: {path}")
+    return data
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_atomic(path, data, *, before_replace=None, preserve_metadata=False):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            if preserve_metadata:
+                shutil.copystat(path, tmp, follow_symlinks=False)
+            os.fsync(f.fileno())
+            if before_replace:
+                before_replace(tmp)
+            os.replace(tmp, path)
+            sync_directory(path.parent)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def as_json(obj):
+    return (json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def save(manifest):
+    write_atomic(BACKUP / "manifest.json", as_json(manifest))
+
+
+def service_print():
+    target = f"{DOMAIN}/{SERVICE}"
+    result = subprocess.run(["launchctl", "print", target], capture_output=True, text=True)
+    if result.returncode == 0:
+        return result.stdout or ""
+    # The legacy in-process adapter reports absence without opening output pipes.
+    if result.returncode == 1 and result.stdout is None and result.stderr is None:
+        return None
+    if f'Could not find service "{SERVICE}"' in (result.stderr or ""):
+        return None
+    stopped(f"Cannot determine launchctl status for {target} (exit {result.returncode})")
+
+
+def require_vacant():
+    if service_print() is not None:
+        stopped("Service label in use")
+
+
+def hook_command(kind):
+    command = shlex.join([sys.executable, "-IB", str(ROOT / "collector/hook_cli.py"), kind,
+                          str(STATE / "outbox.sqlite"), str(STATE / "mapping.json")])
+    return command + " 2>/dev/null || printf '%s\\n' '{}'"
+
+
+def stage_hooks(kind, raw, manifest):
+    plan = json.loads((PLAN / (kind + "_hooks_patch_plan.json")).read_bytes())
+    command = hook_command(kind)
+    doc = json.loads(raw)
+    if kind == "codex":
+        group = plan["group"]
+        group["hooks"][0]["command"] = command
+        for name in plan["events"]:
+            groups = doc["hooks"].setdefault(name, [])
+            if group in groups:
+                stopped("Observer already present")
+            event_key = re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+            manifest["codex_slots"].append(f"{TARGETS[kind]}:{event_key}:{len(groups)}:0")
+            groups.append(group)
+    else:
+        name = manifest["antigravity_group"] = plan["name"]
+        if name in doc:
+            stopped("Observer name in use")
+        doc[name] = {"enabled": True}
+        plan["tool_handler"]["hooks"][0]["command"] = command
+        plan["flat_handler"]["command"] = command
+        for event in plan["events"]:
+            handler = plan["tool_handler" if event.endswith("ToolUse") else "flat_handler"]
+            doc[name][event] = [handler]
+    return as_json(doc)
+
+
+def service_plist(install_id):
+    service = plistlib.loads((PLAN / "com.agentmonitor.collector.plist.template").read_bytes())
+
+    def expand(s):
+        return (s.replace("@INSTALL_ID@", install_id).replace("@ROOT@", str(ROOT))
+                .replace("@PYTHON@", sys.executable).replace("@STATE@", str(STATE)))
+
+    for key in ("WorkingDirectory", "StandardOutPath", "StandardErrorPath"):
+        service[key] = expand(service[key])
+    service["ProgramArguments"] = list(map(expand, service["ProgramArguments"]))
+    service["EnvironmentVariables"] = {k: expand(v) for k, v in service["EnvironmentVariables"].items()}
+    return service
+
+
+def parsed_config(cfg):
+    try:
+        return tomllib.loads(cfg.decode())
+    except (UnicodeError, tomllib.TOMLDecodeError):
+        stopped("Cannot parse Codex config for trust-slot verification")
+
+
+def trust_states(config):
+    hooks = config.get("hooks", {})
+    states = hooks.get("state", {}) if isinstance(hooks, dict) else None
+    if not isinstance(states, dict):
+        stopped("Unrecognized Codex trust state; merge config manually")
+    return states
+
+
+def stage():
+    with locked():
+        if any(p.name != "deploy.lock" for p in BACKUP.iterdir()):
+            stopped("Backup already exists")
+        verify(TARGETS["service"], None)
+        require_vacant()
+        manifest = dict(schema_version=1, install_id=str(uuid4()), checkout=str(ROOT), targets={},
+                        codex_slots=[], verified_trust_hashes={}, applied_steps=[], service_loaded=False, pending=None,
+                        status="staged")
+        service = service_plist(manifest["install_id"])
+        files = {}
+        for key, path in TARGETS.items():
+            if key == "service":
+                before, after = None, plistlib.dumps(service)
+            else:
+                before = contents(path)
+                if before is None:
+                    stopped(f"Missing hook file: {path}")
+                files[key + ".before"] = before
+                after = stage_hooks(key, before, manifest)
+            files[key + ".after"] = after
+            manifest["targets"][key] = dict(path=str(path), before_sha256=digest(before),
+                                            expected_after_sha256=digest(after))
+        cfg = contents(CONFIG)
+        if cfg is None:
+            stopped("Missing Codex config")
+        occupied = trust_states(parsed_config(cfg))
+        if any(slot in occupied for slot in manifest["codex_slots"]):
+            stopped("A planned trust slot is already occupied")
+        manifest.update(config_path=str(CONFIG), config_before_sha256=digest(cfg),
+                        service_label=SERVICE, plist_path=str(TARGETS["service"]),
+                        plist_sha256=digest(files["service.after"]), program_arguments=service["ProgramArguments"],
+                        service_ownership=dict(domain=DOMAIN, working_directory=service["WorkingDirectory"],
+                                               program=service["ProgramArguments"][0], plist_path=str(TARGETS["service"])))
+        files["slots.json"] = as_json(manifest["codex_slots"])
+        for name, data in files.items():
+            write_atomic(BACKUP / name, data)
+        save(manifest)
+
+
+def header(slot):
+    return ("[hooks.state." + json.dumps(slot, ensure_ascii=False) + "]").encode()
+
+
+def remove_new_trust(cfg, slots, verified):
+    parsed = parsed_config(cfg)
+    states = trust_states(parsed)
+    present = [slot for slot in slots if slot in states]
+    review = [slot for slot in present if slot not in verified
+              or not re.fullmatch(r"sha256:[0-9a-f]{64}", verified[slot])
+              or not isinstance(states[slot], dict)
+              or states[slot].get("trusted_hash") != verified[slot]]
+    if review:
+        # Keep the entire original file, including any other matched sections.
+        return cfg, present
+    for slot in present:
+        section = re.compile(rb"(?m)^" + re.escape(header(slot)) +
+                             rb'\r?\ntrusted_hash = "' + re.escape(verified[slot].encode()) + rb'"(?:\r?\n|$)')
+        if states[slot] != {"trusted_hash": verified[slot]} or len(list(section.finditer(cfg))) != 1:
+            stopped(f"Check changed trust section in /hooks: {slot}")
+        cfg = section.sub(b"", cfg, count=1)
+        del states[slot]
+    # Validate the textual splice semantically, including TOML multiline strings.
+    restored = parsed_config(cfg)
+    for doc in (restored, parsed):
+        hooks = doc.get("hooks")
+        if isinstance(hooks, dict) and hooks.get("state") == {}:
+            del hooks["state"]
+        if hooks == {}:
+            del doc["hooks"]
+    if restored != parsed:
+        stopped("Trust removal would affect other settings")
+    return cfg, []
+
+
+def require_owned_service(m, output):
+    verify(TARGETS["service"], m["plist_sha256"])
+    # Only direct fields of the requested launchd job count (never nested env values).
+    lines = output.splitlines()
+    if not lines or lines[0] != f"{DOMAIN}/{SERVICE} = {{" or lines[-1] != "}":
+        stopped("Unrecognized launchctl service identity")
+    owner = m["service_ownership"]
+    expected = {"path": owner["plist_path"], "program": owner["program"],
+                "working directory": owner["working_directory"]}
+    for key, value in expected.items():
+        prefix = f"\t{key} = "
+        if [line[len(prefix):] for line in lines if line.startswith(prefix)] != [value]:
+            stopped(f"Foreign or unverified service {key}")
+    start = "\targuments = {"
+    if lines.count(start) != 1:
+        stopped("Unverified service arguments")
+    argv = m["program_arguments"]
+    if (not m.get("install_id") or argv.count("--install-id") != 1
+            or ("--install-id", m["install_id"]) not in zip(argv, argv[1:])):
+        stopped("Unverified install ID in service arguments")
+    args = ["\t\t" + arg for arg in argv] + ["\t}"]
+    pos = lines.index(start) + 1
+    if lines[pos:pos + len(args)] != args:
+        stopped("Foreign service arguments")
+
+
+def record_step(m, step):
+    key = "service" if step == "bootstrap" else step
+    entry = dict(step=step, after_sha256=m["targets"][key]["expected_after_sha256"])
+    if step == "bootstrap":
+        entry["service_ownership"] = m["service_ownership"]
+        m["service_loaded"] = True
+    m["applied_steps"].append(entry)
+    m["pending"] = None
+    save(m)
+
+
+def create_plist(m, path, data):
+    m["pending"] = dict(step="service")
+    save(m)
+    try:
+        require_vacant()
+        verify(CONFIG, m["config_before_sha256"])
+        verify(path, None)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except (SystemExit, OSError):
+        # No file created by us: never claim a competitor's inode on rollback.
+        m["pending"] = None
+        save(m)
+        raise
+    with os.fdopen(fd, "wb") as f:
+        st = os.fstat(f.fileno())
+        m["pending"].update(device=st.st_dev, inode=st.st_ino)
+        save(m)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    sync_directory(path.parent)
+    verify(path, m["plist_sha256"])
+
+
+def install(m):
+    if m["status"] != "staged":
+        stopped("Install already attempted; use rollback")
+    require_vacant()
+    for key, path in TARGETS.items():
+        verify(path, m["targets"][key]["before_sha256"])
+    verify(CONFIG, m["config_before_sha256"])
+    m["status"] = "installing"
+    save(m)
+    for key, path in TARGETS.items():
+        target = m["targets"][key]
+        after = verify(BACKUP / (key + ".after"), target["expected_after_sha256"])
+
+        if key == "service":
+            create_plist(m, path, after)
+            record_step(m, key)
+            continue
+
+        def guard(tmp):
+            # A rename and a separate journal commit cannot be one filesystem operation.
+            # This inode identifies our replacement if killed between the two.
+            st = tmp.stat()
+            m["pending"] = dict(step=key, device=st.st_dev, inode=st.st_ino)
+            save(m)
+            try:
+                verify(CONFIG, m["config_before_sha256"])
+                verify(path, target["before_sha256"])
+            except (SystemExit, OSError):
+                # This guard has not returned to os.replace. The target is unowned.
+                m["pending"] = None
+                save(m)
+                raise
+
+        write_atomic(path, after, before_replace=guard, preserve_metadata=True)
+        record_step(m, key)
+
+    m["pending"] = dict(step="bootstrap")
+    save(m)
+    require_vacant()
+    verify(CONFIG, m["config_before_sha256"])
+    verify(TARGETS["service"], m["plist_sha256"])
+    subprocess.run(["launchctl", "bootstrap", DOMAIN, m["plist_path"]], check=True)
+    m["status"] = "installed"
+    record_step(m, "bootstrap")
+
+
+def recover_pending(m):
+    pending = m["pending"]
+    if not pending:
+        return
+    step = pending["step"]
+    if step == "bootstrap":
+        output = service_print()
+        if output is not None:
+            require_owned_service(m, output)
+            record_step(m, step)
+            return
+    else:
+        path = TARGETS[step]
+        if path.exists() and not path.is_symlink():
+            st = path.stat()
+            if (st.st_dev, st.st_ino) == (pending.get("device"), pending.get("inode")):
+                verify(path, m["targets"][step]["expected_after_sha256"])
+                record_step(m, step)
+                return
+        # If neither the baseline nor our inode survived, ownership is ambiguous.
+        verify(path, m["targets"][step]["before_sha256"])
+    m["pending"] = None
+    save(m)
+
+
+def trust_change(m):
+    cfg = contents(CONFIG)
+    if cfg is None:
+        stopped("Missing Codex config")
+    restored, review = remove_new_trust(cfg, m["codex_slots"], m.get("verified_trust_hashes", {}))
+    return cfg, restored, review
+
+
+def restore_file(m, entry, retry):
+    key = entry["step"]
+    path = TARGETS[key]
+    before_hash = m["targets"][key]["before_sha256"]
+    if key == "service":
+        require_vacant()
+    if not (retry and digest(contents(path)) == before_hash):
+        if key == "service":
+            verify(path, entry["after_sha256"])
+            path.unlink()
+            sync_directory(path.parent)
+        else:
+            before = verify(BACKUP / (key + ".before"), before_hash)
+            write_atomic(path, before, preserve_metadata=True,
+                         before_replace=lambda _: verify(path, entry["after_sha256"]))
+    if key == "codex":
+        cfg, restored, review = trust_change(m)
+        m["manual_trust_review"] = review
+        if review:
+            print("Codex config preserved. Review trust slots in /hooks:", *review, sep="\n")
+        if cfg != restored:
+            def guard(_):
+                verify(path, before_hash)
+                verify(CONFIG, digest(cfg))
+
+            write_atomic(CONFIG, restored, preserve_metadata=True, before_replace=guard)
+
+
+def rollback(m):
+    recover_pending(m)
+    # Inspect every owned target before touching anything. Recheck at each mutation.
+    owned = {entry["step"]: entry["after_sha256"] for entry in m["applied_steps"]}
+    for key, after_hash in owned.items():
+        if key == "bootstrap":
+            continue
+        before_hash = m["targets"][key]["before_sha256"]
+        if m.get("undoing") == key and digest(contents(TARGETS[key])) == before_hash:
+            continue  # Interrupted after restoring this step.
+        verify(TARGETS[key], after_hash)
+        if before_hash is not None:
+            verify(BACKUP / (key + ".before"), before_hash)
+    if "codex" in owned:
+        trust_change(m)
+    while m["applied_steps"]:
+        entry = m["applied_steps"][-1]
+        key = entry["step"]
+        retry = m.get("undoing") == key
+        m["undoing"] = key
+        m["status"] = "rolling_back"
+        save(m)
+        if key == "bootstrap":
+            output = service_print()
+            if output is not None:
+                require_owned_service(m, output)
+                subprocess.run(["launchctl", "bootout", f"{DOMAIN}/{SERVICE}"], check=True)
+            m["service_loaded"] = False
+        else:
+            restore_file(m, entry, retry)
+        m["applied_steps"].pop()
+        m["undoing"] = None
+        save(m)
+    m["status"] = "rolled_back"
+    save(m)
+
+
+def load_manifest():
+    raw = contents(BACKUP / "manifest.json")
+    if raw is None:
+        stopped("No complete staging manifest")
+    m = json.loads(raw)
+    if (m["schema_version"] != 1 or m["checkout"] != str(ROOT) or m["config_path"] != str(CONFIG)
+            or m["service_label"] != SERVICE or m["service_ownership"]["domain"] != DOMAIN
+            or any(m["targets"][key]["path"] != str(path) for key, path in TARGETS.items())):
+        stopped("Manifest belongs to another deployment")
+    return m
+
+
+def record_trust(slot, expected_hash):
+    """Bind an operator-verified command digest, never infer it from the occupied slot."""
+    with locked():
+        m = load_manifest()
+        if (m["status"] != "installed" or slot not in m["codex_slots"]
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_hash)):
+            stopped("Expected an installed slot and verified Codex command hash")
+        verify(TARGETS["codex"], m["targets"]["codex"]["expected_after_sha256"])
+        states = trust_states(parsed_config(contents(CONFIG) or b""))
+        hashes = m.setdefault("verified_trust_hashes", {})
+        if states.get(slot) != {"trusted_hash": expected_hash} or hashes.get(slot, expected_hash) != expected_hash:
+            stopped(f"Trust hash mismatch; review /hooks: {slot}")
+        hashes[slot] = expected_hash
+        save(m)
+
+
+def deploy(rollback_requested):
+    with locked():
+        m = load_manifest()
+        if rollback_requested:
+            rollback(m)
+        else:
+            install(m)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("stage", "install", "rollback"):
+        modes.add_parser(mode)
+    trust = modes.add_parser("record-trust")
+    trust.add_argument("slot")
+    trust.add_argument("expected_hash", help="Independently verified Codex digest for the installed command")
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.mode == "stage":
+        stage()
+    elif args.mode == "record-trust":
+        record_trust(args.slot, args.expected_hash)
+    else:
+        deploy(args.mode == "rollback")

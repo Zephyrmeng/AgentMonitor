@@ -1,0 +1,19 @@
+# Minimal Caddy HTTPS/WSS reverse proxy example for Agent Monitor V1 Relay.
+# Replace monitor.example.com with your dedicated subdomain (root path "/" required).
+
+monitor.example.com {
+	request_body {
+		max_size 2MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8765 {
+		flush_interval -1
+	}
+}

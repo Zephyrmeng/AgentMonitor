@@ -1,0 +1,414 @@
+package dev.agentmonitor
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
+
+class MainActivity : ComponentActivity() {
+    private var deliveryId = 0L
+    private var pendingRoute by mutableStateOf<RouteDelivery?>(null)
+    private var pendingPairing by mutableStateOf<PairingDelivery?>(null)
+
+    private fun deliver(route: MonitorRoute?) {
+        if (route != null) pendingRoute = RouteDelivery(++deliveryId, route)
+    }
+
+    private fun deliverIntent(intent: Intent?) {
+        val pairing = PairingUriParser.extractFromIntent(intent)
+        if (pairing != null) pendingPairing = PairingDelivery(++deliveryId, pairing) else deliver(MonitorRoute.parse(intent))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        deliverIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingPairing?.uri?.let { outState.putString("pendingPairingUri", it) }
+        pendingRoute?.route?.let { route ->
+            outState.putString("pendingRouteAction", route.action)
+            outState.putString("pendingRouteRun", (route as? MonitorRoute.RunDetail)?.runId)
+        }
+    }
+
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { startMonitor() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        if (savedInstanceState == null) deliverIntent(intent) else {
+            savedInstanceState.getString("pendingPairingUri")?.let { pendingPairing = PairingDelivery(++deliveryId, it) }
+            deliver(MonitorRoute.parse(savedInstanceState.getString("pendingRouteAction"), savedInstanceState.getString("pendingRouteRun")))
+        }
+        val runtime = monitor
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        applySystemBars(darkTheme(runtime.appearance.effectiveThemeMode.value, systemDark))
+        setContent {
+            val themeMode by runtime.appearance.effectiveThemeMode.collectAsStateWithLifecycle()
+            val effectMode by runtime.appearance.effectiveEffectMode.collectAsStateWithLifecycle()
+            val dark = darkTheme(themeMode, isSystemInDarkTheme())
+            val signals = rememberSystemEffectSignals()
+            val requestedEffect = resolveEffect(effectMode, signals)
+            val shaderSupported = isRuntimeShaderSupported() && LocalView.current.isHardwareAccelerated
+            val resolvedEffect = when {
+                !requestedEffect.useBackdropBlur -> requestedEffect
+                signals.powerSaveMode -> ResolvedEffect(false, false, true, "系统省电模式已开启")
+                !shaderSupported -> ResolvedEffect(false, false, requestedEffect.reduceMotion, "着色器不可用")
+                else -> requestedEffect
+            }
+            LaunchedEffect(dark) { applySystemBars(dark) }
+            val owner = remember { Any() }
+            DisposableEffect(runtime, owner) { onDispose { runtime.updateActivitySignals(owner, null) } }
+            LaunchedEffect(signals) { runtime.updateActivitySignals(owner, signals) }
+            val colors = remember(dark) { if (dark) darkColorScheme() else lightColorScheme() }
+            MiuixTheme(colors = colors) {
+                AgentMonitorTheme(dark, resolvedEffect) {
+                    MonitorShell(runtime, dark, themeMode, effectMode, signals)
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        monitor.refreshLiveUpdateDiagnostics()
+    }
+
+    @Composable
+    private fun MonitorShell(
+        runtime: MonitorRuntime,
+        dark: Boolean,
+        themeMode: ThemeMode,
+        effectMode: EffectMode,
+        signals: SystemEffectSignals,
+    ) {
+        var tab by rememberSaveable { mutableStateOf(Tab.OVERVIEW.name) }
+        var livePath by rememberSaveable { mutableStateOf(arrayListOf<DetailVisit>()) }
+        val sampleState = runtime.appearance.sampleBundle.collectAsStateWithLifecycle()
+        val sample = sampleState.value
+        val sampleActive = sample != null
+        var samplePath by rememberSaveable(sample?.scenario) { mutableStateOf(arrayListOf<DetailVisit>()) }
+        val path = if (sampleActive) samplePath else livePath
+        fun setPath(visits: List<DetailVisit>) {
+            if (sampleActive) samplePath = ArrayList(visits) else livePath = ArrayList(visits)
+        }
+        val current by runtime.store.current.collectAsStateWithLifecycle()
+        val connection by runtime.connection.collectAsStateWithLifecycle()
+        val active by runtime.appearance.active.collectAsStateWithLifecycle()
+        val (received, transport) = sample.display(current, connection)
+
+        val backdrop = if (LocalResolvedEffect.current.useBackdropBlur) rememberLayerBackdrop() else null
+        val canvasBase = LocalSoftGlassColors.current.canvasBase
+        val pageState = rememberSaveableStateHolder()
+        val settingsDraft = remember(runtime) { SettingsDraftState() }
+        var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
+        var previewMode by rememberSaveable { mutableStateOf<PreviewPanelMode?>(null) }
+        val page = when {
+            path.isNotEmpty() -> MonitorPage.Detail(path.last(), path.size)
+            diagnosticsOpen -> MonitorPage.Diagnostics
+            else -> MonitorPage.Primary(Tab.entries.firstOrNull { it.name == tab } ?: Tab.OVERVIEW)
+        }
+        val visiblePreviewMode = previewMode?.forCurrentSample(sampleActive)
+        val showPreview = page is MonitorPage.Primary && visiblePreviewMode != null
+        val overlayVisibility = remember { MutableTransitionState(false) }
+        overlayVisibility.targetState = showPreview
+        val previewBlocked = previewBlocksBackground(showPreview, overlayVisibility.currentState, overlayVisibility.isIdle)
+        LaunchedEffect(sampleActive, previewMode) {
+            previewMode = previewMode?.forCurrentSample(runtime.appearance.sampleBundle.value != null)
+        }
+        fun canUsePreview() = showPreview && previewMode == visiblePreviewMode &&
+            sampleActive == (runtime.appearance.sampleBundle.value != null)
+        val backgroundSemantics = if (previewBlocked) Modifier.clearAndSetSemantics {} else Modifier
+        val reduceMotion = LocalResolvedEffect.current.reduceMotion
+        val density = LocalDensity.current
+        var navHeight by remember(density) { mutableStateOf(56.dp) }
+        val direction = LocalLayoutDirection.current
+        val padding = rememberShellPadding(navHeight, navBottom = 8.dp)
+        val queue = remember(received?.snapshot) { buildAttentionQueue(received?.snapshot) }
+        val scenario = sample?.scenario ?: SampleScenario.NONE
+        var overviewFilter by rememberSaveable(scenario) { mutableStateOf(RunFilter.ALL) }
+        val compactNavState = remember { CompactNavState() }
+        LaunchedEffect(page, showPreview, previewBlocked, sampleActive) { compactNavState.reset() }
+        val loadSample: () -> Unit = remember(runtime) { { runtime.setSampleScenario(SampleScenario.RUNNING_AND_PENDING) } }
+        val exitSample: () -> Unit = remember(runtime) { { runtime.setSampleScenario(SampleScenario.NONE); previewMode = null } }
+        fun openRun(id: String, request: String? = null) = setPath(visitDetail(path, DetailVisit(id, request)))
+        val closeSecondary: () -> Unit = { setPath(path.dropLast(1)); diagnosticsOpen = false }
+        val pairing = pendingPairing
+        LaunchedEffect(pairing?.id) {
+            if (pairing != null && pendingPairing == pairing) {
+                if (sampleActive) exitSample()
+                settingsDraft.stagePairingUri(pairing.uri, runtime::config)
+                diagnosticsOpen = false; previewMode = null; livePath = arrayListOf(); tab = Tab.SETTINGS.name
+                pendingPairing = null
+            }
+        }
+        val delivery = pendingRoute
+        LaunchedEffect(delivery?.id) {
+            if (delivery != null && pendingRoute == delivery) {
+                val (openLive, destination) = delivery.route.consume(exitSample) { runtime.store.current.value?.snapshot }
+                diagnosticsOpen = false; previewMode = null; tab = destination.tab.name
+                val root = destination.runId?.let { arrayListOf(DetailVisit(it)) } ?: arrayListOf()
+                if (openLive) livePath = root else setPath(root)
+                pendingRoute = null
+            }
+        }
+
+        BackHandler(page !is MonitorPage.Primary, onBack = closeSecondary)
+        BackHandler(previewBlocked) { previewMode = null }
+
+        Box(Modifier.fillMaxSize().background(canvasBase)) {
+            Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)) {
+                SoftGlassAmbientCanvas(Modifier.fillMaxSize())
+                val pageTransition = updateTransition(page, label = "页面")
+                val fromSecondary = pageTransition.segment.initialState !is MonitorPage.Primary
+                pageTransition.AnimatedContent(
+                    modifier = Modifier.fillMaxSize().clipToBounds().then(backgroundSemantics),
+                    contentKey = { destination ->
+                        when (destination) {
+                            is MonitorPage.Primary -> "primary"
+                            is MonitorPage.Detail -> "detail:${destination.visit.id}"
+                            MonitorPage.Diagnostics -> "diagnostics"
+                        }
+                    },
+                    transitionSpec = {
+                        val from = initialState; val to = targetState
+                        val nested = from is MonitorPage.Detail && to is MonitorPage.Detail
+                        val back = nested && to.depth < from.depth
+                        val rtlSign = if (direction == LayoutDirection.Rtl) -1 else 1
+                        val sign = if ((direction == LayoutDirection.Rtl) xor back) -1 else 1
+                        val transform = when {
+                            reduceMotion -> EnterTransition.None togetherWith ExitTransition.None
+                            nested -> {
+                                val slideSpec = if (back) AgentMotionSprings.dismissOutSpec<IntOffset>() else AgentMotionSprings.sheetInSpec()
+                                (slideInHorizontally(slideSpec) { sign * it / 8 } + fadeIn(AgentMotionSprings.swapSpec())) togetherWith
+                                    (slideOutHorizontally(slideSpec) { -sign * it / 8 } + fadeOut(AgentMotionSprings.dismissOutSpec()))
+                            }
+                            to !is MonitorPage.Primary ->
+                                slideInHorizontally(AgentMotionSprings.sheetInSpec()) { rtlSign * it / 4 } togetherWith
+                                    slideOutHorizontally(AgentMotionSprings.sheetInSpec()) { -rtlSign * it / 10 }
+                            from !is MonitorPage.Primary ->
+                                slideInHorizontally(AgentMotionSprings.dismissOutSpec()) { -rtlSign * it / 8 } togetherWith
+                                    slideOutHorizontally(AgentMotionSprings.dismissOutSpec()) { rtlSign * it }
+                            else -> EnterTransition.None togetherWith ExitTransition.None
+                        }
+                        transform.targetContentZIndex = when {
+                            back -> -1f
+                            to !is MonitorPage.Primary -> 1f
+                            from !is MonitorPage.Primary -> -1f
+                            else -> 0f
+                        }
+                        transform.using(null)
+                    },
+                ) { destination ->
+                    val primary = destination is MonitorPage.Primary
+                    Box(Modifier.fillMaxSize()) {
+                        if (!primary) SoftGlassAmbientCanvas(Modifier.fillMaxSize())
+                        val fade = if (reduceMotion || fromSecondary) Modifier else Modifier.animateEnterExit(
+                            enter = fadeIn(AgentMotionSprings.sheetInSpec()),
+                            exit = fadeOut(AgentMotionSprings.dismissOutSpec()),
+                        )
+                        Box(Modifier.fillMaxSize().then(fade)) {
+                            when (destination) {
+                                is MonitorPage.Detail -> RunDetailRoute(
+                                    runtime, destination.visit, sample, received, transport, padding.detail,
+                                    onToggleTech = {
+                                        val topVisit = path.lastOrNull()
+                                        if (topVisit != null && topVisit.id == destination.visit.id) setPath(toggleDetailTech(path))
+                                    },
+                                    onSelect = { openRun(it) }, onBack = closeSecondary,
+                                )
+                                MonitorPage.Diagnostics -> DiagnosticsRoute(runtime, current, connection, padding.detail, closeSecondary)
+                                is MonitorPage.Primary -> PrimaryTabContent(destination.tab, reduceMotion) {
+                                    pageState.SaveableStateProvider(destination.tab.name) {
+                                        when (destination.tab) {
+                                            Tab.OVERVIEW -> OverviewScreen(
+                                                received, transport, padding.primary, scenario, active,
+                                                visible = page == destination && !previewBlocked, queue = queue,
+                                                filter = overviewFilter, onFilter = { overviewFilter = it },
+                                                onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE }, onExitSample = exitSample,
+                                                onOpenAttention = { tab = Tab.ATTENTION.name },
+                                                onOpenDiagnostics = { diagnosticsOpen = true }, onLoadSample = loadSample,
+                                                onSettings = { tab = Tab.SETTINGS.name }, onRun = { openRun(it) },
+                                                onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
+                                            )
+                                            Tab.ATTENTION -> AttentionScreen(
+                                                received?.snapshot, queue, scenario, padding.primary, active,
+                                                visible = page == destination && !previewBlocked,
+                                                onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE }, onExitSample = exitSample,
+                                                onLoadSample = loadSample, onSettings = { tab = Tab.SETTINGS.name },
+                                                onDiagnostics = { diagnosticsOpen = true },
+                                                onOverview = { overviewFilter = RunFilter.ALL; tab = Tab.OVERVIEW.name },
+                                                onRun = ::openRun,
+                                                onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
+                                            )
+                                            Tab.SETTINGS -> SettingsScreen(
+                                                runtime, settingsDraft, active, padding.primary, sampleActive, signals,
+                                                settingsActive = page == MonitorPage.Primary(Tab.SETTINGS), previewBlocked = previewBlocked,
+                                                onSaveAndStart = {
+                                                    if (runtime.configure(it)) { settingsDraft.reset(it); requestMonitoring() }
+                                                },
+                                                onStop = { stopService(Intent(this@MainActivity, MonitorForegroundService::class.java)) },
+                                                onOpenDiagnostics = { diagnosticsOpen = true },
+                                                onOpenPreview = {
+                                                    previewMode = PreviewPanelMode.forSample(runtime.appearance.sampleBundle.value != null)
+                                                },
+                                                onScrollCompactChange = {
+                                                    if (page == MonitorPage.Primary(Tab.SETTINGS) && !previewBlocked) compactNavState.update(it)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(canvasBase))
+            MonitorBottomNavigationHost(
+                compactNavState, page is MonitorPage.Primary, reduceMotion, backgroundSemantics, backdrop, dark,
+                tab, queue, padding.navBottomInset, enabled = page is MonitorPage.Primary && !previewBlocked,
+                onHeight = { navHeight = with(density) { it.toDp() } },
+                onSelect = {
+                    if (page is MonitorPage.Primary && !previewBlocked) {
+                        tab = it.name; previewMode = null; compactNavState.reset()
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+            AnimatedVisibility(visibleState = overlayVisibility, enter = EnterTransition.None, exit = ExitTransition.None) {
+                PreviewOverlayHost(
+                    runtime, backdrop, dark, themeMode, effectMode, scenario, active, interactive = showPreview,
+                    onThemeMode = { if (canUsePreview()) runtime.appearance.setOverviewThemeMode(it, sampleActive) },
+                    onEffectMode = { if (canUsePreview()) runtime.appearance.setOverviewEffectMode(it, sampleActive) },
+                    onSampleScenario = { chosen ->
+                        if (canUsePreview()) {
+                            if (sampleActive && chosen == SampleScenario.NONE) exitSample()
+                            else if (runtime.setSampleScenario(chosen)) {
+                                previewMode = PreviewPanelMode.forSample(chosen != SampleScenario.NONE)
+                            }
+                        }
+                    },
+                    onClose = { previewMode = null },
+                )
+            }
+        }
+    }
+
+    private fun applySystemBars(darkTheme: Boolean) {
+        val transparent = android.graphics.Color.TRANSPARENT
+        val style = if (darkTheme) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, 0xFFEEF3FA.toInt())
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    private fun requestMonitoring() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else startMonitor()
+    }
+
+    private fun startMonitor() {
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, MonitorForegroundService::class.java))
+        } catch (_: RuntimeException) {
+            monitor.record("系统拒绝启动监控，请在应用前台开启")
+            android.widget.Toast.makeText(this, "无法启动监控，请查看诊断", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun darkTheme(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+}
+
+@Composable
+private fun DiagnosticsRoute(
+    runtime: MonitorRuntime, current: ReceivedSnapshot?, connection: TransportState,
+    contentPadding: PaddingValues, onBack: () -> Unit,
+) {
+    val retries by runtime.reconnects.collectAsStateWithLifecycle()
+    val logs by runtime.log.collectAsStateWithLifecycle()
+    val diagnostics by runtime.liveUpdateDiagnostics.collectAsStateWithLifecycle()
+    DiagnosticsScreen(current, connection, retries, logs, diagnostics, contentPadding, onBack)
+}
+
+@Composable
+private fun AnimatedVisibilityScope.PreviewOverlayHost(
+    runtime: MonitorRuntime, backdrop: LayerBackdrop?, dark: Boolean, themeMode: ThemeMode, effectMode: EffectMode,
+    scenario: SampleScenario, active: Boolean, interactive: Boolean,
+    onThemeMode: (ThemeMode) -> Unit, onEffectMode: (EffectMode) -> Unit,
+    onSampleScenario: (SampleScenario) -> Unit, onClose: () -> Unit,
+) {
+    val diagnostics = if (scenario != SampleScenario.NONE) {
+        runtime.liveUpdateDiagnostics.collectAsStateWithLifecycle().value
+    } else LiveUpdateDiagnostics(apiSupported = false, canPostPromoted = false)
+    PreviewOverlay(
+        backdrop, dark, themeMode, effectMode, scenario, active, interactive,
+        onThemeMode, onEffectMode, onSampleScenario, runtime::refreshWidget,
+        { runtime.sendSampleStatusNotification(ongoing = it) }, runtime::cancelSampleStatus,
+        diagnostics, onClose,
+    )
+}

@@ -1,0 +1,41 @@
+{
+  "operation": "merge_claude_settings_hooks",
+  "target": "~/.claude/settings.json",
+  "source": "claude_code",
+  "marker": "collector/hook_cli.py",
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PermissionRequest",
+    "Stop",
+    "SubagentStart",
+    "SubagentStop"
+  ],
+  "matcher_events": [
+    "PreToolUse",
+    "PostToolUse",
+    "PermissionRequest"
+  ],
+  "flat_group": {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@CLAUDE_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "matcher_group": {
+    "matcher": "*",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@CLAUDE_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "notes": "仅注册 V1 只读观察 Hook，保留已有非 agent_monitor Hook 与其他设置字段；修改前在同目录创建 0600 时间戳备份并支持精确回滚。"
+}
