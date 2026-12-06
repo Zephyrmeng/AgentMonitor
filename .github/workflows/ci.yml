@@ -190,22 +190,37 @@ jobs:
       # The legacy token-file CLI uses POSIX uid/mode checks. The relay alias
       # test requires POSIX symlinks; frozen core lock contention runs below.
       - name: Run cross-platform tests
-        shell: pwsh
+        shell: bash
         run: |
-          python -m pytest -q --junitxml=pytest-win.xml `
-            tests/test_platform_adapters.py `
-            tests/test_desktop_lan_security.py tests/test_pairing.py tests/test_relay.py `
-            tests/test_agent_manager_and_migration.py tests/test_desktop_core_ipc.py `
-            tests/test_desktop_ui.py `
-            --deselect=tests/test_pairing.py::test_cli_reads_0600_files_renders_qr_and_never_leaks_token `
-            --deselect=tests/test_pairing.py::test_cli_rejects_insecure_token_file_and_hides_secret_on_error `
-            --deselect=tests/test_pairing.py::test_pairing_rejects_collector_write_token_prefix_and_accepts_viewer_prefix `
+          set +e
+          python -m pytest -q --junitxml=pytest-win.xml \
+            tests/test_platform_adapters.py \
+            tests/test_desktop_lan_security.py tests/test_pairing.py tests/test_relay.py \
+            tests/test_agent_manager_and_migration.py tests/test_desktop_core_ipc.py \
+            tests/test_desktop_ui.py \
+            --deselect=tests/test_pairing.py::test_cli_reads_0600_files_renders_qr_and_never_leaks_token \
+            --deselect=tests/test_pairing.py::test_cli_rejects_insecure_token_file_and_hides_secret_on_error \
+            --deselect=tests/test_pairing.py::test_pairing_rejects_collector_write_token_prefix_and_accepts_viewer_prefix \
             --deselect=tests/test_relay.py::test_event_store_exclusive_flock_rejects_second_instance
-          $rc = $LASTEXITCODE
-          if ($rc -ne 0 -and (Test-Path pytest-win.xml)) {
-            python -c "import xml.etree.ElementTree as ET; r=ET.parse('pytest-win.xml').getroot(); [print(f'::error title={t.attrib.get(\"classname\",\"\")}.{t.attrib.get(\"name\",\"\")}::{(f.attrib.get(\"message\") or \"\").splitlines()[0][:240]}') for t in r.findall('.//testcase') for f in (t.findall('failure')+t.findall('error'))[:1][:5]]"
-          }
-          exit $rc
+          rc=$?
+          if [ "$rc" -ne 0 ] && [ -f pytest-win.xml ]; then
+            python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("pytest-win.xml").getroot()
+          shown = 0
+          for tc in root.findall(".//testcase"):
+              fail = tc.find("failure")
+              if fail is None:
+                  fail = tc.find("error")
+              if fail is not None:
+                  msg = (fail.attrib.get("message") or fail.text or "").replace("\r", "").strip().splitlines()[0][:240]
+                  print(f"::error title={tc.attrib.get('classname','')}.{tc.attrib.get('name','')}::{msg}")
+                  shown += 1
+                  if shown >= 8:
+                      break
+          PY
+          fi
+          exit "$rc"
       - name: Ensure Inno Setup is available
         shell: pwsh
         run: |

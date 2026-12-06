@@ -3,25 +3,37 @@ package dev.agentmonitor
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +81,6 @@ internal class ConnectSheetState : ViewModel() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OnboardingConnectSheet(
     state: ConnectSheetState,
@@ -182,63 +193,78 @@ internal fun OnboardingConnectSheet(
         }
     }
 
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = { if (!state.busy) state.close() },
-        containerColor = MaterialTheme.colorScheme.surface,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.36f))
+                .clickable(remember { MutableInteractionSource() }, null) { if (!state.busy) state.close() },
+            contentAlignment = Alignment.BottomCenter,
         ) {
-            Text("连接电脑", style = MaterialTheme.typography.headlineSmall)
-            Text("请在电脑上生成配对码，再粘贴链接。也可以用手机相机扫码并打开链接。")
-            MonitorActionButton(
-                if (state.discovering) "正在寻找电脑…" else if (selected == null) "从局域网选择电脑" else "重新选择电脑",
-                { scope.launch { discover() } }, Modifier.fillMaxWidth(), primary = false,
-                enabled = !state.discovering && !state.busy,
-            )
-            if (!needsSystemSelection) state.services.forEach { computer ->
-                MonitorActionButton(
-                    "${computer.name} · ${displayEndpoint(computer.endpoint)}", { state.selection = computer },
-                    Modifier.fillMaxWidth(), primary = false, enabled = !state.busy,
-                )
-            }
-            selected?.let { Text("已选 ${it.name} · ${displayEndpoint(it.endpoint)}") }
-            SoftFilledField(
-                state.input, { state.input = it; state.draft = null; state.error = null },
-                label = "配对链接", enabled = !state.busy, password = true, keyboardType = KeyboardType.Uri,
-            )
-            MonitorActionButton("粘贴并检查配对码", {
-                val raw = if (state.input.isNotBlank()) state.input else clipboardPairingText(context)
-                state.stage(raw)
-            }, Modifier.fillMaxWidth(), primary = false, enabled = !state.busy)
-            if (draft != null || canAuthorize) {
-                if (current != null) Text("当前 · ${current.displayName}（${current.mode.label}）")
-                val endpointLabel = when (draft) {
-                    is PairingDraft.Lan -> if (invalidSelection) draft.hostDisplay else selected?.endpoint?.let(::displayEndpoint)
-                        ?: draft.hostDisplay
-                    is PairingDraft.Remote -> draft.hostDisplay
-                    null -> checkNotNull(selected).endpoint.let(::displayEndpoint)
+            Surface(
+                modifier = Modifier.fillMaxWidth().imePadding()
+                    .clickable(remember { MutableInteractionSource() }, null) {},
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
+                        .padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("连接电脑", style = MaterialTheme.typography.headlineSmall)
+                    Text("请在电脑上生成配对码，再粘贴链接。也可以用手机相机扫码并打开链接。")
+                    MonitorActionButton(
+                        if (state.discovering) "正在寻找电脑…" else if (selected == null) "从局域网选择电脑" else "重新选择电脑",
+                        { scope.launch { discover() } }, Modifier.fillMaxWidth(), primary = false,
+                        enabled = !state.discovering && !state.busy,
+                    )
+                    if (!needsSystemSelection) state.services.forEach { computer ->
+                        MonitorActionButton(
+                            "${computer.name} · ${displayEndpoint(computer.endpoint)}", { state.selection = computer },
+                            Modifier.fillMaxWidth(), primary = false, enabled = !state.busy,
+                        )
+                    }
+                    selected?.let { Text("已选 ${it.name} · ${displayEndpoint(it.endpoint)}") }
+                    SoftFilledField(
+                        state.input, { state.input = it; state.draft = null; state.error = null },
+                        label = "配对链接", enabled = !state.busy, password = true, keyboardType = KeyboardType.Uri,
+                    )
+                    MonitorActionButton("粘贴并检查配对码", {
+                        val raw = if (state.input.isNotBlank()) state.input else clipboardPairingText(context)
+                        state.stage(raw)
+                    }, Modifier.fillMaxWidth(), primary = false, enabled = !state.busy)
+                    if (draft != null || canAuthorize) {
+                        if (current != null) Text("当前 · ${current.displayName}（${current.mode.label}）")
+                        val endpointLabel = when (draft) {
+                            is PairingDraft.Lan -> if (invalidSelection) draft.hostDisplay else selected?.endpoint?.let(::displayEndpoint)
+                                ?: draft.hostDisplay
+                            is PairingDraft.Remote -> draft.hostDisplay
+                            null -> checkNotNull(selected).endpoint.let(::displayEndpoint)
+                        }
+                        val targetName = draft?.label ?: if (draft == null) selected?.name else null
+                        val targetMode = if (draft is PairingDraft.Remote) ConnectionMode.REMOTE else ConnectionMode.LAN
+                        Text("目标 · ${targetName?.let { "$it · " }.orEmpty()}$endpointLabel（${targetMode.label}）")
+                        if (invalidSelection) V3ErrorBannerBox("所选电脑与配对码不匹配，请重新选择。", maxLines = 3)
+                        if (draft is PairingDraft.Lan && needsSystemSelection && selected == null) {
+                            Text("请先通过系统选择器授权这台电脑。")
+                        }
+                        MonitorActionButton(
+                            when {
+                                state.busy -> "正在验证连接…"
+                                active -> "停止当前监控并连接"
+                                else -> "确认连接"
+                            },
+                            ::confirm, Modifier.fillMaxWidth(),
+                            enabled = !state.busy && !state.discovering && (canPair || canAuthorize),
+                        )
+                    }
+                    state.error?.let { V3ErrorBannerBox(it, maxLines = 4) }
+                    MonitorActionButton("远程中继设置", onRemoteSettings, Modifier.fillMaxWidth(), primary = false, enabled = !state.busy)
                 }
-                val targetName = draft?.label ?: if (draft == null) selected?.name else null
-                val targetMode = if (draft is PairingDraft.Remote) ConnectionMode.REMOTE else ConnectionMode.LAN
-                Text("目标 · ${targetName?.let { "$it · " }.orEmpty()}$endpointLabel（${targetMode.label}）")
-                if (invalidSelection) V3ErrorBannerBox("所选电脑与配对码不匹配，请重新选择。", maxLines = 3)
-                if (draft is PairingDraft.Lan && needsSystemSelection && selected == null) {
-                    Text("请先通过系统选择器授权这台电脑。")
-                }
-                MonitorActionButton(
-                    when {
-                        state.busy -> "正在验证连接…"
-                        active -> "停止当前监控并连接"
-                        else -> "确认连接"
-                    },
-                    ::confirm, Modifier.fillMaxWidth(),
-                    enabled = !state.busy && !state.discovering && (canPair || canAuthorize),
-                )
             }
-            state.error?.let { V3ErrorBannerBox(it, maxLines = 4) }
-            MonitorActionButton("远程中继设置", onRemoteSettings, Modifier.fillMaxWidth(), primary = false, enabled = !state.busy)
         }
     }
 }
