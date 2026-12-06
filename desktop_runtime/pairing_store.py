@@ -118,6 +118,20 @@ class PairingStore:
         if retry is not None:
             raise PairingRateLimited(retry)
 
+    def bind_device(self, device_id):
+        if not uuid4_string(device_id):
+            raise ValueError("Invalid desktop device_id")
+        if self.device_id is not None and not secrets.compare_digest(self.device_id, device_id):
+            raise ValueError("Pairing store bound to a different device_id")
+        self.device_id = device_id
+
+    def has_established_credentials(self):
+        with closing(self._connect()) as db:
+            now = int(self.clock())
+            phones = db.execute("SELECT 1 FROM paired_phones WHERE revoked_at IS NULL LIMIT 1").fetchone()
+            offers = db.execute("SELECT 1 FROM pairing_offers WHERE exp > ? LIMIT 1", (now,)).fetchone()
+            return bool(phones or offers)
+
     def redeem_offer(self, secret, device_name="Android Phone", peer_ip="", *, device_id=None):
         self.check_rate_limit(peer_ip)
         return self._consume_offer(secret, device_name, device_id=device_id)
@@ -125,11 +139,10 @@ class PairingStore:
     def _consume_offer(self, secret, device_name="Android Phone", *, device_id=None):
         if not valid_offer_secret(secret) or not valid_name(device_name):
             raise ValueError("Invalid pairing request")
-        if device_id is not None and not uuid4_string(device_id):
+        if device_id is None or not uuid4_string(device_id):
             raise ValueError("Invalid pairing device_id")
-        if self.device_id is not None:
-            if device_id is None or not secrets.compare_digest(device_id, self.device_id):
-                raise PairingForbidden("Pairing offer unavailable")
+        if self.device_id is None or not secrets.compare_digest(device_id, self.device_id):
+            raise PairingForbidden("Pairing offer unavailable")
         with self._write() as db:
             offer = db.execute("SELECT secret_hash, exp FROM pairing_offers WHERE singleton=1").fetchone()
             now = int(self.clock())

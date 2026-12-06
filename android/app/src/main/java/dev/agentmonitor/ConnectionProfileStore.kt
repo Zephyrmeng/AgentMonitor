@@ -78,8 +78,17 @@ internal class ConnectionProfileStore(
     }
 
     @Synchronized
-    fun token(profile: ConnectionProfile): String? = profile.credentialRef?.let(credentials::read)
-        ?.takeIf { profile.mode != ConnectionMode.LAN || lanViewerToken.matches(it) }
+    fun tokenRead(profile: ConnectionProfile): CredentialRead {
+        val ref = profile.credentialRef ?: return CredentialRead.Missing
+        val read = credentials.readChecked(ref)
+        if (read is CredentialRead.Value && profile.mode == ConnectionMode.LAN && !lanViewerToken.matches(read.token)) {
+            return CredentialRead.ReadError
+        }
+        return read
+    }
+
+    @Synchronized
+    fun token(profile: ConnectionProfile): String? = (tokenRead(profile) as? CredentialRead.Value)?.token
 
     @Synchronized
     fun migrateLegacy(legacyAlertIds: Set<String>) {
@@ -104,11 +113,14 @@ internal class ConnectionProfileStore(
         val changes = mutableMapOf(
             cacheKey(LEGACY_REMOTE, "snapshot") to raw,
             cacheKey(LEGACY_REMOTE, "received_at") to receivedAt,
-            "viewer_token" to null,
         )
-        if (snapshot != null) legacyAlertIds.forEach { changes[alertKey(snapshot.authorityId, it)] = "1" }
+        if (snapshot != null) {
+            legacyAlertIds.forEach { changes[alertKey(LEGACY_REMOTE, snapshot.authorityId, it)] = "1" }
+        }
         val next = index.upsert(profile).copy(activeProfileId = index.activeProfileId ?: LEGACY_REMOTE)
-        persist(next, changes)
+        if (persist(next, changes, durable = true)) {
+            storage.write(mapOf("viewer_token" to null), durable = true)
+        }
     }
 
     @Synchronized
@@ -143,8 +155,8 @@ internal class ConnectionProfileStore(
     }
 
     @Synchronized
-    fun markFirstAlert(authorityId: String?, eventId: String): Boolean {
-        val key = alertKey(authorityId, eventId)
+    fun markFirstAlert(authorityId: String?, eventId: String, profileId: String? = null): Boolean {
+        val key = alertKey(profileId, authorityId, eventId)
         return storage.read(key) == null && storage.write(mapOf(key to "1"))
     }
 
@@ -166,8 +178,9 @@ internal class ConnectionProfileStore(
     private inline fun <reified T> decode(raw: String?): T? = raw?.let { runCatching { Json.decodeFromString<T>(it) }.getOrNull() }
 
     private fun cacheKey(profileId: String, field: String) = "profile/$profileId/$field"
-    private fun alertKey(authorityId: String?, eventId: String) =
-        "alert/${authorityId?.length ?: -1}/${authorityId.orEmpty()}/$eventId"
+    private fun alertKey(profileId: String?, authorityId: String?, eventId: String) =
+        if (authorityId != null) "alert/auth/${authorityId.length}/$authorityId/$eventId"
+        else "alert/profile/${profileId?.length ?: -1}/${profileId.orEmpty()}/$eventId"
 
     companion object {
         private const val INDEX = "connection_profiles_v1"
@@ -178,8 +191,8 @@ internal class ConnectionProfileStore(
 internal fun restoredPhase(profile: ConnectionProfile?): ConnectionPhase =
     if (profile == null) ConnectionPhase.UNCONFIGURED else profile.connectionHold ?: ConnectionPhase.UNREACHABLE
 
-internal fun unreachablePhase(mode: ConnectionMode, hasRemote: Boolean): ConnectionPhase =
-    if (mode == ConnectionMode.LAN && !hasRemote) ConnectionPhase.LEFT_LAN_NO_REMOTE else ConnectionPhase.UNREACHABLE
+internal fun unreachablePhase(mode: ConnectionMode, hasRemote: Boolean, leftLan: Boolean = true): ConnectionPhase =
+    if (mode == ConnectionMode.LAN && !hasRemote && leftLan) ConnectionPhase.LEFT_LAN_NO_REMOTE else ConnectionPhase.UNREACHABLE
 
 internal data class ConnectionStatus(val phase: ConnectionPhase, val lastVerifiedAt: Instant?) {
     val stale get() = phase != ConnectionPhase.CONNECTED && lastVerifiedAt != null

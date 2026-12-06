@@ -445,23 +445,29 @@ internal class MonitorNotificationManager(private val context: Context) {
         clearDiagnostics(SAMPLE_STATUS_ID)
     }
 
-    fun alert(event: MonitorEvent, turnEndedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT,
-              taskCompletedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT, snapshot: MonitorSnapshot? = null): Boolean {
+    fun alert(
+        event: MonitorEvent,
+        turnEndedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT,
+        taskCompletedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT,
+        snapshot: MonitorSnapshot? = null,
+        sourceScope: String? = null,
+    ): Boolean {
         if (event.isReplay) return false
         ensureChannels()
         val channel = alertChannel(event.eventType, turnEndedLevel, taskCompletedLevel) ?: return false
         if (system.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val text = criticalAlertText(event, snapshot)
+        val tag = if (sourceScope != null) "$sourceScope:${event.eventId}" else event.eventId
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_agent_monitor)
             .setContentTitle(event.eventType.label)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(openRoute(MonitorRoute.forAlert(event.eventType, event.payload.runId), ALERT_ID, event.eventId))
+            .setContentIntent(openRoute(MonitorRoute.forAlert(event.eventType, event.payload.runId, sourceScope), ALERT_ID, tag))
             .setAutoCancel(true)
             .build()
-        return publish(ALERT_ID, notification, event.eventId)
+        return publish(ALERT_ID, notification, tag)
     }
 
     private fun publish(id: Int, notification: Notification, tag: String? = null): Boolean {

@@ -3,6 +3,7 @@ package dev.agentmonitor
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -108,7 +109,9 @@ internal class RelayStreamClient(
                     if (exit != AttemptExit.RESET) runtime.setConnection(TransportState.DISCONNECTED)
                     when (exit) {
                         AttemptExit.DISCONNECTED -> runtime.setPhase(unreachablePhase(
-                            profile.mode, runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
+                            profile.mode,
+                            runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
+                            leftLan = lan && !hasLocalTransport(),
                         ))
                         AttemptExit.NETWORK_CHANGE -> runtime.setPhase(ConnectionPhase.RECONNECTING)
                         else -> Unit
@@ -127,6 +130,12 @@ internal class RelayStreamClient(
                 runtime.setConnection(TransportState.DISCONNECTED)
             }
         }
+    }
+
+    private fun hasLocalTransport(): Boolean {
+        val caps = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     private suspend fun waitForRetry(delayMillis: Long) {
@@ -239,8 +248,10 @@ internal class RelayStreamClient(
         }
         try {
             while (!sync.connected) {
-                val text = withTimeoutOrNull(15_000L) { messages.receiveCatching().getOrThrow() }
+                val received = withTimeoutOrNull(15_000L) { messages.receiveCatching() }
                     ?: throw IOException("Incomplete observation handoff")
+                val text = received.getOrNull()
+                    ?: throw (received.exceptionOrNull() ?: IOException("Observation handoff closed"))
                 require(sync.frame(decodeFrame(text)) == null) { "Unexpected alert during handoff" }
             }
             // Page requests start only after handoff. A reset in either child cancels this

@@ -231,7 +231,9 @@ open class MainActivity : ComponentActivity() {
         val delivery = pendingRoute
         LaunchedEffect(delivery?.id) {
             if (delivery != null && pendingRoute == delivery) {
-                val (openLive, destination) = delivery.route.consume(exitSample) { runtime.store.current.value?.snapshot }
+                val (openLive, destination) = delivery.route.consume(exitSample, runtime.activeAlertScope()) {
+                    runtime.store.current.value?.snapshot
+                }
                 diagnosticsOpen = false; previewMode = null; tab = destination.tab.name
                 val root = destination.runId?.let { arrayListOf(DetailVisit(it)) } ?: arrayListOf()
                 if (openLive) livePath = root else setPath(root)

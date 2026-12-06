@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
 import errno
+import ipaddress
 import json
 from pathlib import Path
 import socket
@@ -42,12 +43,12 @@ async def _pairing_body(request):
     if not isinstance(body, dict):
         raise ValueError("Invalid pairing request")
     keys = set(body)
-    if keys not in ({"device_id", "secret"}, {"device_id", "secret", "device_name"}, {"secret", "device_name"}):
+    if keys not in ({"device_id", "secret"}, {"device_id", "secret", "device_name"}):
         raise ValueError("Invalid pairing request")
     return {
-        "device_id": body.get("device_id"),
+        "device_id": body["device_id"],
         "secret": body["secret"],
-        "device_name": body.get("device_name") if "device_name" in body else "Android Phone",
+        "device_name": body["device_name"] if "device_name" in body else "Android Phone",
     }
 
 
@@ -82,16 +83,22 @@ class LanRuntime:
                 raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
 
 
-def create_lan_app(db_path, pairing_store=None, *, normal_coalesce_seconds=10.0, stale_after_seconds=90):
+def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coalesce_seconds=10.0, stale_after_seconds=90):
     if str(db_path) == ":memory:" and pairing_store is None:
         raise ValueError("An in-memory relay requires an explicit pairing store")
+    if pairing_store is not None and device_id is not None:
+        pairing_store.bind_device(device_id)
     @asynccontextmanager
     async def lifespan(app):
         store = EventStore(db_path)
         try:
             pairings = pairing_store
             if pairings is None:
-                pairings = PairingStore(Path(db_path).with_name(Path(db_path).name + ".pairings.sqlite"))
+                bound = device_id or getattr(app.state, "bound_device_id", None)
+                pairings = PairingStore(Path(db_path).with_name(Path(db_path).name + ".pairings.sqlite"),
+                                        device_id=bound)
+            elif getattr(app.state, "bound_device_id", None) is not None and pairings.device_id is None:
+                pairings.bind_device(app.state.bound_device_id)
             relay = Relay(store, normal_seconds=normal_coalesce_seconds, stale_seconds=stale_after_seconds)
             app.state.relay = relay
             app.state.lan = LanRuntime(relay, pairings)
@@ -204,6 +211,7 @@ class _EmbeddedServer(uvicorn.Server):
 class LanServer:
     def __init__(self, app, identity, *, host=None, port=8765, alias="Agent Monitor", advertise=True):
         self.app, self.identity = app, identity
+        app.state.bound_device_id = identity.device_id
         self.host, self.preferred_port = host, port
         self.alias, self.advertise = alias, advertise
         self.port = None
@@ -242,10 +250,14 @@ class LanServer:
         self.discovery_error = None
         interface = select_preferred_interface() if self.host is None else None
         host = self.host if self.host is not None else interface.bind_host if interface else None
-        if not host:
+        if not host or not host.strip():
             raise RuntimeError("No suitable active LAN interface")
-        if host in ("0.0.0.0", "::") or not host.strip():
-            raise ValueError("Bind the LAN listener to a concrete address")
+        try:
+            if ipaddress.ip_address(host.split("%", 1)[0]).is_unspecified:
+                raise ValueError("Bind the LAN listener to a concrete address")
+        except ValueError as exc:
+            if "concrete address" in str(exc):
+                raise
         config = _TLSConfig(self.app, workers=1, access_log=False, proxy_headers=False, lifespan="on",
                             log_config=None, timeout_graceful_shutdown=2, ws_max_size=1024)
         config.load()

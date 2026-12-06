@@ -58,7 +58,7 @@ The Compose configuration runs as non-root UID `10001`, mounts the root filesyst
    sudo install -d -o agentmonitor -g agentmonitor -m 0700 /var/lib/agent-monitor-relay
    sudo install -d -o root -g root -m 0755 /opt/agent-monitor-relay
    ```
-2. Copy `relay/`, `shared/`, and `deploy/relay/requirements-relay.txt` to `/opt/agent-monitor-relay/`, then create a venv (Python >= 3.10, recommended 3.12):
+2. Copy `relay/`, `shared/`, `platform_adapters/`, and `deploy/relay/requirements-relay.txt` to `/opt/agent-monitor-relay/`, then create a venv (Python >= 3.10, recommended 3.12):
    ```bash
    sudo python3 -m venv /opt/agent-monitor-relay/.venv
    sudo /opt/agent-monitor-relay/.venv/bin/pip install --upgrade pip

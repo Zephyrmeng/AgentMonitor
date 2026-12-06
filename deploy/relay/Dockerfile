@@ -23,6 +23,7 @@ RUN pip install --no-cache-dir -r requirements-relay.txt
 
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY shared/protocol ./shared/protocol
+COPY platform_adapters ./platform_adapters
 COPY relay ./relay
 
 RUN chown -R root:root /opt/agent-monitor-relay \

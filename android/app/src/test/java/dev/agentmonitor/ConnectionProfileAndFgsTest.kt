@@ -224,6 +224,42 @@ class ConnectionProfileAndFgsTest {
         assertEquals(latest.copy(receivedAt = time.plusSeconds(10)), store.current.value)
     }
 
+    @Test
+    fun legacyNullAuthorityAlertsAreIsolatedPerProfileAndRoutesVerifySourceScope() {
+        val store = profiles(TestStorage(), TestStorage())
+        assertTrue(store.markFirstAlert(null, "ev-same", "profile-a"))
+        assertFalse(store.markFirstAlert(null, "ev-same", "profile-a"))
+        assertTrue(store.markFirstAlert(null, "ev-same", "profile-b"))
+
+        val snap = received("auth.lan", 1).snapshot
+        val runId = snap.runs.firstOrNull()?.runId ?: "run-1"
+        val matchingRoute = MonitorRoute.RunDetail(runId, "auth:auth.lan")
+        val mismatchedRoute = MonitorRoute.RunDetail(runId, "auth:auth.other")
+        assertNull(mismatchedRoute.destination(snap, "auth:auth.lan").runId)
+        assertEquals(Tab.ATTENTION, matchingRoute.destination(snap, "auth:auth.lan").tab)
+        assertEquals(ConnectionPhase.UNREACHABLE, unreachablePhase(ConnectionMode.LAN, hasRemote = false, leftLan = false))
+        assertEquals(ConnectionPhase.LEFT_LAN_NO_REMOTE, unreachablePhase(ConnectionMode.LAN, hasRemote = false, leftLan = true))
+    }
+
+    @Test
+    fun credentialStoreDistinguishesMissingFromReadErrorAndMigrationKeepsPlaintextOnDiskFailure() {
+        val vaultStorage = TestStorage()
+        val credStore = SecureCredentialStore(vaultStorage, cipher)
+        assertEquals(CredentialRead.Missing, credStore.readChecked("missing-ref"))
+        vaultStorage.write(mapOf("corrupt-ref" to "not-valid-base64"))
+        assertEquals(CredentialRead.ReadError, credStore.readChecked("corrupt-ref"))
+
+        val storage = TestStorage(mutableMapOf(
+            "relay_origin" to "https://relay.example.com/",
+            "viewer_token" to "amv_legacy_token_12345",
+        ))
+        storage.failNextWrite = true
+        val store = profiles(storage, TestStorage())
+        store.migrateLegacy(emptySet())
+        assertEquals("amv_legacy_token_12345", storage.read("viewer_token"))
+        assertTrue(store.state.value.profiles.isEmpty())
+    }
+
     private fun profiles(storage: TestStorage, vault: TestStorage) =
         ConnectionProfileStore(storage, SecureCredentialStore(vault, cipher))
 

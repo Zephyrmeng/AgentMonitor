@@ -31,16 +31,13 @@ internal class MonitorRuntime(private val app: Application) {
     private val prefsWriteLock = Any()
     val notices by lazy { MonitorNotificationManager(app) }
     private val widgetRefresh = Mutex()
-    @Volatile
-    private var sampleTickerInitialized = false
+    @Volatile private var sampleTickerInitialized = false
     private val sampleTicker by lazy {
         sampleTickerInitialized = true
         LiveUpdateTicker(app, sampleScope, notices, appearance.effectiveEffectMode)
     }
-    @Volatile
-    private var sampleDismissReceiver: BroadcastReceiver? = null
-    @Volatile
-    private var sampleGeneration = 0L
+    @Volatile private var sampleDismissReceiver: BroadcastReceiver? = null
+    @Volatile private var sampleGeneration = 0L
     private val ongoingSample get() = sampleDismissReceiver != null
 
     private fun observeSampleDismissal() {
@@ -48,15 +45,11 @@ internal class MonitorRuntime(private val app: Application) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == MonitorNotificationManager.ACTION_DISMISS_SAMPLE_STATUS) {
-                    cancelSampleStatusOnDismiss(
-                        this,
-                        intent.getLongExtra(MonitorNotificationManager.EXTRA_SAMPLE_GENERATION, -1L),
-                    )
+                    cancelSampleStatusOnDismiss(this, intent.getLongExtra(MonitorNotificationManager.EXTRA_SAMPLE_GENERATION, -1L))
                 }
             }
         }
-        app.registerReceiver(receiver, IntentFilter(MonitorNotificationManager.ACTION_DISMISS_SAMPLE_STATUS),
-            Context.RECEIVER_NOT_EXPORTED)
+        app.registerReceiver(receiver, IntentFilter(MonitorNotificationManager.ACTION_DISMISS_SAMPLE_STATUS), Context.RECEIVER_NOT_EXPORTED)
         sampleDismissReceiver = receiver
     }
 
@@ -165,10 +158,17 @@ internal class MonitorRuntime(private val app: Application) {
         if (appearance.active.value || profileChangeInProgress) return null
         val profile = profiles.value.active ?: return null
         if (profile.connectionHold?.requiresPairingAction == true) return null
-        val token = profileStore.token(profile)
-        if (token == null) {
-            if (profile.mode == ConnectionMode.LAN) setPhase(ConnectionPhase.CREDENTIAL_REVOKED)
-            return null
+        val token = when (val read = profileStore.tokenRead(profile)) {
+            is CredentialRead.Value -> read.token
+            CredentialRead.Missing -> {
+                if (profile.mode == ConnectionMode.LAN) setPhase(ConnectionPhase.CREDENTIAL_REVOKED)
+                return null
+            }
+            CredentialRead.ReadError -> {
+                record("本地安全凭据读取失败，请重试连接")
+                setPhase(ConnectionPhase.UNREACHABLE)
+                return null
+            }
         }
         // Reserve the active profile before returning the endpoint and token to the service.
         appearance.setActive(true)
@@ -403,9 +403,21 @@ internal class MonitorRuntime(private val app: Application) {
         notices.cancelSampleStatus()
     }
 
+    fun activeAlertScope(): String? =
+        store.current.value?.snapshot?.authorityId?.let { "auth:$it" } ?: profiles.value.activeProfileId?.let { "profile:$it" }
+
     @Synchronized
-    fun alert(event: MonitorEvent): Boolean = !serviceStopping && notices.alert(event,
-        appearance.turnEndedAlertLevel.value, appearance.taskCompletedAlertLevel.value, store.current.value?.snapshot)
+    fun alert(event: MonitorEvent): Boolean = !serviceStopping && notices.alert(
+        event, appearance.turnEndedAlertLevel.value, appearance.taskCompletedAlertLevel.value,
+        store.current.value?.snapshot, activeAlertScope(),
+    )
+
+    @Synchronized
+    fun latency(surface: String, observedAt: String?) {
+        val source = DisplayMapper.instant(observedAt) ?: return
+        val delay = Duration.between(source, Instant.now())
+        record(if (delay.isNegative) "$surface · 设备与源时钟有偏差" else "$surface · ${delay.toMillis()} ms")
+    }
 
     // An Activity may be recreated or another window may still have a valid observation.
     @Synchronized
@@ -448,19 +460,9 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     fun markFirstAlert(eventId: String): Boolean =
-        profileStore.markFirstAlert(store.current.value?.snapshot?.authorityId, eventId)
+        profileStore.markFirstAlert(store.current.value?.snapshot?.authorityId, eventId, profiles.value.activeProfileId)
 
     fun record(message: String) = diagnostics.record(message)
-
-    fun latency(surface: String, observedAt: String?) {
-        val source = DisplayMapper.instant(observedAt) ?: return
-        val delay = Duration.between(source, Instant.now())
-        if (delay.isNegative) {
-            record("$surface · 设备与源时钟有偏差")
-        } else {
-            record("$surface · ${delay.toMillis()} ms")
-        }
-    }
 
     suspend fun refreshWidget(): Boolean = withContext(Dispatchers.Default) {
         widgetRefresh.withLock {

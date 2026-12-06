@@ -72,12 +72,12 @@ internal fun validComputerName(name: String): Boolean =
 internal fun parseLanPairing(params: Map<String, String>, raw: String, now: Instant): PairingParseResult {
     fun invalid() = PairingParseResult.Failure("局域网配对码无效，请在电脑上重新生成。")
     if (params.keys != lanKeys || params["mode"] != "lan" || raw.any { it.isISOControl() } ||
-        params.values.any { value -> collectorMarker.containsMatchIn(value) || value.any(Char::isISOControl) }
+        params.values.any { value -> value.any(Char::isISOControl) }
     ) return invalid()
     val deviceId = params.getValue("device_id").takeIf(deviceUuid::matches) ?: return invalid()
     val name = params.getValue("name").takeIf(::validComputerName) ?: return invalid()
     val fp = params.getValue("fp").takeIf(spkiFingerprint::matches) ?: return invalid()
-    val secret = params.getValue("secret").takeIf(offerSecret::matches) ?: return invalid()
+    val secret = params.getValue("secret").takeIf { offerSecret.matches(it) && !isCollectorToken(it) } ?: return invalid()
     val port = params.getValue("port").takeIf(decimal::matches)?.toIntOrNull() ?: return invalid()
     val endpoint = lanEndpoint(params.getValue("host"), port) ?: return invalid()
     val expires = params.getValue("exp").takeIf(decimal::matches)?.toLongOrNull() ?: return invalid()

@@ -75,6 +75,12 @@ internal object AndroidCredentialKey {
     }
 }
 
+internal sealed interface CredentialRead {
+    data class Value(val token: String) : CredentialRead
+    data object Missing : CredentialRead
+    data object ReadError : CredentialRead
+}
+
 internal class SecureCredentialStore(
     private val storage: StringStorage,
     private val cipher: CredentialCipher = AesGcmCredentialCipher(AndroidCredentialKey::get),
@@ -95,15 +101,22 @@ internal class SecureCredentialStore(
     }
 
     @Synchronized
-    fun read(reference: String): String? = try {
-        storage.read(reference)?.split('.', limit = 2)?.takeIf { it.size == 2 }?.let { parts ->
+    fun readChecked(reference: String): CredentialRead {
+        val raw = storage.read(reference) ?: return CredentialRead.Missing
+        val parts = raw.split('.', limit = 2).takeIf { it.size == 2 } ?: return CredentialRead.ReadError
+        return try {
             val sealed = EncryptedCredential(decoder.decode(parts[0]), decoder.decode(parts[1]))
             val token = cipher.decrypt(sealed, reference.toByteArray()).decodeToString(throwOnInvalidSequence = true)
-            token.takeIf { it.isNotEmpty() && !isCollectorToken(it) && it.all { ch -> ch.code in 33..126 } }
+            if (token.isNotEmpty() && !isCollectorToken(token) && token.all { ch -> ch.code in 33..126 }) {
+                CredentialRead.Value(token)
+            } else CredentialRead.ReadError
+        } catch (_: Exception) {
+            CredentialRead.ReadError
         }
-    } catch (_: Exception) {
-        null
     }
+
+    @Synchronized
+    fun read(reference: String): String? = (readChecked(reference) as? CredentialRead.Value)?.token
 
     @Synchronized
     fun remove(reference: String) {

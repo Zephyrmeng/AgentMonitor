@@ -155,6 +155,12 @@ class ProfileStore:
     def save(self, profile):
         with routing_lock(self.data_dir / "runtime-state.json"):
             profiles = {item.profile_id: item for item in self.list_profiles()}
+            existing = profiles.get(profile.profile_id)
+            if existing is not None:
+                if (existing.mode != profile.mode or existing.endpoint != profile.endpoint
+                        or existing.device_id != profile.device_id
+                        or (existing.authority_id is not None and existing.authority_id != profile.authority_id)):
+                    raise ValueError("Cannot alter destination or authority of an existing profile")
             profiles[profile.profile_id] = profile
             atomic_write(self.path, json.dumps([asdict(item) for item in profiles.values()]))
 
@@ -216,18 +222,19 @@ class _ProfileSender:
     async def stop(self):
         self._drain_deadline = monotonic() + _DRAIN_SECONDS
         self.stopping.set()
+        fenced = True
         try:
             if self.task is not None:
                 done, _ = await asyncio.wait([self.task], timeout=_DRAIN_SECONDS)
                 if not done:
+                    fenced = False
                     self.task.cancel()
-                    # A transport may finish after cancellation. It receives a batch only,
-                    # and cannot ACK once the sender task has been cancelled.
                     self.task.add_done_callback(_retrieve_task_error)
                 else:
                     _retrieve_task_error(self.task)
         finally:
             self.sender.outbox.db.close()
+        return fenced
 
 
 def _retrieve_task_error(task):
@@ -329,7 +336,10 @@ class ProfileController:
                 self._publish(collection_enabled=False, generation=self._state.generation + 1)
                 old, self._sender = self._sender, None
                 if old is not None:
-                    await old.stop()
+                    fenced = await old.stop()
+                    if not fenced:
+                        self._publish(collection_enabled=False, generation=self._state.generation + 1)
+                        raise RuntimeError("Previous sender did not finish within switch deadline")
                 prepared.start()
                 self._publish(collection_enabled=True, active_profile_id=profile_id)
                 self._sender = prepared
@@ -354,11 +364,13 @@ class ProfileController:
 
     async def _stop_owned_core(self):
         if self._owns_core:
-            self._publish(collection_enabled=False, generation=self._state.generation + 1)
             old, self._sender = self._sender, None
             try:
-                if old is not None:
-                    await old.stop()
+                try:
+                    self._publish(collection_enabled=False, generation=self._state.generation + 1)
+                finally:
+                    if old is not None:
+                        await old.stop()
             finally:
                 self._release_core()
 

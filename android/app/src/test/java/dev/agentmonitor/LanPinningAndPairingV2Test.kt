@@ -68,12 +68,15 @@ class LanPinningAndPairingV2Test {
             uri.replace("port=8765", "port=0"), uri.replace("port=8765", "port=65536"),
             uri.replace(fingerprint, "sha256:bad"), uri.replace(secret, "C".repeat(42) + "="),
             uri.replace(secret, "AmC1-" + "B".repeat(38)), uri.replace(secret, "aMc_" + "B".repeat(39)),
-            uri.replace("Studio%20", "Studio%0A"), uri.replace("Studio%20", "AmC_"),
+            uri.replace("Studio%20", "Studio%0A"),
             uri.replace("Studio%20%2B%20%F0%9F%90%9F", "x".repeat(41)),
             uri.substringBefore("exp=") + "exp=1e9",
             uri.substringBefore("exp=") + "exp=9223372036854775808",
         )
         malformed.forEach { assertTrue(it, PairingUriParser.parse(it, now = now) is PairingParseResult.Failure) }
+        // Display name or random SPKI digest containing 'amc_' substring must not falsely trigger rejection.
+        val benignName = uri.replace("Studio%20", "AmC_")
+        assertTrue(PairingUriParser.parse(benignName, now = now) is PairingParseResult.Success)
     }
 
     @Test

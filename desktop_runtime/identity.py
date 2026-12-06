@@ -140,7 +140,27 @@ def _save(path, secrets, device_id):
     return _load(path, secrets)
 
 
-def load_or_create_identity(data_dir, *, secret_store=None):
+def _has_existing_pairings(directory, pairing_store=None):
+    if pairing_store is not None:
+        return pairing_store.has_established_credentials()
+    import sqlite3
+    for candidate in (directory / "pairings.sqlite", directory / "relay.sqlite.pairings.sqlite"):
+        if not candidate.is_file():
+            continue
+        try:
+            with sqlite3.connect(candidate) as db:
+                row = db.execute("SELECT 1 FROM paired_phones WHERE revoked_at IS NULL LIMIT 1").fetchone()
+                if row:
+                    return True
+                row = db.execute("SELECT 1 FROM pairing_offers LIMIT 1").fetchone()
+                if row:
+                    return True
+        except sqlite3.Error:
+            return True
+    return False
+
+
+def load_or_create_identity(data_dir, *, secret_store=None, pairing_store=None):
     directory = Path(data_dir).resolve()
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = directory / "identity.json"
@@ -149,6 +169,8 @@ def load_or_create_identity(data_dir, *, secret_store=None):
         try:
             path.lstat()
         except FileNotFoundError:
+            if _has_existing_pairings(directory, pairing_store):
+                raise RuntimeError("Established LAN identity is missing; explicit reset required") from None
             return _save(path, secrets, str(uuid4()))
         try:
             return _load(path, secrets)
