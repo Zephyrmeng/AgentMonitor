@@ -7,6 +7,7 @@ import sqlite3
 from uuid import uuid4
 
 from collector.redactor import UNMAPPED_PROJECT
+from desktop_runtime.outbox_paths import profile_outbox_path
 from shared.protocol import DISPLAY_FIELDS, TELEMETRY_FIELDS, run_identity, validate_event
 
 # Preserve both sides of waits and all terminal outcomes, including cancellation.

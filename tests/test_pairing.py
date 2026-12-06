@@ -131,6 +131,9 @@ def _decode_qr_matrix_ecc_l(grid: list[list[bool]]) -> bytes:
             root = _gf_mul(root, 2)
 
     data_bits = [(b >> s) & 1 for blk in data_blocks for b in blk for s in range(7, -1, -1)]
+    if data_bits[:4] == [0, 1, 1, 1]:
+        assert int("".join(map(str, data_bits[4:12])), 2) == 26
+        data_bits = data_bits[12:]
     assert data_bits[:4] == [0, 1, 0, 0]
     count_bits = 8 if version <= 9 else 16
     length = int("".join(map(str, data_bits[4:4 + count_bits])), 2)
@@ -254,7 +257,7 @@ def test_parse_pairing_uri_rejects_malformed_or_unsafe_uris(bad_uri):
     (7, "D" * 154),
     (8, "E" * 192),
     (9, "F" * 230),
-    (10, "G" * MAX_QR_BYTES),
+    (10, "G" * 271),
 ])
 def test_qr_encoder_versions_1_to_10_decode_exactly(expected_version, payload):
     matrix = encode_qr_matrix(payload)

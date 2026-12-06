@@ -6,48 +6,34 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import stat
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback
-    fcntl = None
-
+from platform_adapters.locks import ProcessLock
 from shared.protocol import Reducer, validate_event
 
 
-def _is_memory_db(path: str | Path) -> bool:
-    return str(path) == ":memory:"
-
-
-def _acquire_process_lock(path: str | Path) -> int | None:
-    """Hold an exclusive non-blocking flock on canonical path so two relays cannot share one SQLite DB."""
-    if fcntl is None or _is_memory_db(path):
-        return None
-    canonical = Path(os.path.realpath(os.fspath(path)))
-    if canonical.parent:
-        canonical.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = canonical.with_name(canonical.name + ".lock")
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(lock_path, flags, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        raise RuntimeError(
-            "Relay database is already locked by another single-authority instance"
-        ) from None
-    except OSError:
-        os.close(fd)
-        raise
-    return fd
+def _acquire_process_lock(path: Path) -> ProcessLock:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return ProcessLock(path.with_name(path.name + ".lock")).acquire()
 
 
 class EventStore:
     def __init__(self, path: str | Path):
-        self._lock_fd = _acquire_process_lock(path)
+        disk_path = None if str(path) == ":memory:" else Path(os.path.realpath(path))
+        self._process_lock = _acquire_process_lock(disk_path) if disk_path is not None else None
         self.db = None
         try:
-            self.db = sqlite3.connect(path)
+            if disk_path is not None:
+                try:
+                    info = disk_path.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (
+                        getattr(info, "st_file_attributes", 0) & 0x400
+                    ):
+                        raise RuntimeError("locking unavailable")
+            self.db = sqlite3.connect(disk_path if disk_path is not None else ":memory:")
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS events (
                     cursor_seq INTEGER PRIMARY KEY,
@@ -86,14 +72,9 @@ class EventStore:
             raise
 
     def _release_lock(self):
-        fd = getattr(self, "_lock_fd", None)
-        if fd is not None:
-            self._lock_fd = None
-            try:
-                if fcntl is not None:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
+        lock, self._process_lock = self._process_lock, None
+        if lock is not None:
+            lock.release()
 
     def close(self):
         try:
