@@ -150,7 +150,8 @@ def test_single_instance_runtime_authorization_and_restart(tmp_path, monkeypatch
             assert status.keys() == {
                 "monitoring", "mode", "active_profile_id", "device_id", "display_name", "lan_running",
                 "lan_host", "lan_port", "lan_fp", "mdns_active", "paired_phone_count", "agents_connected",
-                "agents_awaiting_trust", "recent_events", "last_error", "core_pid", "restart_count", "version",
+                "agents_awaiting_trust", "recent_events", "last_error", "board_summary",
+                "core_pid", "restart_count", "version",
             }
             assert status["monitoring"] is False and status["mode"] == "lan"
             assert status["agents_awaiting_trust"] == []

@@ -1,13 +1,27 @@
-"""Status overview page matching Android Overview Soft Glass card hierarchy."""
+"""Status overview page with read-only attention/running board, 9-source quota strip, and collapsible onboarding."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout
 
-from desktop_ui.brand_icons import BRAND_ORDER, AgentBadgeWidget, agent_display_name, resolve_brand
+from desktop_ui.brand_icons import BRAND_ORDER, AgentBadgeWidget, agent_display_name
 from desktop_ui.controls import StatusButton
 from desktop_ui.motion import AnimatedBanner
+from desktop_ui.status_board_cards import (
+    AttentionBoardSection,
+    EnhancedActivityFeed,
+    QuotaOverviewStrip,
+    RunningBoardSection,
+)
 from desktop_ui.widgets import (
-    AnimatedStatusPill, SlidingNumber, button, card, label, meta_tile, page, section_header,
-    set_pill, time_label,
+    AnimatedStatusPill,
+    SlidingNumber,
+    button,
+    card,
+    label,
+    meta_tile,
+    page,
+    section_header,
+    set_pill,
+    time_label,
 )
 
 MODE_NAMES = {"lan": "局域网", "remote": "远程中继"}
@@ -22,7 +36,7 @@ EVENT_NAMES = {
 }
 
 
-def _step_row(title_text: str, desc_text: str, pill_text: str, action_text: str, callback):
+def _step_row(title_text: str, desc_text: str, pill_text: str, action_text: str | None, callback):
     tile = QFrame()
     tile.setProperty("tile", True)
     row = QHBoxLayout(tile)
@@ -36,72 +50,34 @@ def _step_row(title_text: str, desc_text: str, pill_text: str, action_text: str,
     desc = label(desc_text, style="caption")
     text_col.addWidget(desc)
     row.addLayout(text_col, stretch=1)
-    act = button(action_text, callback)
+    act = button(action_text or "开启监控", callback)
+    if action_text is None:
+        act.hide()
     row.addWidget(act)
     return tile, pill, desc, act
 
 
-class _ActivityFeed(QWidget):
-    """Structured recent activity list keeping .text() compatibility for tests."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._plain = "等待活动"
-        self._box = QVBoxLayout(self)
-        self._box.setContentsMargins(0, 0, 0, 0)
-        self._box.setSpacing(2)
-        self._empty = label("等待活动", style="muted", mono=True)
-        self._box.addWidget(self._empty)
-        self._rows: list[tuple[QWidget, AgentBadgeWidget, QLabel, QLabel]] = []
-
-    def text(self) -> str:
-        return self._plain
-
-    def setText(self, text: str) -> None:
-        self._plain = text
-        for row_w, _, _, _ in self._rows:
-            row_w.hide()
-        self._empty.setText(text)
-        self._empty.show()
-
-    def set_events(self, entries: list[tuple[str | None, str, str, str]]) -> None:
-        if not entries:
-            self.setText("暂无活动")
-            return
-        self._plain = "\n".join(f"{stamp}  ·  {agent}  ·  {kind}" for _, stamp, agent, kind in entries)
-        self._empty.hide()
-        while len(self._rows) < len(entries):
-            row_w = QWidget()
-            r = QHBoxLayout(row_w)
-            r.setContentsMargins(0, 0, 0, 0)
-            r.setSpacing(4)
-            badge = AgentBadgeWidget(None, size=34, glyph_size=20)
-            stamp_lbl = label("", style="caption", mono=True)
-            stamp_lbl.setWordWrap(False)
-            desc_lbl = label("", style="muted")
-            r.addWidget(badge, alignment=Qt.AlignmentFlag.AlignVCenter)
-            r.addWidget(stamp_lbl, alignment=Qt.AlignmentFlag.AlignVCenter)
-            r.addWidget(desc_lbl, stretch=1, alignment=Qt.AlignmentFlag.AlignVCenter)
-            self._box.addWidget(row_w)
-            self._rows.append((row_w, badge, stamp_lbl, desc_lbl))
-        for idx, (row_w, badge, stamp_lbl, desc_lbl) in enumerate(self._rows):
-            if idx < len(entries):
-                src, stamp, agent, kind = entries[idx]
-                badge.set_agent(src)
-                stamp_lbl.setText(stamp)
-                desc_lbl.setText(f"{agent}  ·  {kind}")
-                row_w.show()
-            else:
-                row_w.hide()
-
-
 class StatusPage:
-    def __init__(self, toggle, recover, open_agents=None, open_devices=None):
+    def __init__(
+        self,
+        toggle,
+        recover,
+        open_agents=None,
+        open_devices=None,
+        open_quota_settings=None,
+        on_onboarding_collapsed_changed=None,
+    ):
         self._open_agents = open_agents or (lambda: None)
         self._open_devices = open_devices or (lambda: None)
-        self.widget, layout = page("状态", "查看这台电脑的只读监控状态与最近活动。", chip_text="V1 只读")
+        self._open_quota_settings = open_quota_settings or (lambda: None)
+        self._on_onboarding_collapsed_changed = on_onboarding_collapsed_changed or (lambda _: None)
+        self._onboarding_collapsed = False
+        self._onboarding_force_open = False
+        self._last_done_count = 0
 
-        summary, box = card(elevated=True, spacing=12)
+        self.widget, layout = page("状态", "查看这台电脑的只读监控看板、配额概览与最近活动。", chip_text="V1 只读")
+
+        summary, box = card(elevated=True, spacing=10)
         pills = QHBoxLayout()
         pills.setSpacing(8)
         self.state = AnimatedStatusPill("◌ 正在连接", "neutral")
@@ -109,7 +85,15 @@ class StatusPage:
         pills.addWidget(self.state)
         pills.addWidget(self.mode)
         pills.addStretch()
+        self.reopen_onboarding_btn = button("重新打开快速上手", self.reopen_onboarding)
+        self.reopen_onboarding_btn.setStyleSheet("min-height: 26px; padding: 3px 10px; font-size: 12px;")
+        self.reopen_onboarding_btn.hide()
+        pills.addWidget(self.reopen_onboarding_btn)
         box.addLayout(pills)
+
+        self.endpoint_label = label("监听地址 · 等待连接监控服务", style="caption", mono=True)
+        self.endpoint_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.addWidget(self.endpoint_label)
 
         tiles = QHBoxLayout()
         tiles.setSpacing(10)
@@ -147,14 +131,18 @@ class StatusPage:
         ob_head.addWidget(label("三步快速上手", style="section"), stretch=1)
         self.onboarding_chip = label("0 / 3 已完成", style="chip")
         ob_head.addWidget(self.onboarding_chip)
+        self.collapse_onboarding_btn = button("收起引导", self.collapse_onboarding)
+        self.collapse_onboarding_btn.setStyleSheet("min-height: 26px; padding: 3px 10px; font-size: 12px;")
+        ob_head.addWidget(self.collapse_onboarding_btn)
         ob_box.addLayout(ob_head)
         t1, self.step1_pill, self.step1_desc, self.step_agents_btn = _step_row(
             "1. 接入本地 Agent", "在「Agent」页启用本机 AI 编程应用的只读接入",
             "第 1 步", "前往 Agent", self._open_agents,
         )
+        # Step 2 hides duplicate action button to avoid visual redundancy with the primary toggle right above
         t2, self.step2_pill, self.step2_desc, self.step_monitor_btn = _step_row(
-            "2. 开启监控", "启动本机只读事件采集与连接监听",
-            "第 2 步", "开启监控", toggle,
+            "2. 开启监控", "点击上方卡片中的「开启监控」启动本机只读采集与监听",
+            "第 2 步", None, toggle,
         )
         self.step_monitor_btn.setEnabled(False)
         t3, self.step3_pill, self.step3_desc, self.step_devices_btn = _step_row(
@@ -177,12 +165,44 @@ class StatusPage:
         self.banner = AnimatedBanner(banner_inner, parent=self.widget)
         layout.addWidget(self.banner)
 
+        self.attention_section = AttentionBoardSection(self.widget)
+        layout.addWidget(self.attention_section.banner)
+
+        self.running_section = RunningBoardSection(self.widget)
+        layout.addWidget(self.running_section.banner)
+
+        self.quota_strip = QuotaOverviewStrip(self._open_quota_settings)
+        self.quota_strip.attach_to(layout)
+
         layout.addLayout(section_header("最近活动", "实时事件流"))
         activity_card, activity_box = card(spacing=6, margins=(16, 14, 16, 14))
-        self.events = _ActivityFeed()
+        self.events = EnhancedActivityFeed()
         activity_box.addWidget(self.events)
         layout.addWidget(activity_card)
         layout.addStretch()
+
+    def set_onboarding_collapsed_setting(self, collapsed: bool) -> None:
+        self._onboarding_collapsed = bool(collapsed)
+        if collapsed:
+            self._onboarding_force_open = False
+        self._sync_onboarding_visibility()
+
+    def collapse_onboarding(self) -> None:
+        self._onboarding_collapsed = True
+        self._onboarding_force_open = False
+        self._sync_onboarding_visibility()
+        self._on_onboarding_collapsed_changed(True)
+
+    def reopen_onboarding(self) -> None:
+        self._onboarding_collapsed = False
+        self._onboarding_force_open = True
+        self._sync_onboarding_visibility()
+        self._on_onboarding_collapsed_changed(False)
+
+    def _sync_onboarding_visibility(self) -> None:
+        show = self._onboarding_force_open or (self._last_done_count < 3 and not self._onboarding_collapsed)
+        self.onboarding_card.set_shown(show)
+        self.reopen_onboarding_btn.setVisible(not show)
 
     def _sync_agent_badges(self, connected_ids: list[str], awaiting_ids: list[str]) -> None:
         ordered = list(dict.fromkeys(connected_ids + awaiting_ids))
@@ -195,12 +215,28 @@ class StatusPage:
             else:
                 badge.hide()
 
+    def _format_endpoint(self, data: dict, board: dict) -> str:
+        monitoring = data.get("monitoring") is True
+        raw_mode = data.get("mode")
+        ep = str(board.get("listen_endpoint") or "").strip()
+        if not ep and raw_mode == "lan" and data.get("lan_running") and data.get("lan_host") and data.get("lan_port"):
+            ep = f"{data['lan_host']}:{data['lan_port']}"
+        if raw_mode == "remote":
+            prefix = "远程中继（投递中）" if monitoring else "远程中继（已暂停）"
+            return f"{prefix} · {ep}" if ep else prefix
+        if monitoring and ep:
+            return f"监听地址 · {ep}"
+        return "监听未启动 · 开启监控后绑定局域网端口"
+
     def render(self, data):
         monitoring = data.get("monitoring") is True
         raw_mode = data.get("mode")
         mode = MODE_NAMES.get(raw_mode)
+        board = data.get("board_summary") if isinstance(data.get("board_summary"), dict) else {}
         set_pill(self.state, "● 监控中" if monitoring else "○ 已停止监控", "running" if monitoring else "neutral")
         set_pill(self.mode, f"↔ {mode}" if mode else "◌ 连接方式待确认", "good" if mode else "neutral")
+        self.endpoint_label.setText(self._format_endpoint(data, board))
+
         want_primary, want_subtle = (not monitoring), monitoring
         if self.toggle.property("primary") != want_primary or self.toggle.property("subtleStop") != want_subtle:
             self.toggle.setProperty("primary", want_primary)
@@ -244,8 +280,8 @@ class StatusPage:
         step1_done = bool(connected_ids)
         step2_done = monitoring
         step3_done = (raw_mode == "remote") or (type(phones) is int and phones > 0)
-        done_count = int(step1_done) + int(step2_done) + int(step3_done)
-        self.onboarding_chip.setText(f"{done_count} / 3 已完成")
+        self._last_done_count = int(step1_done) + int(step2_done) + int(step3_done)
+        self.onboarding_chip.setText(f"{self._last_done_count} / 3 已完成")
         if step1_done:
             set_pill(self.step1_pill, "✓ 已完成", "good")
             self.step1_desc.setText("本地 Agent 已接入就绪")
@@ -256,9 +292,23 @@ class StatusPage:
             set_pill(self.step1_pill, "第 1 步", "neutral")
             self.step1_desc.setText("在「Agent」页启用本机 AI 编程应用的只读接入")
         set_pill(self.step2_pill, "✓ 已完成" if step2_done else "第 2 步", "good" if step2_done else "neutral")
-        self.step_monitor_btn.setText("已开启" if step2_done else "开启监控")
+        self.step2_desc.setText(
+            "只读采集与监听已启动" if step2_done else "点击上方卡片中的「开启监控」启动本机只读采集与监听"
+        )
         set_pill(self.step3_pill, "✓ 已完成" if step3_done else "第 3 步", "good" if step3_done else "neutral")
-        self.onboarding_card.set_shown(done_count < 3)
+        self._sync_onboarding_visibility()
+
+        self.attention_section.render(
+            board.get("attention_items") or [],
+            int(board.get("pending_count") or 0),
+            int(board.get("failed_count") or 0),
+        )
+        self.running_section.render(
+            board.get("running_items") or [],
+            int(board.get("running_count") or 0),
+        )
+        if isinstance(board.get("quota_items"), list) and board["quota_items"]:
+            self.quota_strip.render(board["quota_items"])
 
         events = []
         for event in (data.get("recent_events") or [])[:8]:
@@ -266,19 +316,30 @@ class StatusPage:
                 payload = event.get("payload")
                 source = event.get("source") or (payload.get("source") if isinstance(payload, dict) else None)
                 agent = agent_display_name(source, fallback="已接入的 Agent")
-                kind = EVENT_NAMES.get(event.get("kind") or event.get("type"), "收到活动")
+                raw_kind = str(event.get("kind") or event.get("type") or "")
+                kind_lbl = EVENT_NAMES.get(raw_kind, "收到活动")
                 stamp = time_label(event.get("observed_at") or event.get("ts") or event.get("at"))
-                events.append((source, stamp, agent, kind))
+                title = str(event.get("title") or "").strip()
+                proj = str(event.get("project_name") or "").strip()
+                detail = f"{proj} — {title}" if (proj and title and proj not in title) else (title or proj)
+                events.append({
+                    "source": source, "stamp": stamp, "agent": agent,
+                    "raw_kind": raw_kind, "kind_label": kind_lbl, "detail": detail,
+                })
         self.events.set_events(events)
 
     def unavailable(self, state):
         set_pill(self.state, f"◌ {state}", "neutral")
         set_pill(self.mode, "◌ 连接方式待确认", "neutral")
+        self.endpoint_label.setText("监听地址 · 等待连接监控服务")
         self.agents.setText("等待确认")
         self._sync_agent_badges([], [])
         self.phones.setText("等待确认")
         self.events.setText("等待监控服务连接")
+        self.attention_section.render([], 0, 0)
+        self.running_section.render([], 0)
         self.onboarding_card.set_shown(False, instant=True)
+        self.reopen_onboarding_btn.hide()
 
     def show_error(self, message=None, action=None):
         if message:

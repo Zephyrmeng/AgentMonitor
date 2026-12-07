@@ -87,7 +87,16 @@ def inspect_activity(queue, relay, monitoring):
         observed = signal(source, event.get("observed_at"))
         kind = event.get("event_type")
         if observed is not None and isinstance(kind, str):
-            events[event_id] = (observed, {"source": source, "kind": kind, "observed_at": event["observed_at"]})
+            item = {"source": source, "kind": kind, "observed_at": event["observed_at"]}
+            for t_key in ("run_title", "task_title", "activity_detail", "failure_reason"):
+                val = payload.get(t_key)
+                if isinstance(val, str) and val.strip():
+                    item["title"] = val.strip()[:72]
+                    break
+            proj = payload.get("project_name")
+            if isinstance(proj, str) and proj.strip():
+                item["project_name"] = proj.strip()[:48]
+            events[event_id] = (observed, item)
     recent = [event for _, event in sorted(events.values(), key=lambda item: item[0], reverse=True)[:12]]
     last_signals = {agent: (datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                             monitoring and time() - stamp <= _SIGNAL_SECONDS)

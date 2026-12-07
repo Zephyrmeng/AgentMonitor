@@ -15,6 +15,7 @@ from desktop_ui.motion import prefers_reduced_motion
 from desktop_ui.motion_engine import LoopChannel
 from desktop_ui.pages_status import MODE_NAMES
 from desktop_ui.qr_widget import QrCodeWidget
+from desktop_ui.segmented_switch import SoftGlassSegmentedSwitch
 from desktop_ui.theme_palette import current_palette
 from desktop_ui.widgets import (
     AnimatedStatusPill, SoftGlassCard, SoftGlassConfirmDialog, SoftGlassModalDialog,
@@ -240,7 +241,7 @@ class DevicesPage:
 
         layout.addLayout(section_header("连接方式"))
         net_card, net_box = card(spacing=10)
-        self.mode, self.interface = SoftGlassComboBox(), SoftGlassComboBox()
+        self.mode, self.interface = SoftGlassSegmentedSwitch(), SoftGlassComboBox()
         self.mode.setAccessibleName("连接方式"); self.mode.activated.connect(self._switch_mode)
         self.interface.setAccessibleName("局域网网卡"); self.interface.activated.connect(self._switch_interface)
         for row_label, combo, after_note in (

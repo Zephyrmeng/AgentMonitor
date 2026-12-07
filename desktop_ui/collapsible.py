@@ -261,12 +261,13 @@ def make_stable_scroll_area(content_widget: QWidget) -> QScrollArea:
 class ElidedCaptionLabel(QLabel):
     """Single-line Ignored-width caption that elides with ellipsis and exposes full tooltip."""
 
-    def __init__(self, text: str = "", parent=None):
+    def __init__(self, text: str = "", parent=None, *, style: str = "caption"):
         super().__init__(text, parent)
         self._full_text = text
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(False)
-        self.setProperty("caption", True)
+        if style:
+            self.setProperty(style, True)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
 
     def setText(self, text: str) -> None:

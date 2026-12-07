@@ -6,9 +6,9 @@ import os
 import sys
 
 from PySide6.QtCore import QEvent, QTimer, Slot
-from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QSystemTrayIcon, QVBoxLayout,
+    QApplication, QHBoxLayout, QLabel, QMainWindow, QSystemTrayIcon, QVBoxLayout,
 )
 
 from desktop_runtime.diagnostics import VERSION
@@ -22,7 +22,8 @@ from desktop_ui.pages_agents import AgentsPage
 from desktop_ui.pages_devices import DevicesPage
 from desktop_ui.pages_settings import SettingsPage
 from desktop_ui.pages_status import StatusPage
-from desktop_ui.theme import apply_theme, pulse_icon
+from desktop_ui.theme import apply_theme, current_palette, pulse_icon
+from desktop_ui.tray_popover import build_tray_icon, format_tray_tooltip, setup_tray_for_window
 from desktop_ui.widgets import AnimatedStatusPill, diagnostic_text, label, set_pill
 
 READ_ERRORS = {
@@ -51,42 +52,25 @@ class MainWindow(QMainWindow):
         self.supervisor = supervisor
         self.client = client if client is not None else IpcClient(self)
         self.state = CoreState("starting", 0)
-        self._pending = set()
-        self._notes = deque(maxlen=30)
-        self._status = {}
-        self._core_error = None
-        self._recovery = None
-        self._busy = False
-        self._quitting = False
-        self._hide_tip_shown = False
-        self.exit_ready = False
+        self._pending, self._notes, self._status = set(), deque(maxlen=30), {}
+        self._core_error = self._recovery = None
+        self._busy = self._quitting = self._hide_tip_shown = self.exit_ready = False
         self._theme = "system"
 
         motion_config().ensure_bound()
-        self.setWindowTitle("AgentMonitor")
-        self.setWindowIcon(pulse_icon())
-        self.resize(840, 720)
-        self.setMinimumSize(620, 540)
+        self.setWindowTitle("AgentMonitor"); self.setWindowIcon(pulse_icon())
+        self.resize(840, 720); self.setMinimumSize(620, 540)
 
         root = AmbientCanvasWidget(self)
-        shell = QVBoxLayout(root)
-        shell.setContentsMargins(18, 14, 18, 14)
-        shell.setSpacing(10)
+        shell = QVBoxLayout(root); shell.setContentsMargins(18, 14, 18, 14); shell.setSpacing(10)
 
-        brand_bar = QHBoxLayout()
-        brand_bar.setSpacing(8)
-        icon_badge = QLabel()
-        icon_badge.setPixmap(pulse_icon().pixmap(24, 24))
-        brand_bar.addWidget(icon_badge)
-        brand_bar.addWidget(label("AgentMonitor", style="brand"))
-        brand_bar.addWidget(label(f"桌面端 · 只读 · v{VERSION}", style="chip"))
-        brand_bar.addStretch()
-        self.header_state = AnimatedStatusPill("◌ 连接中", "neutral")
-        brand_bar.addWidget(self.header_state)
-        self.refresh_btn = RefreshSpinButton("刷新")
-        self.refresh_btn.clicked.connect(self.refresh)
-        brand_bar.addWidget(self.refresh_btn)
-        shell.addLayout(brand_bar)
+        brand_bar = QHBoxLayout(); brand_bar.setSpacing(8)
+        icon_badge = QLabel(); icon_badge.setPixmap(pulse_icon().pixmap(24, 24))
+        brand_bar.addWidget(icon_badge); brand_bar.addWidget(label("AgentMonitor", style="brand"))
+        brand_bar.addWidget(label(f"桌面端 · 只读 · v{VERSION}", style="chip")); brand_bar.addStretch()
+        self.header_state = AnimatedStatusPill("◌ 连接中", "neutral"); brand_bar.addWidget(self.header_state)
+        self.refresh_btn = RefreshSpinButton("刷新"); self.refresh_btn.clicked.connect(self.refresh)
+        brand_bar.addWidget(self.refresh_btn); shell.addLayout(brand_bar)
 
         self.feedback = AnimatedBanner(tone="error", parent=root)
         shell.addWidget(self.feedback)
@@ -97,6 +81,8 @@ class MainWindow(QMainWindow):
             self.toggle_monitoring, self.recover,
             open_agents=lambda: self.tabs.setCurrentIndex(1),
             open_devices=lambda: self.tabs.setCurrentIndex(2),
+            open_quota_settings=self._open_quota_settings,
+            on_onboarding_collapsed_changed=lambda c: self._save_onboarding_collapsed(c),
         )
         self.agents = AgentsPage(
             self.perform, on_refresh=self._manual_refresh_agents, on_toast=self.show_toast,
@@ -105,7 +91,10 @@ class MainWindow(QMainWindow):
             self.perform, self.submit, self.refresh_phones, self._open_remote_settings,
             self._report_error, on_toast=self.show_toast,
         )
-        self.settings = SettingsPage(self.perform, self.show_diagnostics, on_toast=self.show_toast)
+        self.settings = SettingsPage(
+            self.perform, self.show_diagnostics, on_toast=self.show_toast,
+            on_reopen_onboarding=self._reopen_onboarding_from_settings,
+        )
         self.drawer = self.settings.drawer
         self.diagnostics = self.settings.diagnostics
         self._diag_collapse = self.settings.diag_collapse
@@ -118,14 +107,9 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self.refresh_page)
         shell.addWidget(self.tabs, stretch=1)
 
-        self.setCentralWidget(root)
-        self.toast = ToastHost(root)
-        self._build_tray()
-        self.timer = QTimer(self)
-        self.timer.setInterval(ACTIVE_POLL_MS)
-        self.timer.timeout.connect(self._on_poll_tick)
-        self.timer.start()
-        self._update_controls()
+        self.setCentralWidget(root); self.toast = ToastHost(root); self._build_tray()
+        self.timer = QTimer(self); self.timer.setInterval(ACTIVE_POLL_MS)
+        self.timer.timeout.connect(self._on_poll_tick); self.timer.start(); self._update_controls()
 
         if supervisor is not None:
             supervisor.state_changed.connect(self.set_core_state)
@@ -167,24 +151,33 @@ class MainWindow(QMainWindow):
                 self.refresh_page(self.tabs.currentIndex())
 
     def _build_tray(self):
-        self.tray = QSystemTrayIcon(pulse_icon(template=sys.platform == "darwin"), self)
-        self.tray.setToolTip("AgentMonitor")
-        self.tray_menu = QMenu(self)
-        self.tray_menu.addAction("打开主窗口", self.reveal)
-        self.tray_toggle = self.tray_menu.addAction("开启监控", self.toggle_monitoring)
-        self.tray_pair = self.tray_menu.addAction("连接手机", self.show_pairing)
-        self.tray_menu.addSeparator()
-        self.tray_menu.addAction("退出 AgentMonitor", self.quit_application)
-        self.tray.setContextMenu(self.tray_menu)
-        self.tray.activated.connect(self._tray_activated)
-        if self.tray.isSystemTrayAvailable():
-            self.tray.show()
+        self._last_tray_badge = (0, 0, False)
+        setup_tray_for_window(self)
 
-        if sys.platform == "darwin":
-            app_menu = self.menuBar().addMenu("AgentMonitor")
-            quit_action = QAction("退出 AgentMonitor", self, menuRole=QAction.MenuRole.QuitRole)
-            quit_action.triggered.connect(self.quit_application)
-            app_menu.addAction(quit_action)
+    def _sync_tray_badge(self, p_cnt: int, f_cnt: int):
+        key = (p_cnt, f_cnt, current_palette().dark)
+        if key != self._last_tray_badge:
+            self._last_tray_badge = key; self.tray.setIcon(build_tray_icon(p_cnt, f_cnt, template=sys.platform == "darwin"))
+
+    def toggle_tray_popover(self):
+        can_toggle = self.client.runtime is not None and not self._quitting and bool(self._status) and not self._busy
+        can_pair = self.client.runtime is not None and not self._quitting and not self._busy
+        self.tray_popover.update_snapshot(self._status, can_toggle=can_toggle, can_pair=can_pair)
+        self.tray_popover.toggle_near_tray(self.tray)
+
+    def _open_quota_settings(self):
+        self.reveal()
+        self.tabs.setCurrentIndex(3)
+        if hasattr(self.settings, "focus_quota_section"):
+            self.settings.focus_quota_section()
+
+    def _save_onboarding_collapsed(self, collapsed: bool):
+        if self.client.runtime is not None and not self._quitting:
+            self.submit(Endpoint.SAVE_SETTINGS, lambda _: None, body={"onboarding_collapsed": bool(collapsed)})
+
+    def _reopen_onboarding_from_settings(self):
+        self.tabs.setCurrentIndex(0)
+        self.status.reopen_onboarding()
 
     def _open_remote_settings(self, *, focus_viewer: bool = False):
         self.tabs.setCurrentIndex(3)
@@ -216,10 +209,12 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def _tray_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick or (
-            sys.platform != "darwin" and reason == QSystemTrayIcon.ActivationReason.Trigger
-        ):
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self.reveal()
+        elif reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.toggle_tray_popover() if sys.platform == "darwin" else self.reveal()
+        elif reason == QSystemTrayIcon.ActivationReason.Context and sys.platform == "darwin":
+            self.tray_menu.popup(QGuiApplication.primaryScreen().availableGeometry().topRight() if not self.tray.geometry().isValid() else self.tray.geometry().bottomLeft())
 
     def show_pairing(self):
         self.reveal()
@@ -229,9 +224,9 @@ class MainWindow(QMainWindow):
 
     def update_theme(self):
         apply_theme(QApplication.instance(), self._theme)
+        self._sync_tray_badge(self._last_tray_badge[0], self._last_tray_badge[1])
         self.tabs.nav.update()
-        if self.centralWidget() is not None:
-            self.centralWidget().update()
+        if self.centralWidget() is not None: self.centralWidget().update()
 
     @Slot(object)
     def set_core_state(self, state):
@@ -296,18 +291,14 @@ class MainWindow(QMainWindow):
             self.refresh_page(self.tabs.currentIndex())
 
     def refresh_page(self, index):
-        if self._busy:
-            return
-        if index == 1:
-            self.read(Endpoint.AGENTS, self._render_agents)
+        if self._busy: return
+        if index == 1: self.read(Endpoint.AGENTS, self._render_agents)
         if index == 2:
-            self.refresh_phones()
-            self.read(Endpoint.PROFILES, self._render_profiles)
+            self.refresh_phones(); self.read(Endpoint.PROFILES, self._render_profiles)
             self.read(Endpoint.INTERFACES, self._render_interfaces)
         if index == 3:
             self.read(Endpoint.PROFILES, self._render_profiles)
-            if not self.settings.loaded:
-                self.read(Endpoint.SETTINGS, self._render_settings)
+            if not self.settings.loaded: self.read(Endpoint.SETTINGS, self._render_settings)
 
     def refresh_phones(self):
         self.read(Endpoint.PHONES, self._render_phones)
@@ -348,6 +339,8 @@ class MainWindow(QMainWindow):
 
     def _render_settings(self, data):
         self.settings.render(data)
+        if "onboarding_collapsed" in data:
+            self.status.set_onboarding_collapsed_setting(data.get("onboarding_collapsed") is True)
         theme = data.get("theme", "system")
         if self._theme != theme:
             self._theme = theme
@@ -358,6 +351,12 @@ class MainWindow(QMainWindow):
         self.status.render(data)
         self.devices.render_status(data)
         monitoring = data.get("monitoring") is True
+        board = data.get("board_summary") if isinstance(data.get("board_summary"), dict) else {}
+        p_cnt, f_cnt, r_cnt = int(board.get("pending_count") or 0), int(board.get("failed_count") or 0), int(board.get("running_count") or 0)
+        self.tray.setToolTip(format_tray_tooltip(monitoring, p_cnt, f_cnt, r_cnt))
+        self._sync_tray_badge(p_cnt, f_cnt)
+        if self.tray_popover.isVisible():
+            self.tray_popover.update_snapshot(data, can_toggle=not self._busy, can_pair=not self._busy)
         set_pill(self.header_state, "● 监控中" if monitoring else "○ 已停止", "running" if monitoring else "neutral")
         self._note_data("当前连接", {
             key: data[key] for key in ("core_pid", "version", "lan_running", "lan_host", "lan_port", "mdns_active")
@@ -496,4 +495,5 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _finish_exit(self):
+        if hasattr(self, "tray_popover"): self.tray_popover.close()
         self.tray.hide(); self.exit_ready = True; QApplication.instance().quit()

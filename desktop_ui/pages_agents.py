@@ -4,10 +4,11 @@ from functools import partial
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from desktop_ui._agent_error_texts import ERROR_DETAILS, extract_actionable_command
+from desktop_ui._agent_error_texts import ERROR_DETAILS, extract_actionable_command, translate_agent_error
 from desktop_ui.brand_icons import AgentBadgeWidget, brand_order_index, resolve_brand
 from desktop_ui.collapsible import ElidedCaptionLabel
-from desktop_ui.controls import AnimatedCopyButton, RefreshSpinButton, StatusButton
+from desktop_ui.controls import AnimatedCopyButton, RefreshSpinButton, SoftGlassButton, StatusButton
+from desktop_ui.file_actions import open_config_file_readonly
 from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AnimatedCollapsible, SlidingCapsuleNav
 from desktop_ui.theme_palette import current_palette
@@ -57,7 +58,10 @@ def _resolve_guidance(agent: dict, meta) -> str:
 
 def _translate_detail(raw: object) -> str:
     text = str(raw or "").strip()
-    return ERROR_DETAILS.get(text, diagnostic_text(text)) if text else "未知异常"
+    if not text:
+        return "未知异常"
+    mapped = translate_agent_error(text)
+    return mapped if mapped is not None else ERROR_DETAILS.get(text, diagnostic_text(text))
 
 
 def _action_outcome(action: str, agent: dict) -> tuple[str | None, str, str, str]:
@@ -99,35 +103,24 @@ class AgentCardWidget(SoftGlassCard):
         box.setContentsMargins(8, 8, 16, 13)
         box.setSpacing(6)
 
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(4)
+        head = QHBoxLayout(); head.setContentsMargins(0, 0, 0, 0); head.setSpacing(4)
         self.badge = AgentBadgeWidget(agent_id, size=50, glyph_size=30, active=False)
         head.addWidget(self.badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        title_col = QVBoxLayout()
-        title_col.setContentsMargins(0, 0, 0, 0)
-        title_col.setSpacing(2)
+        title_col = QVBoxLayout(); title_col.setContentsMargins(0, 0, 0, 0); title_col.setSpacing(2)
         title_col.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        name_row = QHBoxLayout()
-        name_row.setContentsMargins(0, 0, 0, 0)
-        name_row.setSpacing(6)
-        self.name_label = label("", style="section")
-        self.name_label.setWordWrap(False)
+        name_row = QHBoxLayout(); name_row.setContentsMargins(0, 0, 0, 0); name_row.setSpacing(6)
+        self.name_label = label("", style="section"); self.name_label.setWordWrap(False)
         self.name_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.form_chip = label("", style="chip")
-        self.form_chip.setWordWrap(False)
+        self.form_chip = label("", style="chip"); self.form_chip.setWordWrap(False)
         self.form_chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         name_row.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
         name_row.addWidget(self.form_chip, alignment=Qt.AlignmentFlag.AlignVCenter)
-        name_row.addStretch()
-        title_col.addLayout(name_row)
+        name_row.addStretch(); title_col.addLayout(name_row)
 
         self.meta_line = label("", style="caption", mono=True)
-        self.meta_line.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.meta_line.hide()
-        title_col.addWidget(self.meta_line)
-        head.addLayout(title_col, stretch=1)
+        self.meta_line.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed); self.meta_line.hide()
+        title_col.addWidget(self.meta_line); head.addLayout(title_col, stretch=1)
 
         self.state_pill = AnimatedStatusPill("◌ 状态待确认", "neutral")
         head.addWidget(self.state_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -163,14 +156,18 @@ class AgentCardWidget(SoftGlassCard):
         self.fix_cmd_wrap.hide()
         body.addWidget(self.fix_cmd_wrap)
 
-        actions_row = QHBoxLayout()
-        actions_row.setSpacing(8)
+        actions_row = QHBoxLayout(); actions_row.setSpacing(8)
         self.action_buttons: dict[str, StatusButton] = {}
         for text, operation, _ in ACTIONS:
             btn = StatusButton(text)
             btn.clicked.connect(partial(on_action, agent_id, operation))
             self.action_buttons[operation] = btn
             actions_row.addWidget(btn)
+        self._err_config_path = ""
+        self.open_config_btn = SoftGlassButton("打开配置文件")
+        self.open_config_btn.clicked.connect(lambda: open_config_file_readonly(self._err_config_path) if self._err_config_path else None)
+        self.open_config_btn.hide()
+        actions_row.addWidget(self.open_config_btn)
         self.action_feedback = ElidedCaptionLabel()
         self.action_feedback.hide()
         self._action_spacer = QWidget()
@@ -231,14 +228,14 @@ class AgentCardWidget(SoftGlassCard):
                 [f"配置：{diagnostic_text(err_cfg)}"] if err_cfg else []
             )
             self.error_label.setStyleSheet(f"color: {current_palette().failed};")
-            self.error_label.setText(" · ".join(parts))
-            self.error_label.setVisible(bool(parts))
+            self.error_label.setText(" · ".join(parts)); self.error_label.setVisible(bool(parts))
             self._fix_cmd = extract_actionable_command(err_detail)
-            self.fix_cmd_label.setText(self._fix_cmd)
-            self.fix_cmd_wrap.setVisible(bool(self._fix_cmd))
+            self.fix_cmd_label.setText(self._fix_cmd); self.fix_cmd_wrap.setVisible(bool(self._fix_cmd))
+            self._err_config_path = str(err_cfg or agent.get("config_path") or "").strip()
+            self.open_config_btn.setVisible(bool(self._err_config_path))
         else:
-            self._fix_cmd = ""
-            self.error_label.setText(""); self.error_label.hide(); self.fix_cmd_wrap.hide()
+            self._fix_cmd = ""; self._err_config_path = ""
+            self.error_label.setText(""); self.error_label.hide(); self.fix_cmd_wrap.hide(); self.open_config_btn.hide()
 
         if agent.get("last_signal_at"):
             self.meta_line.setText(f"最近活动 · {time_label(agent['last_signal_at'])}"); self.meta_line.show()
@@ -271,6 +268,7 @@ class AgentCardWidget(SoftGlassCard):
         allow = self._ready and not self._busy
         for operation, btn in self.action_buttons.items():
             btn.setEnabled(allow and self._flag_enabled.get(operation, False))
+        self.open_config_btn.setEnabled(bool(self._err_config_path))
 
 
 def _metric_chip(caption_text: str, role: str) -> tuple[QWidget, SlidingNumber]:
@@ -473,6 +471,7 @@ class AgentsPage:
                     target_card.latch_action_error(agent_doc.get("detail"), agent_doc.get("config_path"))
                 else:
                     target_card.clear_latched_error()
+                    target_card.update_data(agent_doc)
             if updated is not None and self._agents is not None:
                 self.render([updated if item.get("id") == updated["id"] else item for item in self._agents])
             target_card = self._cards.get(agent_id)

@@ -43,7 +43,39 @@ ERROR_DETAILS: dict[str, str] = {
         "~/.dsh/agent-monitor-hooks.json 中已存在未托管的配置",
     "Existing cordis.patch.yml has an unsupported YAML layout. Edit it manually.":
         "现有 cordis.patch.yml 顶层 YAML 结构不受自动改写支持，请先手动整理为标准列表格式",
+    "Invalid TOML syntax in Kimi config.toml.":
+        "Kimi 配置文件（config.toml）存在 TOML 语法错误，请点击下方「打开配置文件」检查括号、引号或键值格式后重试",
+    "Could not parse a [[hooks]] block in Kimi config.toml.":
+        "无法解析 Kimi config.toml 中的 [[hooks]] 配置块，请打开配置文件核对语法格式后重试",
+    "Unexpected [[hooks]] block structure in Kimi config.toml.":
+        "Kimi config.toml 中的 [[hooks]] 结构异常，请确保每个 [[hooks]] 均为标准表数组段落",
+    "Kimi config.toml exceeds the supported size.":
+        "Kimi config.toml 文件体积超出安全上限（1 MB），请打开配置文件检查内容是否异常膨胀",
+    "Kimi config.toml is not valid UTF-8.":
+        "Kimi config.toml 不是有效的 UTF-8 编码文件，请将其保存为 UTF-8 编码后重试",
+    "Existing 'hooks' field in Kimi config.toml must be an array of tables.":
+        "Kimi config.toml 中的 hooks 字段须为 [[hooks]] 表数组格式，请打开配置文件调整后重试",
+    "Inline hooks array in Kimi config.toml cannot be edited safely; use [[hooks]] tables.":
+        "Kimi config.toml 使用了内联 hooks = [...] 写法，为避免丢失注释请改为 [[hooks]] 表段落格式",
+    "Kimi [[hooks]] entry violates strict 4-key schema.":
+        "Kimi [[hooks]] 条目包含未受支持的字段，仅允许 event / command / timeout / matcher",
+    "Kimi [[hooks]] must omit matcher for wildcard matching (matcher='*' is invalid regex).":
+        "Kimi [[hooks]] 通配匹配须省略 matcher 字段（matcher='*' 非合法正则），请打开配置文件移除该行",
+    "TOML parsing requires Python 3.11+ (tomllib) or 'tomli' on Python 3.10.":
+        "当前运行环境缺少 TOML 解析模块（需 Python 3.11+ tomllib 或安装 tomli）",
 }
+
+
+def translate_agent_error(raw: object) -> str | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text in ERROR_DETAILS:
+        return ERROR_DETAILS[text]
+    lower = text.lower()
+    if "kimi" in lower and ("toml" in lower or "config.toml" in lower):
+        return "Kimi 配置文件（config.toml）格式异常，请点击「打开配置文件」检查 TOML 语法与 [[hooks]] 段落后重试"
+    return None
 
 
 def extract_actionable_command(raw: object) -> str:

@@ -27,6 +27,7 @@ from ._core_status import inspect_activity
 from ._quota_settings import (
     build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings,
 )
+from ._status_board import BoardMirror, build_board_summary
 from .agent_manager import AgentManager
 from .diagnostics import VERSION
 from .identity import load_or_create_identity
@@ -75,14 +76,12 @@ class DesktopCore:
         self.lock = ProcessLock(self.data_dir / "core.lock")
         self.gate = asyncio.Lock()
         self.shutdown_requested = asyncio.Event()
-        self.settings = {}
-        self.offer = None
-        self.last_error = None
-        self._signals = {}
+        self.settings, self.offer, self.last_error, self._signals = {}, None, None, {}
         self._serve_task = self._server = None
         self._owns_lock = False
         self.lan = self.controller = None
         self._default_display_name = _default_display_name()
+        self._board_mirror = BoardMirror()
         self.secret_store = secret_store if secret_store is not None else SecretStore(self.data_dir)
         helper, executable = _packaged_commands()
         self.helper = helper_executable if helper_executable is not None else helper
@@ -188,14 +187,19 @@ class DesktopCore:
             except RuntimeError:
                 return 0
             try:
-                return post(batch)
+                status = post(batch)
+                if status == 200:
+                    self._board_mirror.observe_batch(batch)
+                return status
             finally:
                 lock.release()
         return serialized
 
     async def _ingest_local(self, batch, *, drain_more=False):
         with delivery_lock(self.data_dir):
-            return await self.lan.ingest_local_events(batch, drain_more=drain_more)
+            res = await self.lan.ingest_local_events(batch, drain_more=drain_more)
+            self._board_mirror.observe_batch(batch)
+            return res
 
     @property
     def display_name(self):
@@ -338,6 +342,7 @@ class DesktopCore:
                 "paired_phone_count": sum(item["revoked_at"] is None for item in self.pairings.list_phones()),
                 "agents_connected": agents, "agents_awaiting_trust": awaiting_trust,
                 "recent_events": recent, "last_error": error,
+                "board_summary": build_board_summary(self, self._board_mirror),
                 "core_pid": os.getpid(), "restart_count": self.settings["restart_count"], "version": VERSION}
 
     def phones(self):
@@ -380,16 +385,12 @@ class DesktopCore:
         return {"revoked": True, "disconnected_streams": disconnected}
 
     def interfaces(self):
-        physical_list = network.list_lan_interfaces()
-        physical = set(physical_list)
-        all_items = network.list_lan_interfaces(include_virtual=True)
-        preferred = network.select_preferred_interface(physical_list) or network.select_preferred_interface(all_items)
-        interfaces = [
-            {"name": item.name, "ip": item.bind_host, "is_default": preferred is not None and item == preferred,
-             "is_virtual": item not in physical}
-            for item in all_items
-        ]
-        return {"interfaces": interfaces, "selected_ip": self.settings.get("selected_ip") or "",
+        phys = network.list_lan_interfaces()
+        phys_set, all_items = set(phys), network.list_lan_interfaces(include_virtual=True)
+        pref = network.select_preferred_interface(phys) or network.select_preferred_interface(all_items)
+        items = [{"name": i.name, "ip": i.bind_host, "is_default": pref is not None and i == pref,
+                  "is_virtual": i not in phys_set} for i in all_items]
+        return {"interfaces": items, "selected_ip": self.settings.get("selected_ip") or "",
                 "diagnostics": list(network.firewall_hints())}
 
     async def set_interface(self, ip):
@@ -465,9 +466,9 @@ class DesktopCore:
 
     def public_settings(self):
         return {
-            "autostart": self.autostart.is_enabled(),
-            "theme": self.settings.get("theme", "system"),
+            "autostart": self.autostart.is_enabled(), "theme": self.settings.get("theme", "system"),
             "display_name": self.display_name,
+            "onboarding_collapsed": self.settings.get("onboarding_collapsed") is True,
             **build_public_quota_settings(self),
         }
 

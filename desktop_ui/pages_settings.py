@@ -9,6 +9,7 @@ from desktop_runtime.diagnostics import VERSION
 from desktop_ui.controls import (
     AnimatedCopyButton, SoftGlassComboBox, SoftGlassSwitch, StatusButton,
 )
+from desktop_ui.file_actions import reveal_action_label, reveal_in_file_manager
 from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AnimatedBanner, AnimatedCollapsible
 from desktop_ui.motion_engine import FieldShakeHelper
@@ -45,10 +46,11 @@ def _configure_form(form: QFormLayout) -> None:
 
 
 class SettingsPage:
-    def __init__(self, perform, on_toggle_diagnostics=None, on_toast=None):
+    def __init__(self, perform, on_toggle_diagnostics=None, on_toast=None, on_reopen_onboarding=None):
         self.perform = perform
         self._on_toggle_diagnostics = on_toggle_diagnostics or (lambda _: None)
         self._on_toast = on_toast or (lambda *a, **kw: None)
+        self._on_reopen_onboarding = on_reopen_onboarding or (lambda: None)
         self.widget, layout = page("设置", "管理桌面应用、远程自托管连接与维护诊断。", chip_text="桌面配置")
         self._settings = None
         self._active_profile_id = None
@@ -89,6 +91,12 @@ class SettingsPage:
         name_row.addWidget(self.save_name_btn)
         form.addRow("电脑显示名称", name_wrap)
         pref_box.addLayout(form)
+        guide_row = QHBoxLayout()
+        guide_row.setContentsMargins(0, 2, 0, 0)
+        guide_row.addWidget(label("需要回顾本地接入与手机配对步骤？", style="caption"), stretch=1)
+        self.reopen_onboarding_btn = button("重新打开快速上手", self._on_reopen_onboarding)
+        guide_row.addWidget(self.reopen_onboarding_btn)
+        pref_box.addLayout(guide_row)
         layout.addWidget(pref_card)
 
         self.quota = QuotaSettingsSection(self.perform, parent_widget=self.widget, on_toast=self._on_toast)
@@ -160,8 +168,11 @@ class SettingsPage:
             lambda: QApplication.clipboard().setText(self._last_diag_path) if self._last_diag_path else None,
         )
         self.copy_diag_btn.hide()
+        self.reveal_diag_btn = button(reveal_action_label(), self._reveal_diagnostic_bundle)
+        self.reveal_diag_btn.hide()
         diag_row.addWidget(self.diagnostic_path, stretch=1)
         diag_row.addWidget(self.copy_diag_btn)
+        diag_row.addWidget(self.reveal_diag_btn)
         self._diag_path_banner = AnimatedBanner(diag_wrap, parent=self.widget)
         maint_box.addWidget(self._diag_path_banner)
 
@@ -247,6 +258,9 @@ class SettingsPage:
 
     def focus_remote_form(self, *, focus_viewer: bool = False):
         (self.viewer_token if focus_viewer and self.endpoint.text().strip() else self.endpoint).setFocus()
+
+    def focus_quota_section(self):
+        self.quota.online_enabled.setFocus()
 
     def _save_autostart(self):
         # Optimistic toggle (A5): keep new switch state, only rollback on IPC error.
@@ -410,17 +424,23 @@ class SettingsPage:
     def open_releases():
         QDesktopServices.openUrl(QUrl(RELEASES))
 
+    def _reveal_diagnostic_bundle(self):
+        if self._last_diag_path:
+            reveal_in_file_manager(self._last_diag_path)
+
     def export(self):
         def exported(result):
             if result.get("redacted") is True and result.get("path"):
                 self._last_diag_path = str(result["path"])
                 self.diagnostic_path.setText(f"脱敏诊断包已保存到\n{self._last_diag_path}")
                 self.copy_diag_btn.show()
+                self.reveal_diag_btn.show()
                 self._on_toast("脱敏诊断包已导出", tone="good")
             else:
                 self._last_diag_path = ""
                 self.diagnostic_path.setText("无法确认脱敏诊断包已经导出。")
                 self.copy_diag_btn.hide()
+                self.reveal_diag_btn.hide()
             self._diag_path_banner.set_shown(True)
         self.perform(Endpoint.DIAGNOSTICS, on_success=exported)
 
