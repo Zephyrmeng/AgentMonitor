@@ -15,15 +15,9 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from desktop_runtime._quota_settings import (
-    KIMI_QUOTA_SECRET_SLOT,
-    ONLINE_QUOTA_SOURCES,
-    QuotaSettings,
-    apply_claude_statusline_bridge,
-    configure_sender_telemetry,
-    has_kimi_quota_key,
-    is_claude_statusline_bridge_active,
-    load_kimi_quota_key,
-    load_quota_settings,
+    KIMI_QUOTA_SECRET_SLOT, ONLINE_QUOTA_SOURCES, QuotaSettings, apply_claude_statusline_bridge,
+    configure_sender_telemetry, has_kimi_quota_key, is_claude_statusline_bridge_active,
+    load_kimi_quota_key, load_quota_settings,
 )
 from platform_adapters.atomic_fs import atomic_write
 from platform_adapters.secrets import SecretStore
@@ -69,15 +63,9 @@ def _make_isolated_core(tmp_path: Path):
         helper.chmod(0o700)
     store = SecretStore(data_dir, use_keychain=False)
     return DesktopCore(
-        data_dir,
-        helper_executable=helper,
-        secret_store=store,
-        autostart=_NoAutostart(),
-        home_dir=home_dir,
-        env={"HOME": str(home_dir), "USERPROFILE": str(home_dir), "PATH": ""},
-        lan_host="127.0.0.1",
-        lan_port=0,
-        advertise=False,
+        data_dir, helper_executable=helper, secret_store=store, autostart=_NoAutostart(),
+        home_dir=home_dir, env={"HOME": str(home_dir), "USERPROFILE": str(home_dir), "PATH": ""},
+        lan_host="127.0.0.1", lan_port=0, advertise=False,
     )
 
 
@@ -111,12 +99,7 @@ def test_legacy_settings_defaults_interval_clamping_and_telemetry_hot_reload(tmp
     }).encode("utf-8"))
 
     legacy = load_quota_settings(json.loads((data_dir / "desktop-settings.json").read_text(encoding="utf-8")))
-    assert legacy == QuotaSettings(
-        online_quota_enabled=False,
-        online_quota_sources=(),
-        online_quota_interval_s=300,
-        claude_statusline_bridge_enabled=False,
-    )
+    assert legacy == QuotaSettings(False, (), 300, False)
 
     async def exercise():
         core = _make_isolated_core(tmp_path)
@@ -358,6 +341,37 @@ def test_claude_statusline_bridge_wrap_backup_unwrap_cleanup_and_headless_entry(
     )
     assert res.returncode == 0 and res.stderr == ""
     assert (frozen_state / "claude_rate_limits.json").is_file()
+
+
+def test_windows_claude_statusline_list2cmdline_roundtrip(monkeypatch):
+    from pathlib import PureWindowsPath
+    import shlex
+    import desktop_runtime._claude_bridge_ops as ops
+
+    monkeypatch.setattr(ops.os, "name", "nt")
+    exe = r"C:\Program Files\AgentMonitor\agent-monitor-hook.exe"
+    cases = [
+        (r"C:\Users\Alice\data", r'"C:\Program Files\MyBar\bar.exe" --mode compact'),
+        (r"C:\Users\Alice\data", 'python -c "print(1)"'),
+        (r"C:\Users\Alice\data", "echo 'hi'"),
+        ("C:\\Users\\O'Brien\\my data\\", '"C:\\Tools\\O\'Brien\\status.cmd" --quote "\\"ok\\""'),
+    ]
+    for state_raw, delegate in cases:
+        state_path = PureWindowsPath(state_raw)
+        orig = {"model": "sonnet", "statusLine": {"type": "command", "command": delegate, "padding": 1}}
+        wrapped = ops._plan_frozen_wrap(orig, exe, state_path)
+        cmd = wrapped["statusLine"]["command"]
+        rec_state, rec_delegate = ops._extract_bridge_args(cmd)
+        assert rec_state == state_raw.rstrip("\\") and rec_delegate == delegate
+        assert ops._bridge_owned_by_instance(cmd, state_path) is True
+        assert ops._bridge_owned_by_instance(cmd, PureWindowsPath(r"C:\Users\Other\data")) is False
+        assert ops._plan_frozen_wrap(wrapped, exe, state_path) == wrapped
+        assert ops._plan_any_unwrap(wrapped, state_path) == orig
+    legacy_posix = " ".join(shlex.quote(p) for p in (
+        r"C:\Python312\python.exe", "-IB", r"C:\repo\collector\claude_statusline_bridge.py",
+        "--state-dir", r"C:\Users\O'Brien\data", "--delegate-cmd", "echo 'hi'",
+    ))
+    assert ops._extract_bridge_args(legacy_posix) == (r"C:\Users\O'Brien\data", "echo 'hi'")
 
 
 def test_settings_page_quota_card_interactions_optimistic_rollback_and_no_overflow(app):

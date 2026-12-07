@@ -8,6 +8,8 @@ from urllib.parse import quote
 
 import httpx
 
+from desktop_runtime.diagnostics import VERSION
+
 
 class Endpoint(Enum):
     STATUS = ("GET", "status")
@@ -62,7 +64,7 @@ def read_runtime(data_dir: Path) -> Runtime:
     if len(raw) > 8192:
         raise ValueError("Oversized runtime descriptor")
     data = json.loads(raw)
-    if not isinstance(data, dict) or data.get("version") != "0.11.0":
+    if not isinstance(data, dict) or data.get("version") != VERSION:
         raise ValueError("Invalid runtime descriptor")
     port, bearer, pid, launch_id = (data.get(k) for k in ("port", "bearer", "pid", "launch_id"))
     if (type(port) is not int or not 1 <= port <= 65535

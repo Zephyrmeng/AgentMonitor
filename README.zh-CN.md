@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor — 局域网优先、严格只读的 macOS / Windows 柔光玻璃桌面端与 Android 13–17 手机监控端，支持 Codex、Antigravity 与 Claude Code">
+  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor — 局域网优先、严格只读的 macOS / Windows 柔光玻璃桌面端与 Android 13–17 手机监控端，支持 9 款本地 AI 编程助手">
 </p>
 
 # Agent Monitor
 
-在同一 Wi-Fi / 局域网下，用 Android 手机实时查看本地 AI 编程助手（**Codex CLI / Desktop**、**Claude Code**、**Antigravity**）的运行进展——**全程严格只读，不开放任何远程控制通路**。日常局域网使用无需安装 Python、Git、Docker 或打开终端；当 Agent 等待审批、失败或完成回合时，手机端即时展示脱敏状态、通知、超级岛 / 实况通知与桌面小组件，外出时也可切换至自托管 HTTPS 远程中继在 4G/5G 下只读监控。
+在同一 Wi-Fi / 局域网下，用 Android 手机实时查看 **9** 款本地 AI 编程助手（**Codex CLI / Desktop**、**Claude Code**、**Antigravity**、**WorkBuddy**、**Kimi Code**、**ZCode**、**Qwen Code**、**Qoder**、**DeepSeek Harness**）的运行进展——**全程严格只读，不开放任何远程控制通路**。日常局域网使用无需安装 Python、Git、Docker 或打开终端；当 Agent 等待审批、失败或完成回合时，手机端即时展示脱敏状态、多 Agent 用量/配额进度、通知、超级岛 / 实况通知与 2×1 / 4×1 / 4×2 / 4×3 桌面小组件，外出时也可切换至自托管 HTTPS 远程中继在 4G/5G 下只读监控。
 
 ---
 
@@ -36,15 +36,15 @@
 
 ## 下载安装
 
-前往 [GitHub Releases（`v0.11.0`）](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) 直接下载 macOS、Windows 与 Android 各端正式安装包，并对照随附的 `SHA256SUMS.txt` 校验完整性（同页附带 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`macos-signature.txt` 与双平台 `LGPL_CORRESPONDING_SOURCES-*.txt`）。
+前往 [GitHub Releases（`v1.0.0`）](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) 直接下载 macOS、Windows 与 Android 各端正式安装包，并对照随附的 `SHA256SUMS.txt` 校验完整性（同页附带 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`macos-signature.txt` 与双平台 `LGPL_CORRESPONDING_SOURCES-*.txt`）。
 
-> **界面语言说明（`v0.11.0`）**：桌面端与 Android 客户端当前界面均为**简体中文（`zh-CN`）**，双语界面本地化计划于 `v0.12.0` 提供。
+> **界面语言说明（`v1.0.0`）**：桌面端与 Android 客户端当前界面均为**简体中文（`zh-CN`）**，双语界面本地化计划于后续版本提供。
 
 | 平台 | 支持架构 | 官方 Release 产物 | 当前状态与签名 |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon（`arm64`） | `AgentMonitor-0.11.0-macos-arm64.dmg` | 已在本地 Apple Silicon 实机与 CI `macos-15` 通过；当前为 **ad-hoc 签名**（Apple Developer ID 签名与公证待凭据） |
-| **Windows** | Windows 11（`x64`） | `AgentMonitor-0.11.0-windows-x64-setup.exe` 与 `AgentMonitor-0.11.0-windows-x64-portable.zip` | 已在 CI `windows-latest` 构建并冒烟通过；当前**未签名**（Authenticode 证书与物理 Windows 11 人工交互待补） |
-| **Android** | Android 13–17（API 33–37） | `AgentMonitor-v0.11.0-release.apk`（`versionCode = 20`） | **正式签名 Release APK**（已发布至 [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases/latest)，`apksigner` SHA-256 证书指纹 `bf734aa4cd17267c3772670e0b6a3ba3bbe3463bc254abfbe3b56720c417609a`）；若此前安装过旧 CI 预览 `app-debug.apk`，需先卸载后再安装 |
+| **macOS** | Apple Silicon（`arm64`） | `AgentMonitor-1.0.0-macos-arm64.dmg` | 已在本地 Apple Silicon 实机与 CI `macos-15` 通过；当前为 **ad-hoc 签名**（Apple Developer ID 签名与公证待凭据） |
+| **Windows** | Windows 11（`x64`） | `AgentMonitor-1.0.0-windows-x64-setup.exe` 与 `AgentMonitor-1.0.0-windows-x64-portable.zip` | 已在 CI `windows-latest` 构建并冒烟通过；当前**未签名**（Authenticode 证书与物理 Windows 11 人工交互待补） |
+| **Android** | Android 13–17（API 33–37） | `AgentMonitor-v1.0.0-release.apk`（`versionCode = 21`） | **正式签名 Release APK**（已发布至 [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases/latest)，`apksigner` SHA-256 证书指纹 `bf734aa4cd17267c3772670e0b6a3ba3bbe3463bc254abfbe3b56720c417609a`）；若此前安装过旧 CI 预览 `app-debug.apk`，需先卸载后再安装 |
 
 安装前请对照 `SHA256SUMS.txt` 校验文件完整性。切勿为运行未签名或 ad-hoc 构建而全局关闭 Gatekeeper、SmartScreen、系统安全扫描或防火墙。
 
@@ -53,9 +53,9 @@
 
 请仅通过系统自带的单应用放行流程完成首次启动或侧载安装，**保持全局安全防护开启**：
 
-- **macOS 15+（ad-hoc）**：打开 `AgentMonitor-0.11.0-macos-arm64.dmg` 并将 `AgentMonitor.app` 拖入 `/Applications`（应用程序）后启动一次；若弹出 Gatekeeper 提示，先点 **完成（Done）**，再打开 **系统设置 → 隐私与安全性 → 安全性**，在 `AgentMonitor` 条目旁点击 **仍要打开（Open Anyway）**。
-- **Windows 11（未签名）**：若运行 `AgentMonitor-0.11.0-windows-x64-setup.exe` 或便携包时弹出 Microsoft Defender SmartScreen 提示，点击 **更多信息（More info）→ 仍要运行（Run anyway）**。
-- **Android / HyperOS（侧载）**：安装 `AgentMonitor-v0.11.0-release.apk` 时，仅允许当前浏览器或文件管理器安装未知来源应用，并保持系统安全扫描开启；若此前装过旧 CI 预览 `app-debug.apk`，需先卸载旧预览包再安装正式签名包。
+- **macOS 15+（ad-hoc）**：打开 `AgentMonitor-1.0.0-macos-arm64.dmg` 并将 `AgentMonitor.app` 拖入 `/Applications`（应用程序）后启动一次；若弹出 Gatekeeper 提示，先点 **完成（Done）**，再打开 **系统设置 → 隐私与安全性 → 安全性**，在 `AgentMonitor` 条目旁点击 **仍要打开（Open Anyway）**。
+- **Windows 11（未签名）**：若运行 `AgentMonitor-1.0.0-windows-x64-setup.exe` 或便携包时弹出 Microsoft Defender SmartScreen 提示，点击 **更多信息（More info）→ 仍要运行（Run anyway）**。
+- **Android / HyperOS（侧载）**：安装 `AgentMonitor-v1.0.0-release.apk` 时，仅允许当前浏览器或文件管理器安装未知来源应用，并保持系统安全扫描开启；若此前装过旧 CI 预览 `app-debug.apk`，需先卸载旧预览包再安装正式签名包。
 
 </details>
 
@@ -70,8 +70,8 @@
    - **Windows 11（`x64`）**：运行用户级 `.exe` 安装程序（无需管理员权限，安装完成默认启动并支持可选桌面快捷方式）；若 Windows Defender 防火墙提示，仅允许「专用网络」。
    - 点击 **开启监控**。关闭窗口默认退回菜单栏 / 系统托盘继续运行（macOS 点击 Dock 图标、Windows 单击托盘图标可重新唤起窗口）；点击 **停止监控** 或 **退出** 才会彻底停止采集。
 2. **在桌面端启用 Agent**
-   - 切到 **「Agent」** 页，点击 **Claude Code**、**Codex CLI / Desktop** 或 **Antigravity** 旁的 **启用**。
-   - 写入前自动备份原有配置，且仅维护 Agent Monitor 自己注册的 Hook 条目。
+   - 切到 **「Agent」** 页，点击已安装的本地编程助手（**Codex CLI / Desktop**、**Claude Code**、**Antigravity**、**WorkBuddy**、**Kimi Code**、**ZCode**、**Qwen Code**、**Qoder** 或 **DeepSeek Harness**）旁的 **启用**。
+   - 写入前自动生成 `0600` 时间戳备份，且仅维护 Agent Monitor 自己注册的 Hook 条目；如需低频同步在线配额（默认关闭），可在 **「设置 → 用量与配额同步」** 按源开启。
    - **Codex 信任步骤**：启用后需在 Codex CLI 运行 `/hooks` 或在 Codex Desktop 打开 **Settings → Hooks** 信任 Agent Monitor 条目后才会推送实时状态（信任前桌面端会如实显示「待信任」）。
 3. **连接 Android 手机**
    - 在手机打开 **Agent Monitor**（也可先点 **体验演示** 离线浏览）。
@@ -103,20 +103,22 @@
 
 | 平台 | 定位 | 当前验证状态 |
 | --- | --- | --- |
-| **macOS Apple Silicon（`arm64`）** | 首选桌面端 | **已实机通过**：干净卸载态经 `.dmg` 拖入 `/Applications/AgentMonitor.app` 全新安装、首次启动、三步上手、84% 纯平哑光图标（Dock + 菜单栏 Template 图标）、ad-hoc 覆盖升级保留本地 `0600` 密钥与配对（无 Keychain 锁死），以及连接 Antigravity 与 Codex；CI `macos-15` 通过。Developer ID 签名与 Apple 公证待证书 |
+| **macOS Apple Silicon（`arm64`）** | 首选桌面端 | **已实机通过**：干净卸载态经 `.dmg` 拖入 `/Applications/AgentMonitor.app` 全新安装、首次启动、三步上手、9 款 Agent 彩晕卡片与可选配额设置页、ad-hoc 覆盖升级保留本地 `0600` 密钥与配对（无 Keychain 锁死），以及连接 Antigravity 与 Codex；CI `macos-15` 通过。Developer ID 签名与 Apple 公证待证书 |
 | **Windows 11（`x64`）** | 首选桌面端 | **仅 CI 与打包冒烟通过**：GitHub Actions `windows-latest` 原生构建、跨平台单测、Inno Setup 用户安装与便携 `.zip`、无 Python `PATH` 启动与覆盖升级冒烟通过；未签名，物理 Windows 11 真机人工交互待补 |
-| **Android 13–17（API 33–37）** | 只读手机端 | **已实机通过**：实体 **小米 17 Pro（`25098PN5AC`，HyperOS 4 / Android 17）** 实测应用内 CameraX + ZXing 离线扫码两步配对、SPKI 固定局域网实时流、HyperOS 4 超级岛 / 实况通知与小组件、Wi-Fi↔5G 自动重连、外出 5G 切远程中继并扫码连入自建中继，以及新版 84% 哑光桌面图标与超级岛单色图标；Android 17 模拟器与 JVM 单测通过 |
-| **Intel Mac（`x86_64`）、Windows ARM64、Windows 10、WSL2** | 未验证 | 未构建或未实测，`v0.11.0` 不承诺支持 |
+| **Android 13–17（API 33–37）** | 只读手机端 | **已实机通过**：实体 **小米 17 Pro（`25098PN5AC`，HyperOS 4 / Android 17）** 实测应用内 CameraX + ZXing 离线扫码两步配对、SPKI 固定局域网实时流、总览一体化顶卡与多 Agent 配额栏、HyperOS 4 超级岛 / 实况通知、2×1 / 4×1 / 4×2 / 4×3 纯白小组件、Wi-Fi↔5G 自动重连，以及外出 5G 切远程中继扫码连入自建中继；Android 17 模拟器与 JVM 单测通过 |
+| **Intel Mac（`x86_64`）、Windows ARM64、Windows 10、WSL2** | 未验证 | 未构建或未实测，`v1.0.0` 不承诺支持 |
 
 ### 本地编程 Agent 支持状态
 
 | Agent | macOS | Windows | 说明 |
 | --- | --- | --- | --- |
-| **Codex CLI / Desktop** | Hook 接入、修复、撤销与实机联动已通过 | PowerShell UTF-8 Hook 封装与 CI 测试已通过 | 需在 Codex 中通过 `/hooks` 或 **Settings → Hooks** 确认信任；物理 Windows 实机联调待补 |
-| **Claude Code** | Hook 接入、修复与撤销已通过 | Hook 托管与 CI IPC 闭环测试已通过 | 保留无关用户 Hook；遇到 `disableAllHooks` / `allowManagedHooksOnly` 策略时卡片直接提示 |
-| **Antigravity** | Hook 接入、修复、撤销与实机联动已通过 | 配置探测与 Hook 管理单测已通过 | 物理 Windows 桌面联调待补 |
+| **Codex CLI / Desktop** | Hook 接入、修复、撤销与实机联动已通过 | PowerShell UTF-8 Hook 封装与 CI 测试已通过 | 覆盖 10 项生命周期事件；需在 Codex 中通过 `/hooks` 或 **Settings → Hooks** 确认信任；支持可选 `codex app-server` 速率限制同步；物理 Windows 实机联调待补 |
+| **Claude Code** | Hook 接入、修复与撤销已通过 | Hook 托管与 CI IPC 闭环测试已通过 | 保留无关用户 Hook；遇到 `disableAllHooks` / `allowManagedHooksOnly` 策略时卡片直接提示；支持可选 `statusLine` 链式配额桥接 |
+| **Antigravity** | Hook 接入、修复、撤销与实机联动已通过 | 配置探测与 Hook 管理单测已通过 | 支持本地会话用量探测与可选 `agy` CLI 配额同步；物理 Windows 桌面联调待补 |
+| **WorkBuddy / Kimi Code / ZCode / Qwen Code / Qoder** | Hook 生命周期、本地用量探测与离屏 UI 已通过 | Hook 配置与适配器单测已通过 | 原子 `0600` 备份与无损卸载；支持可选 Kimi 钥匙串长效 Key 与闲置期配额缓存保鲜；物理 Windows 实机联调待补 |
+| **DeepSeek Harness** | 双文件 Cordis Hook 生命周期、打包 Helper 冒烟与单测已通过 | 适配器、双文件事务与打包 Helper 冒烟已通过 | 需在 `~/.dsh` 本地安装官方 `@deepseek/cordis-plugin-hooks` 桥接包；原子托管 `cordis.patch.yml` 与 `agent-monitor-hooks.json` |
 
-**自动化回归基线**：Python 全量回归 `631 passed`，Android JVM 单测 `374 passed`，Debug 与 Release APK 均为精确 `10` 项合并权限（源码 `7` 项，严格零 `ACCESS_LOCAL_NETWORK`），`android_test_harness.py --self-check` 与 `check_public_export.py` 全绿。
+**自动化回归基线**：Python 全量回归 `722 passed`（另加桌面 PySide6 离屏测试套件 `68 passed`），Android JVM 单测 `475 passed`，Debug 与 Release APK 均为精确 `10` 项合并权限（源码 `7` 项，严格零 `ACCESS_LOCAL_NETWORK`），`android_test_harness.py --self-check` 与 `check_public_export.py` 全绿。
 
 ---
 

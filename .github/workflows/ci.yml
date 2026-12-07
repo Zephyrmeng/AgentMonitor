@@ -245,7 +245,7 @@ jobs:
       - name: Smoke test isolated onedir and installer upgrade without Python on PATH
         run: |
           python packaging/smoke_package.py windows dist/AgentMonitor
-          python packaging/smoke_package.py windows dist/AgentMonitor --installer dist/AgentMonitor-0.11.0-windows-x64-setup.exe
+          python packaging/smoke_package.py windows dist/AgentMonitor --installer dist/AgentMonitor-1.0.0-windows-x64-setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: agentmonitor-windows-x64

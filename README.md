@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor — strictly read-only LAN-first macOS and Windows Soft Glass desktop client with Android 13–17 companion app for Codex, Antigravity, and Claude Code">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor — strictly read-only LAN-first macOS and Windows Soft Glass desktop client with Android 13–17 companion app for 9 local AI coding agents">
 </p>
 
 # Agent Monitor
 
-Watch local AI coding agents (**Codex CLI / Desktop**, **Claude Code**, and **Antigravity**) from your Android phone on the same Wi-Fi/LAN — **strictly read-only**, with no remote control channel and no terminal, Python, Git, or Docker needed for everyday LAN monitoring. When an agent requests approval, fails, or finishes a turn, your phone shows sanitized run status, notifications, Live Updates / Super Island pills, and home-screen widgets; an optional self-hosted HTTPS relay supports read-only 4G/5G monitoring away from home.
+Watch **9** local AI coding agents (**Codex CLI / Desktop**, **Claude Code**, **Antigravity**, **WorkBuddy**, **Kimi Code**, **ZCode**, **Qwen Code**, **Qoder**, and **DeepSeek Harness**) from your Android phone on the same Wi-Fi/LAN — **strictly read-only**, with no remote control channel and no terminal, Python, Git, or Docker needed for everyday LAN monitoring. When an agent requests approval, fails, or finishes a turn, your phone shows sanitized run status, multi-agent quota usage, notifications, Live Updates / Super Island pills, and 2×1 / 4×1 / 4×2 / 4×3 home-screen widgets; an optional self-hosted HTTPS relay supports read-only 4G/5G monitoring away from home.
 
 ---
 
@@ -36,15 +36,15 @@ All screenshots below use **synthetic demo data** only — no private repository
 
 ## Download
 
-Download the official `v0.11.0` packages for macOS, Windows, and Android directly from [GitHub Releases (`v0.11.0`)](https://github.com/Zephyrmeng/AgentMonitor/releases/latest), and verify every download against the attached `SHA256SUMS.txt` (published alongside `LICENSE`, `THIRD_PARTY_NOTICES.md`, `macos-signature.txt`, and platform-specific `LGPL_CORRESPONDING_SOURCES-*.txt`).
+Download the official `v1.0.0` packages for macOS, Windows, and Android directly from [GitHub Releases (`v1.0.0`)](https://github.com/Zephyrmeng/AgentMonitor/releases/latest), and verify every download against the attached `SHA256SUMS.txt` (published alongside `LICENSE`, `THIRD_PARTY_NOTICES.md`, `macos-signature.txt`, and platform-specific `LGPL_CORRESPONDING_SOURCES-*.txt`).
 
-> **UI language note (`v0.11.0`)**: Both the desktop and Android clients currently ship with a **Simplified Chinese (`zh-CN`) UI**; bilingual localization is planned for `v0.12.0`. Control names below pair English descriptions with their exact Chinese UI labels (e.g., `开启监控 (Start Monitoring)`).
+> **UI language note (`v1.0.0`)**: Both the desktop and Android clients currently ship with a **Simplified Chinese (`zh-CN`) UI**; bilingual UI localization is planned for a future release. Control names below pair English descriptions with their exact Chinese UI labels (e.g., `开启监控 (Start Monitoring)`).
 
 | Platform | Target | Official Release Asset | Status & Signing |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon (`arm64`) | `AgentMonitor-0.11.0-macos-arm64.dmg` | Real-device verified on Apple Silicon & CI `macos-15`; **ad-hoc signed** (Developer ID signing & Apple notarization pending credentials) |
-| **Windows** | Windows 11 (`x64`) | `AgentMonitor-0.11.0-windows-x64-setup.exe` & `AgentMonitor-0.11.0-windows-x64-portable.zip` | Built & smoke-tested on CI `windows-latest`; **unsigned** (Authenticode certificate & physical Windows 11 manual interactive check pending) |
-| **Android** | Android 13–17 (API 33–37) | `AgentMonitor-v0.11.0-release.apk` (`versionCode = 20`) | **Signed Release APK** published on [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) (verifiable with `apksigner`, SHA-256 cert `bf734aa4cd17267c3772670e0b6a3ba3bbe3463bc254abfbe3b56720c417609a`); uninstall any older CI preview `app-debug.apk` first before installing |
+| **macOS** | Apple Silicon (`arm64`) | `AgentMonitor-1.0.0-macos-arm64.dmg` | Real-device verified on Apple Silicon & CI `macos-15`; **ad-hoc signed** (Developer ID signing & Apple notarization pending credentials) |
+| **Windows** | Windows 11 (`x64`) | `AgentMonitor-1.0.0-windows-x64-setup.exe` & `AgentMonitor-1.0.0-windows-x64-portable.zip` | Built & smoke-tested on CI `windows-latest`; **unsigned** (Authenticode certificate & physical Windows 11 manual interactive check pending) |
+| **Android** | Android 13–17 (API 33–37) | `AgentMonitor-v1.0.0-release.apk` (`versionCode = 21`) | **Signed Release APK** published on [Releases](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) (verifiable with `apksigner`, SHA-256 cert `bf734aa4cd17267c3772670e0b6a3ba3bbe3463bc254abfbe3b56720c417609a`); uninstall any older CI preview `app-debug.apk` first before installing |
 
 Always verify downloaded assets against `SHA256SUMS.txt` before installing. Never disable Gatekeeper, SmartScreen, system security scanning, or firewalls globally to run unsigned or ad-hoc builds.
 
@@ -53,9 +53,9 @@ Always verify downloaded assets against `SHA256SUMS.txt` before installing. Neve
 
 Allow only this single app through your OS's standard prompt while keeping global protections enabled:
 
-- **macOS 15+ (ad-hoc)**: Mount `AgentMonitor-0.11.0-macos-arm64.dmg`, drag `AgentMonitor.app` to `/Applications`, and launch it once. When Gatekeeper alerts, click **Done / 完成**, then open **System Settings → Privacy & Security → Security** and click **Open Anyway / 仍要打开** for `AgentMonitor`.
-- **Windows 11 (unsigned)**: If Microsoft Defender SmartScreen prompts on `AgentMonitor-0.11.0-windows-x64-setup.exe` or the portable package, click **More info / 更多信息 → Run anyway / 仍要运行**.
-- **Android / HyperOS (sideloading)**: When installing `AgentMonitor-v0.11.0-release.apk`, allow unknown-app installation only for your browser or file manager while keeping system security scanning on. If you previously installed an older CI preview `app-debug.apk`, uninstall it first before installing the signed Release APK.
+- **macOS 15+ (ad-hoc)**: Mount `AgentMonitor-1.0.0-macos-arm64.dmg`, drag `AgentMonitor.app` to `/Applications`, and launch it once. When Gatekeeper alerts, click **Done / 完成**, then open **System Settings → Privacy & Security → Security** and click **Open Anyway / 仍要打开** for `AgentMonitor`.
+- **Windows 11 (unsigned)**: If Microsoft Defender SmartScreen prompts on `AgentMonitor-1.0.0-windows-x64-setup.exe` or the portable package, click **More info / 更多信息 → Run anyway / 仍要运行**.
+- **Android / HyperOS (sideloading)**: When installing `AgentMonitor-v1.0.0-release.apk`, allow unknown-app installation only for your browser or file manager while keeping system security scanning on. If you previously installed an older CI preview `app-debug.apk`, uninstall it first before installing the signed Release APK.
 
 </details>
 
@@ -70,8 +70,8 @@ No cloud account, Python runtime, Git checkout, or terminal commands are needed 
    - **Windows 11 (`x64`)**: Run the per-user `.exe` installer (no admin rights required; launches automatically on finish with an optional desktop shortcut) and allow **Private networks** if Windows Defender Firewall prompts.
    - Click **`开启监控` (Start Monitoring)**. Closing the window minimizes to the menu bar / system tray without stopping collection (click the macOS Dock icon or single-click the Windows tray icon to reopen); click **`停止监控` (Stop Monitoring)** or **`退出` (Quit)** to stop cleanly.
 2. **Enable your coding agents**
-   - Open the **`Agent`** tab and click **`启用` (Enable)** next to **Claude Code**, **Codex CLI / Desktop**, or **Antigravity**.
-   - Existing hook configs are backed up before edits, and Agent Monitor only manages its own entries.
+   - Open the **`Agent`** tab and click **`启用` (Enable)** next to any detected local agent (**Codex CLI / Desktop**, **Claude Code**, **Antigravity**, **WorkBuddy**, **Kimi Code**, **ZCode**, **Qwen Code**, **Qoder**, or **DeepSeek Harness**).
+   - Existing hook configs are backed up (`0600`) before edits, and Agent Monitor only manages its own entries. Optional low-frequency online quota sync (default off) can be toggled under **`设置` (Settings) → `用量与配额同步` (Usage & Quota Sync)**.
    - **Codex trust step**: After enabling Codex hooks, open `/hooks` in Codex CLI or **Settings → Hooks** in Codex Desktop and trust the Agent Monitor entry so lifecycle events flow (until trusted, desktop honestly shows `待信任 (awaiting trust)`).
 3. **Pair your Android phone**
    - Launch **Agent Monitor** on Android (or tap **`体验演示` (Try Demo)** to preview offline without a computer).
@@ -103,20 +103,22 @@ Full platform boundaries, packaging layout, and verification evidence are mainta
 
 | Platform | Role | Verification Status |
 | --- | --- | --- |
-| **macOS Apple Silicon (`arm64`)** | Primary desktop client | **Real-device verified**: fresh install from clean uninstall via `.dmg` drag to `/Applications/AgentMonitor.app`, first launch, 3-step onboarding, redesigned 84% flat matte icons (Dock + menu bar template), ad-hoc overwrite upgrade preserving local `0600` secrets & pairings (zero Keychain lockout), and live Antigravity + Codex monitoring; also verified on CI `macos-15`. Developer ID signing & Apple notarization pending credentials |
+| **macOS Apple Silicon (`arm64`)** | Primary desktop client | **Real-device verified**: fresh install from clean uninstall via `.dmg` drag to `/Applications/AgentMonitor.app`, first launch, 3-step onboarding, 9-agent tinted-halo cards & opt-in quota settings, ad-hoc overwrite upgrade preserving local `0600` secrets & pairings (zero Keychain lockout), and live Antigravity + Codex monitoring; also verified on CI `macos-15`. Developer ID signing & Apple notarization pending credentials |
 | **Windows 11 (`x64`)** | Primary desktop client | **CI & packaged smoke verified only**: native `windows-latest` build, cross-platform tests, Inno Setup user installer + portable `.zip`, and no-Python-`PATH` launch/upgrade smoke pass. Physical Windows 11 manual interactive testing and Authenticode signing pending |
-| **Android 13–17 (API 33–37)** | Read-only mobile client | **Real-device verified** on physical **Xiaomi 17 Pro (`25098PN5AC`, HyperOS 4 / Android 17)**: in-app CameraX + ZXing offline QR 2-step pairing, SPKI-pinned LAN live stream, HyperOS 4 Super Island / Live Updates & widgets, Wi-Fi↔5G reconnection, 5G switch to self-hosted remote relay via QR scan, and redesigned 84% flat matte launcher + Super Island monochrome icons; Android 17 emulator & JVM suites pass |
-| **Intel Mac (`x86_64`), Windows ARM64, Windows 10, WSL2** | Unverified | Not built or verified — not claimed as supported in `v0.11.0` |
+| **Android 13–17 (API 33–37)** | Read-only mobile client | **Real-device verified** on physical **Xiaomi 17 Pro (`25098PN5AC`, HyperOS 4 / Android 17)**: in-app CameraX + ZXing offline QR 2-step pairing, SPKI-pinned LAN live stream, unified Overview deck & multi-agent quota dock, HyperOS 4 Super Island / Live Updates, 2×1 / 4×1 / 4×2 / 4×3 pure-white Glance widgets, Wi-Fi↔5G reconnection, and 5G switch to self-hosted remote relay via QR scan; Android 17 emulator & JVM suites pass |
+| **Intel Mac (`x86_64`), Windows ARM64, Windows 10, WSL2** | Unverified | Not built or verified — not claimed as supported in `v1.0.0` |
 
 ### Local Coding Agents
 
 | Agent | macOS | Windows | Notes |
 | --- | --- | --- | --- |
-| **Codex CLI / Desktop** | Hook setup, repair, disable & live run verified | PowerShell UTF-8 hook wrapper & CI tests verified | Requires user trust in Codex (`/hooks` or **Settings → Hooks**); physical Windows live run pending |
-| **Claude Code** | Hook setup, repair & disable verified | Hook management & CI IPC loop verified | Preserves unrelated hooks; surfaces `disableAllHooks` / `allowManagedHooksOnly` policy blocks |
-| **Antigravity** | Hook setup, repair, disable & live run verified | Config detection & hook unit tests verified | Physical Windows desktop live run pending |
+| **Codex CLI / Desktop** | Hook setup, repair, disable & live run verified | PowerShell UTF-8 hook wrapper & CI tests verified | 10 lifecycle events; requires user trust in Codex (`/hooks` or **Settings → Hooks**); optional `codex app-server` rate-limit sync; physical Windows live run pending |
+| **Claude Code** | Hook setup, repair & disable verified | Hook management & CI IPC loop verified | Preserves unrelated hooks; surfaces `disableAllHooks` / `allowManagedHooksOnly` policy blocks; optional `statusLine` chain-wrap quota bridge |
+| **Antigravity** | Hook setup, repair, disable & live run verified | Config detection & hook unit tests verified | Local brain telemetry + optional `agy` CLI quota sync; physical Windows desktop live run pending |
+| **WorkBuddy / Kimi Code / ZCode / Qwen Code / Qoder** | Hook lifecycle, local usage probes & offscreen UI verified | Hook config & adapter unit tests verified | Atomic `0600` backup/restore; optional Kimi Keychain API key & cached idle-OAuth quota preservation; physical Windows live runs pending |
+| **DeepSeek Harness** | Dual-file Cordis hook lifecycle, packaged helper smoke & unit tests verified | Adapter, dual-file transaction & packaged helper smoke verified | Requires local `@deepseek/cordis-plugin-hooks` bridge in `~/.dsh`; manages `cordis.patch.yml` + `agent-monitor-hooks.json` atomically |
 
-**Automated regression baseline**: Python full suite `631 passed`, Android JVM unit tests `374 passed`, Debug & Release APKs verified at exact `10` merged permissions (`7` in source manifest, zero `ACCESS_LOCAL_NETWORK`), `android_test_harness.py --self-check` pass, and `check_public_export.py` pass.
+**Automated regression baseline**: Python full suite `722 passed` (plus desktop PySide6 offscreen suite `68 passed`), Android JVM unit tests `475 passed`, Debug & Release APKs verified at exact `10` merged permissions (`7` in source manifest, zero `ACCESS_LOCAL_NETWORK`), `android_test_harness.py --self-check` pass, and `check_public_export.py` pass.
 
 ---
 
