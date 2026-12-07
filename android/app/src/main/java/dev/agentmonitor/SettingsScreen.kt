@@ -132,7 +132,7 @@ internal fun SettingsScreen(
     val listState = rememberLazyListState()
     ReportScrollCompact(listState, active = settingsActive && !previewBlocked, onScrollCompactChange = onScrollCompactChange)
     LazyColumn(
-        Modifier.fillMaxSize().statusBarFeather(listState),
+        Modifier.fillMaxSize().statusBarScrollScrim(listState),
         state = listState,
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(SoftGlassSpacing.itemGap),

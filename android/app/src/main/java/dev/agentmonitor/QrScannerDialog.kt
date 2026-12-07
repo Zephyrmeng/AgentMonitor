@@ -27,10 +27,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -119,6 +117,7 @@ internal fun QrScannerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         AgentMonitorTheme(darkTheme = true, resolvedEffect = resolvedEffect) {
+            ConfigureDialogEdgeToEdge(lightStatusBars = false, lightNavigationBars = false, clearPlatformDim = true)
             val colors = LocalSoftGlassColors.current
             AnimatedVisibility(
                 visible = entered,
@@ -161,7 +160,7 @@ internal fun QrScannerDialog(
                     }
 
                     Column(
-                        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
+                        Modifier.fillMaxSize().safeDrawingPadding()
                             .padding(horizontal = SoftGlassSpacing.screenHorizontal, vertical = 12.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {

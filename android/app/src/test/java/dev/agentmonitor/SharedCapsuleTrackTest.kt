@@ -35,15 +35,16 @@ class SharedCapsuleTrackTest {
         assertEquals(0f, motion.proximity("a"), 0f)
     }
 
-    @Test fun statusBarRemainsOpaqueAndFeatherTracksOnlyTheFirst12DpOfScroll() {
-        assertEquals(12.dp, statusBarFeather)
+    @Test fun statusBarScrollScrimFadesOverFirst20DpWithOpaqueCanvasBase() {
+        assertEquals(20.dp, statusBarScrimFadeDistance)
         for (palette in listOf(lightColors, darkColors)) assertEquals(1f, palette.canvasBase.alpha, 0f)
         for (density in listOf(1f, 2f, 3f)) {
-            val px = statusBarFeather.value * density
-            assertEquals(0f, statusFeatherFraction(0, 0, px), 0f)
-            assertEquals(.5f, statusFeatherFraction(0, (px / 2).toInt(), px), 0f)
-            assertEquals(1f, statusFeatherFraction(0, 999, px), 0f)
-            assertEquals(1f, statusFeatherFraction(1, 0, px), 0f)
+            val px = statusBarScrimFadeDistance.value * density
+            assertEquals(0f, statusBarScrimFraction(0, 0, px), 0f)
+            assertEquals(0f, statusBarScrimFraction(0, -10, px), 0f)
+            assertEquals(.5f, statusBarScrimFraction(0, (px / 2).toInt(), px), 0f)
+            assertEquals(1f, statusBarScrimFraction(0, 999, px), 0f)
+            assertEquals(1f, statusBarScrimFraction(1, 0, px), 0f)
         }
     }
 

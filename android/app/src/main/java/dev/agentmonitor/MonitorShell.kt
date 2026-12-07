@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -93,19 +96,53 @@ internal data class ShellPadding(
     val navBottomInset: Dp,
 )
 
+@Immutable
+internal data class ShellBottomPadding(
+    val primaryBottom: Dp,
+    val detailBottom: Dp,
+    val navBottomInset: Dp,
+)
+
+internal val SHELL_TOP_CONTENT_GAP = 4.dp
+internal val SHELL_PRIMARY_BOTTOM_CLEARANCE = 16.dp
+internal val SHELL_FREEFORM_NAV_BOTTOM = 10.dp
+internal val SHELL_GESTURE_MIN_NAV_BOTTOM = 16.dp
+internal val SHELL_GESTURE_NAV_BAR_MAX = 32.dp
+
+internal fun computeShellTopPadding(topInset: Dp): Dp = topInset + SHELL_TOP_CONTENT_GAP
+
+internal fun computeShellBottomPadding(
+    navHeight: Dp,
+    navBottom: Dp,
+    navBarBottom: Dp,
+    imeBottom: Dp,
+): ShellBottomPadding {
+    val navInset = when {
+        navBarBottom <= 0.dp -> SHELL_FREEFORM_NAV_BOTTOM
+        navBarBottom <= SHELL_GESTURE_NAV_BAR_MAX -> maxOf(navBarBottom, SHELL_GESTURE_MIN_NAV_BOTTOM)
+        else -> navBarBottom + navBottom
+    }
+    return ShellBottomPadding(
+        primaryBottom = maxOf(navHeight + navInset + SHELL_PRIMARY_BOTTOM_CLEARANCE, imeBottom + SoftGlassSpacing.sectionGap),
+        detailBottom = maxOf(navBarBottom, imeBottom) + SoftGlassSpacing.sectionGap,
+        navBottomInset = navInset,
+    )
+}
+
 @Composable
 internal fun rememberShellPadding(navHeight: Dp, navBottom: Dp): ShellPadding {
-    val safe = WindowInsets.safeDrawing.asPaddingValues()
+    val chrome = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val direction = LocalLayoutDirection.current
     val horizontal = SoftGlassSpacing.screenHorizontal
-    val start = horizontal + safe.calculateStartPadding(direction)
-    val end = horizontal + safe.calculateEndPadding(direction)
-    val top = safe.calculateTopPadding() + SoftGlassSpacing.sectionGap
-    val bottom = safe.calculateBottomPadding()
+    val start = horizontal + chrome.calculateStartPadding(direction)
+    val end = horizontal + chrome.calculateEndPadding(direction)
+    val top = computeShellTopPadding(chrome.calculateTopPadding())
+    val bottom = computeShellBottomPadding(navHeight, navBottom, chrome.calculateBottomPadding(), imeBottom)
     return ShellPadding(
-        primary = PaddingValues(start, top, end, navHeight + navBottom + 24.dp + bottom),
-        detail = PaddingValues(start, top, end, SoftGlassSpacing.sectionGap + bottom),
-        navBottomInset = navBottom + bottom,
+        primary = PaddingValues(start, top, end, bottom.primaryBottom),
+        detail = PaddingValues(start, top, end, bottom.detailBottom),
+        navBottomInset = bottom.navBottomInset,
     )
 }
 

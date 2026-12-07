@@ -81,7 +81,7 @@ internal fun RunDetailScreen(
     val gap = Modifier.padding(bottom = SoftGlassSpacing.sectionGap)
     val listState = key(runId, requestKey, sample) { rememberLazyListState() }
     LazyColumn(
-        Modifier.fillMaxSize().statusBarFeather(listState),
+        Modifier.fillMaxSize().statusBarScrollScrim(listState),
         state = listState,
         contentPadding = contentPadding,
     ) {

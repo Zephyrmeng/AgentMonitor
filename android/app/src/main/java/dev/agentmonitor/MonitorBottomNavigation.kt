@@ -13,16 +13,17 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -47,11 +47,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -61,7 +57,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.toSize
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -99,7 +94,10 @@ internal fun resolveBottomNavWidthDp(
     return (base + extraScale).coerceAtMost(safeAvailable)
 }
 
-private class CoordinatesRef(var value: LayoutCoordinates? = null)
+internal val BOTTOM_NAV_TRACK_INSET = 2.dp
+internal val BOTTOM_NAV_SLOT_MIN_HEIGHT = 48.dp
+internal val BOTTOM_NAV_CAPSULE_MIN_HEIGHT = BOTTOM_NAV_SLOT_MIN_HEIGHT + BOTTOM_NAV_TRACK_INSET * 2
+
 private class ReportedHeightRef(var value: Int = 0)
 
 @Composable
@@ -115,137 +113,111 @@ internal fun MonitorBottomNavigation(
     compact: Boolean = false,
 ) {
     val colors = LocalSoftGlassColors.current
-    val effect = LocalResolvedEffect.current
-    val reduceMotion = effect.reduceMotion
-    val tint = effect.useLightSurfaceTint
-    val outer = remember { CoordinatesRef() }
-    val panelState = remember { mutableStateOf(Rect.Zero) }
-    val sceneState = remember { mutableStateOf(Rect.Zero) }
+    val reduceMotion = LocalResolvedEffect.current.reduceMotion
     val reportedHeight = remember { ReportedHeightRef() }
-    val arcMaskModifier = remember(colors, tint) {
-        Modifier.navigationArcMask(colors, tint, { sceneState.value }, { panelState.value })
-    }
 
-    Box(
+    BoxWithConstraints(
         Modifier.fillMaxWidth()
-            .onPlaced { outer.value = it }
-            .onGloballyPositioned { local ->
-                val root = local.findRootCoordinates()
-                val nextScene = Rect(local.localPositionOf(root, Offset.Zero), root.size.toSize())
-                if (nextScene != sceneState.value) sceneState.value = nextScene
-            }
-            .then(arcMaskModifier),
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal))
+            .padding(start = SoftGlassSpacing.screenHorizontal, end = SoftGlassSpacing.screenHorizontal, bottom = navBottom),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        BoxWithConstraints(
-            Modifier.fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(start = SoftGlassSpacing.screenHorizontal, end = SoftGlassSpacing.screenHorizontal, bottom = navBottom),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            val fontScale = LocalDensity.current.fontScale
-            val targetWidth = resolveBottomNavWidthDp(
-                availableWidthDp = maxWidth.value,
-                compact = compact,
-                hasAttentionBadge = queue.badgeText != null,
-                fontScale = fontScale,
-            ).dp
-            val animatedWidthState = animateDpAsState(
-                targetValue = targetWidth,
-                animationSpec = if (reduceMotion) snap() else AgentMotionSprings.disclosureSpec(),
-                label = "底栏紧凑宽度",
-            )
-            FloatingGlassPanel(
-                backdrop, dark, navigationRadius,
-                Modifier.layout { measurable, constraints ->
-                    val widthPx = constraints.constrainWidth(animatedWidthState.value.roundToPx())
-                    val placeable = measurable.measure(constraints.copy(minWidth = widthPx, maxWidth = widthPx))
-                    layout(placeable.width, placeable.height) {
-                        placeable.placeRelative(0, 0)
-                    }
+        val fontScale = LocalDensity.current.fontScale
+        val targetWidth = resolveBottomNavWidthDp(
+            availableWidthDp = maxWidth.value,
+            compact = compact,
+            hasAttentionBadge = queue.badgeText != null,
+            fontScale = fontScale,
+        ).dp
+        val animatedWidthState = animateDpAsState(
+            targetValue = targetWidth,
+            animationSpec = if (reduceMotion) snap() else AgentMotionSprings.disclosureSpec(),
+            label = "底栏紧凑宽度",
+        )
+        FloatingGlassPanel(
+            backdrop, dark, navigationRadius,
+            Modifier.layout { measurable, constraints ->
+                val widthPx = constraints.constrainWidth(animatedWidthState.value.roundToPx())
+                val placeable = measurable.measure(constraints.copy(minWidth = widthPx, maxWidth = widthPx))
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(0, 0)
                 }
-                    .onPlaced { inner ->
-                        outer.value?.takeIf { it.isAttached }?.let { host ->
-                            val nextPanel = host.localBoundingBoxOf(inner, clipBounds = false)
-                            if (nextPanel != panelState.value) panelState.value = nextPanel
-                        }
-                    }
-                    .onSizeChanged { size ->
-                        if ((!compact || reportedHeight.value == 0) && size.height != reportedHeight.value) {
-                            reportedHeight.value = size.height
-                            onHeight(size.height)
-                        }
-                    },
-                navigationBar = true,
-            ) {
-                val selected = Tab.entries.firstOrNull { it.name == tab } ?: Tab.OVERVIEW
-                val select by rememberUpdatedState(onSelect)
-                val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-                val inset = 4.dp
-                val gap = 4.dp
-                val swipe = if (!enabled) Modifier else Modifier.pointerInput(selected, rtl) {
-                    val count = Tab.entries.size
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val slotWidth = (size.width - 2 * inset.roundToPx() - (count - 1) * gap.roundToPx()) / count.toFloat()
-                        var claimed = false
-                        var yielded = false
-                        do {
-                            // Intercept before selectable sees the up, including a release over the original slot.
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.isConsumed || event.changes.size != 1) break
-                            val delta = change.position - down.position
-                            if (!claimed && !yielded) {
-                                claimed = claimsTabSwipe(delta.x, delta.y, viewConfiguration.touchSlop)
-                                yielded = !claimed && abs(delta.y) > viewConfiguration.touchSlop
-                            }
-                            if (claimed) {
-                                change.consume()
-                                if (!change.pressed) {
-                                    adjacentTabOnRelease(selected.ordinal, count, delta.x, slotWidth, 32.dp.toPx(), rtl)
-                                        ?.let { select(Tab.entries[it]) }
-                                }
-                            } else if (yielded && !change.pressed) {
-                                // An unclaimed vertical drag passes through without becoming a slot tap on release.
-                                change.consume()
-                            }
-                        } while (change.pressed)
-                    }
-                }
-                SharedCapsuleTrack(
-                    Tab.entries, selected, Tab::label, onSelect, modifier = swipe, enabled = { enabled },
-                    role = Role.Tab, inset = inset, gap = gap,
-                    indicator = if (backdrop == null) null else { shape, pressed ->
-                        val target = resolveNavIndicatorColor(
-                            dark = dark,
-                            pressed = pressed,
-                            running = colors.running,
-                            darkDefault = GlassNavigationBarDefaults.indicatorColor(),
-                            darkPressed = GlassNavigationBarDefaults.indicatorPressedColor(),
-                        )
-                        val colorState = if (reduceMotion) null else animateColorAsState(target, label = "底栏选中态")
-                        val fallbackColor = rememberUpdatedState(target)
-                        val indicatorModifier = remember(shape, colorState) {
-                            Modifier.drawWithCache {
-                                val outline = shape.createOutline(size, layoutDirection, this)
-                                onDrawBehind {
-                                    drawOutline(outline, color = colorState?.value ?: fallbackColor.value)
-                                }
-                            }
-                        }
-                        Spacer(indicatorModifier)
-                    },
-                    description = { if (it == Tab.ATTENTION) queue.accessibilitySummary() else null },
-                    compact = compact,
-                    icon = { item, iconTint -> TabNavIcon(item, iconTint) },
-                    badge = { item ->
-                        if (item == Tab.ATTENTION) {
-                            AttentionNavBadge(queue = queue, reduceMotion = reduceMotion)
-                        }
-                    },
-                )
             }
+                .onSizeChanged { size ->
+                    if ((!compact || reportedHeight.value == 0) && size.height != reportedHeight.value) {
+                        reportedHeight.value = size.height
+                        onHeight(size.height)
+                    }
+                },
+            navigationBar = true,
+        ) {
+            val selected = Tab.entries.firstOrNull { it.name == tab } ?: Tab.OVERVIEW
+            val select by rememberUpdatedState(onSelect)
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val inset = BOTTOM_NAV_TRACK_INSET
+            val gap = 4.dp
+            val swipe = if (!enabled) Modifier else Modifier.pointerInput(selected, rtl) {
+                val count = Tab.entries.size
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val slotWidth = (size.width - 2 * inset.roundToPx() - (count - 1) * gap.roundToPx()) / count.toFloat()
+                    var claimed = false
+                    var yielded = false
+                    do {
+                        // Intercept before selectable sees the up, including a release over the original slot.
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed || event.changes.size != 1) break
+                        val delta = change.position - down.position
+                        if (!claimed && !yielded) {
+                            claimed = claimsTabSwipe(delta.x, delta.y, viewConfiguration.touchSlop)
+                            yielded = !claimed && abs(delta.y) > viewConfiguration.touchSlop
+                        }
+                        if (claimed) {
+                            change.consume()
+                            if (!change.pressed) {
+                                adjacentTabOnRelease(selected.ordinal, count, delta.x, slotWidth, 32.dp.toPx(), rtl)
+                                    ?.let { select(Tab.entries[it]) }
+                            }
+                        } else if (yielded && !change.pressed) {
+                            // An unclaimed vertical drag passes through without becoming a slot tap on release.
+                            change.consume()
+                        }
+                    } while (change.pressed)
+                }
+            }
+            SharedCapsuleTrack(
+                Tab.entries, selected, Tab::label, onSelect, modifier = swipe, enabled = { enabled },
+                role = Role.Tab, inset = inset, gap = gap,
+                indicator = if (backdrop == null) null else { shape, pressed ->
+                    val target = resolveNavIndicatorColor(
+                        dark = dark,
+                        pressed = pressed,
+                        running = colors.running,
+                        darkDefault = GlassNavigationBarDefaults.indicatorColor(),
+                        darkPressed = GlassNavigationBarDefaults.indicatorPressedColor(),
+                    )
+                    val colorState = if (reduceMotion) null else animateColorAsState(target, label = "底栏选中态")
+                    val fallbackColor = rememberUpdatedState(target)
+                    val indicatorModifier = remember(shape, colorState) {
+                        Modifier.drawWithCache {
+                            val outline = shape.createOutline(size, layoutDirection, this)
+                            onDrawBehind {
+                                drawOutline(outline, color = colorState?.value ?: fallbackColor.value)
+                            }
+                        }
+                    }
+                    Spacer(indicatorModifier)
+                },
+                description = { if (it == Tab.ATTENTION) queue.accessibilitySummary() else null },
+                compact = compact,
+                icon = { item, iconTint -> TabNavIcon(item, iconTint) },
+                badge = { item ->
+                    if (item == Tab.ATTENTION) {
+                        AttentionNavBadge(queue = queue, reduceMotion = reduceMotion)
+                    }
+                },
+            )
         }
     }
 }

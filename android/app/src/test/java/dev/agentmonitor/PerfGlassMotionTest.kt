@@ -98,69 +98,43 @@ class PerfGlassMotionTest {
     }
 
     @Test
-    fun navigationArcMaskCacheSeparatesSceneFieldFeatherAndPanelPathInvalidation() {
-        var fieldBuilds = 0
-        var pathBuilds = 0
-        var featherBuilds = 0
-        val cache = NavigationArcMaskCache(
-            canvasWidth = 1080f,
-            radiusPx = 108f,
-            featherPx = 24f,
-            buildField = { scene ->
-                fieldBuilds += 1
-                "field-$fieldBuilds-$scene"
-            },
-            rebuildPath = { _ -> pathBuilds += 1 },
-            buildFeather = { start, solidTop ->
-                featherBuilds += 1
-                start to solidTop
-            },
-        )
-        val scene = Rect(0f, -2180f, 1080f, 220f)
+    fun statusBarScrollScrimStaysInsideTopInsetAndScalesStopsLinearly() {
+        val topInsetPx = 146.25f
+        val fadePx = 65f
 
-        // Simulate 20 frames of bottom-nav horizontal compact width animation: scene and vertical bounds stay fixed.
-        for (frame in 0 until 20) {
-            val inset = 48f + frame * 10f
-            val panel = Rect(inset, 24f, 1080f - inset, 196f)
-            assertTrue(cache.updatePanel(panel))
-            cache.fieldFor(scene)
-        }
-        assertEquals("ambientField must not rebuild during width animation", 1, fieldBuilds)
-        assertEquals("vertical feather gradient must not rebuild when bottom/height stay fixed", 1, featherBuilds)
-        assertEquals("panel path rebuilds only when panel rect changes", 20, pathBuilds)
+        // Resting at top: completely transparent, zero content intrusion.
+        val rest = computeStatusBarScrimGeometry(topInsetPx, 0, 0, fadePx)
+        assertEquals(0f, rest.top, 0f)
+        assertEquals(topInsetPx, rest.bottom, 0f)
+        assertEquals(0f, rest.progress, 0f)
+        assertEquals(0f, rest.topAlpha, 0f)
+        assertEquals(0f, rest.midAlpha, 0f)
+        assertEquals(0f, rest.bottomAlpha, 0f)
 
-        // Steady-state redraws with unchanged scene and panel perform zero rebuilds.
-        val finalPanel = Rect(48f + 190f, 24f, 1080f - (48f + 190f), 196f)
-        repeat(10) {
-            assertTrue(cache.updatePanel(finalPanel))
-            cache.fieldFor(scene)
-        }
-        assertEquals(1, fieldBuilds)
-        assertEquals(1, featherBuilds)
-        assertEquals(20, pathBuilds)
+        // Halfway through the 20dp fade window: stops scale proportionally and terminate at topInsetPx.
+        val half = computeStatusBarScrimGeometry(topInsetPx, 0, 32, fadePx)
+        val expectedProgress = 32f / fadePx
+        assertEquals(topInsetPx, half.bottom, 0f)
+        assertEquals(expectedProgress, half.progress, 0.0001f)
+        assertEquals(STATUS_BAR_SCRIM_TOP_ALPHA * expectedProgress, half.topAlpha, 0.0001f)
+        assertEquals(STATUS_BAR_SCRIM_MID_STOP, half.midStop, 0.0001f)
+        assertEquals(STATUS_BAR_SCRIM_MID_ALPHA * expectedProgress, half.midAlpha, 0.0001f)
+        assertEquals(0f, half.bottomAlpha, 0f)
 
-        // Moving scene rebuilds only the ambient field.
-        val shiftedScene = Rect(0f, -2160f, 1080f, 240f)
-        cache.fieldFor(shiftedScene)
-        assertEquals(2, fieldBuilds)
-        assertEquals(1, featherBuilds)
-        assertEquals(20, pathBuilds)
+        // Past first item: clamped to full scrim alpha while still 0px below topInsetPx.
+        val full = computeStatusBarScrimGeometry(topInsetPx, 1, 0, fadePx)
+        assertEquals(topInsetPx, full.bottom, 0f)
+        assertEquals(1f, full.progress, 0f)
+        assertEquals(STATUS_BAR_SCRIM_TOP_ALPHA, full.topAlpha, 0.0001f)
+        assertEquals(STATUS_BAR_SCRIM_MID_ALPHA, full.midAlpha, 0.0001f)
+        assertEquals(0f, full.bottomAlpha, 0f)
 
-        // Changing vertical bottom rebuilds path and feather, keeping ambient field cached.
-        val tallerPanel = Rect(finalPanel.left, 24f, finalPanel.right, 210f)
-        assertTrue(cache.updatePanel(tallerPanel))
-        cache.fieldFor(shiftedScene)
-        assertEquals(2, fieldBuilds)
-        assertEquals(2, featherBuilds)
-        assertEquals(21, pathBuilds)
-        assertEquals(210f - 93f, cache.solidTop, 0.001f)
-        assertEquals(210f - 93f - 24f, cache.start, 0.001f)
-        assertEquals(Rect(0f, cache.start, 1080f, cache.solidTop), cache.band)
-
-        // Empty panel resets panel cache safely and recovers when non-empty again.
-        assertFalse(cache.updatePanel(Rect.Zero))
-        assertTrue(cache.updatePanel(tallerPanel))
-        assertEquals(22, pathBuilds)
+        // Zero top inset or non-positive fade distance never produces NaN or draws below 0.
+        val noInset = computeStatusBarScrimGeometry(0f, 1, 50, fadePx)
+        assertEquals(0f, noInset.bottom, 0f)
+        assertEquals(0f, noInset.progress, 0f)
+        assertEquals(1f, statusBarScrimFraction(0, 1, 0f), 0f)
+        assertEquals(0f, statusBarScrimFraction(0, 0, 0f), 0f)
     }
 
     @Test

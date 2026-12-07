@@ -212,7 +212,7 @@ internal fun DiagnosticsScreen(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().statusBarFeather(listState),
+        Modifier.fillMaxSize().statusBarScrollScrim(listState),
         state = listState,
         contentPadding = contentPadding,
     ) {

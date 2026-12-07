@@ -66,7 +66,7 @@ internal fun AttentionScreen(
         val sectionCounts = remember(presented) { attentionSectionCounts(presented) }
         val reflowSpec = remember { AgentMotionSprings.reflow<IntOffset>() }
         LazyColumn(
-            Modifier.fillMaxSize().statusBarFeather(listState),
+            Modifier.fillMaxSize().statusBarScrollScrim(listState),
             state = listState,
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),

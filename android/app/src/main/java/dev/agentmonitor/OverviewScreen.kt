@@ -186,7 +186,7 @@ internal fun OverviewScreen(
             )
         }
         LazyColumn(
-            modifier = Modifier.fillMaxSize().statusBarFeather(listState),
+            modifier = Modifier.fillMaxSize().statusBarScrollScrim(listState),
             state = listState,
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp),

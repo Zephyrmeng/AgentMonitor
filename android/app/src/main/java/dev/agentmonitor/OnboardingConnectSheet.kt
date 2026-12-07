@@ -17,13 +17,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -214,8 +220,10 @@ internal fun OnboardingConnectSheet(
         onDismissRequest = { if (!state.busy) state.close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val dark = LocalDarkTheme.current
+        ConfigureDialogEdgeToEdge(lightStatusBars = !dark, lightNavigationBars = !dark, clearPlatformDim = true)
         Box(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f))
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f))
                 .clickable(remember { MutableInteractionSource() }, null) { if (!state.busy) state.close() },
             contentAlignment = Alignment.BottomCenter,
         ) {
@@ -227,14 +235,21 @@ internal fun OnboardingConnectSheet(
                 else slideOutVertically(AgentMotionSprings.dismissOutSpec()) { it / 3 } + fadeOut(AgentMotionSprings.dismissOutSpec()),
             ) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(top = 32.dp)
+                    modifier = Modifier.fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
+                        .padding(top = 32.dp)
                         .clickable(remember { MutableInteractionSource() }, null) {},
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     color = colors.canvasBase,
                     tonalElevation = 0.dp,
                 ) {
                     Column(
-                        Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())
+                        Modifier.fillMaxWidth()
+                            .windowInsetsPadding(
+                                WindowInsets.navigationBars.union(WindowInsets.ime)
+                                    .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                            )
+                            .verticalScroll(rememberScrollState())
                             .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

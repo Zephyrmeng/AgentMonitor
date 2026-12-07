@@ -7,10 +7,8 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -28,12 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +62,7 @@ open class MainActivity : ComponentActivity() {
     private var pendingPairing by mutableStateOf<PairingDelivery?>(null)
     private val connectSheet by lazy { androidx.lifecycle.ViewModelProvider(this)[ConnectSheetState::class.java] }
     private var resumeRequested = false
+    private var lastAppliedDark: Boolean? = null
 
     private fun deliver(route: MonitorRoute?) {
         if (route != null) pendingRoute = RouteDelivery(++deliveryId, route)
@@ -98,6 +92,12 @@ open class MainActivity : ComponentActivity() {
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { startMonitor() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val initialMode = (applicationContext as? MonitorApplication)?.monitor?.appearance?.effectiveThemeMode?.value
+            ?: ThemeMode.SYSTEM
+        val initialDark = darkTheme(initialMode, systemDark)
+        lastAppliedDark = initialDark
+        applyImmersiveSystemBars(initialDark)
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         if (savedInstanceState == null) deliverIntent(intent) else {
@@ -105,8 +105,6 @@ open class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) armResume(intent)
         val runtime = monitor
-        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        applySystemBars(darkTheme(runtime.appearance.effectiveThemeMode.value, systemDark))
         setContent {
             val themeMode by runtime.appearance.effectiveThemeMode.collectAsStateWithLifecycle()
             val effectMode by runtime.appearance.effectiveEffectMode.collectAsStateWithLifecycle()
@@ -120,7 +118,11 @@ open class MainActivity : ComponentActivity() {
                 !shaderSupported -> ResolvedEffect(false, false, requestedEffect.reduceMotion, "着色器不可用")
                 else -> requestedEffect
             }
-            LaunchedEffect(dark) { applySystemBars(dark) }
+            DisposableEffect(dark) {
+                lastAppliedDark = dark
+                applyImmersiveSystemBars(dark)
+                onDispose {}
+            }
             val owner = remember { Any() }
             DisposableEffect(runtime, owner) { onDispose { runtime.updateActivitySignals(owner, null) } }
             LaunchedEffect(signals) { runtime.updateActivitySignals(owner, signals) }
@@ -140,7 +142,10 @@ open class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) resumeMonitoringIfRequested()
+        if (hasFocus) {
+            lastAppliedDark?.let(::applyImmersiveSystemBars)
+            resumeMonitoringIfRequested()
+        }
     }
 
     private fun armResume(intent: Intent?) {
@@ -207,9 +212,9 @@ open class MainActivity : ComponentActivity() {
         val backgroundSemantics = if (previewBlocked) Modifier.clearAndSetSemantics {} else Modifier
         val reduceMotion = LocalResolvedEffect.current.reduceMotion
         val density = LocalDensity.current
-        var navHeight by remember(density) { mutableStateOf(56.dp) }
+        var navHeight by remember(density) { mutableStateOf(BOTTOM_NAV_CAPSULE_MIN_HEIGHT) }
         val direction = LocalLayoutDirection.current
-        val padding = rememberShellPadding(navHeight, navBottom = 8.dp)
+        val padding = rememberShellPadding(navHeight, navBottom = 6.dp)
         val queue = remember(received?.snapshot) { buildAttentionQueue(received?.snapshot) }
         val scenario = sample?.scenario ?: SampleScenario.NONE
         var overviewFilter by rememberSaveable(scenario) { mutableStateOf(RunFilter.ALL) }
@@ -367,7 +372,6 @@ open class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(canvasBase))
             MonitorBottomNavigationHost(
                 compactNavState, page is MonitorPage.Primary, reduceMotion, backgroundSemantics, backdrop, dark,
                 tab, queue, padding.navBottomInset, enabled = page is MonitorPage.Primary && !previewBlocked,
@@ -413,12 +417,6 @@ open class MainActivity : ComponentActivity() {
                 },
             )
         }
-    }
-
-    private fun applySystemBars(darkTheme: Boolean) {
-        val transparent = android.graphics.Color.TRANSPARENT
-        val style = if (darkTheme) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, 0xFFEEF3FA.toInt())
-        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
 
     private fun requestMonitoring() {

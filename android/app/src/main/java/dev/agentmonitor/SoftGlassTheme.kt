@@ -104,6 +104,7 @@ object SoftGlassSpacing {
 }
 
 val LocalSoftGlassColors = staticCompositionLocalOf { lightColors }
+val LocalDarkTheme = staticCompositionLocalOf { false }
 val LocalResolvedEffect = staticCompositionLocalOf { ResolvedEffect(false, false, true, "已开启低效果样式") }
 
 private val lightScheme = with(lightColors) {
@@ -136,6 +137,7 @@ fun AgentMonitorTheme(darkTheme: Boolean, resolvedEffect: ResolvedEffect, conten
     MaterialTheme(colorScheme = if (darkTheme) darkScheme else lightScheme) {
         CompositionLocalProvider(
             LocalSoftGlassColors provides colors,
+            LocalDarkTheme provides darkTheme,
             LocalResolvedEffect provides resolvedEffect,
             LocalContentColor provides colors.textPrimary,
             content = content,
