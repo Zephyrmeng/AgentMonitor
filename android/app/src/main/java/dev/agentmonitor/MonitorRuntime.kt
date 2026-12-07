@@ -18,7 +18,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
@@ -98,9 +97,6 @@ internal class MonitorRuntime(private val app: Application) {
         persistAsync = { task -> sampleScope.launch { task() } },
     )
     val failureAcks get() = failureAckStore.state
-    // Glance can reuse an active composition even if no snapshot or preference changed.
-    private val widgetRefreshCount = MutableStateFlow(0L)
-    val widgetRefreshVersion = widgetRefreshCount.asStateFlow()
     private val diagnostics = Diagnostics(preferences, scope)
     val log = diagnostics.records
     private val connectionValue = MutableStateFlow(TransportState.DISCONNECTED)
@@ -466,11 +462,8 @@ internal class MonitorRuntime(private val app: Application) {
 
     fun record(message: String) = diagnostics.record(message)
 
-    suspend fun refreshWidget(): Boolean {
-        val updated = refreshAllMonitorWidgets(app, widgetRefresh, onFailure = ::record)
-        if (updated) widgetRefreshCount.update { it + 1 }
-        return updated
-    }
+    suspend fun refreshWidget(): Boolean =
+        refreshAllMonitorWidgets(app, widgetRefresh, onFailure = ::record)
 
     fun completeServiceStop(job: Job?) {
         scope.launch(Dispatchers.IO) { job?.join(); finishServiceStop(); refreshWidget() }

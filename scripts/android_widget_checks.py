@@ -245,23 +245,23 @@ def _check_widget_strings(source_dir: Path, check) -> None:
 def check_widget_structure(manifest, source_dir: Path, kotlin_dir: Path, ns: str, check) -> None:
     _check_widget_strings(source_dir, check)
 
-    # 4 multi-row Glance receivers (2 primary Pure White + 2 retired legacy comparison hidden from picker)
+    # 4 multi-row native AppWidgetProviders (2 primary Pure White + 2 retired legacy comparison hidden from picker)
     pure_white_source = (kotlin_dir / "AgentPureWhiteWidgets.kt").read_text(encoding="utf-8")
-    for receiver, source_file, widget, provider, label_res, rows, height, preview_img, preview_layout, retired in (
-        ("AgentStatusWidgetReceiver", kotlin_dir / "AgentStatusWidgetReceiver.kt", "AgentStatusGlanceWidget",
+    for receiver, source_file, provider, label_res, rows, height, preview_img, preview_layout, retired in (
+        ("AgentStatusWidgetReceiver", kotlin_dir / "AgentStatusWidgetReceiver.kt",
          "agent_status_widget_info", "@string/widget_name", "3", "154dp", "@drawable/widget_preview_img_4x3", "@layout/widget_preview_4x3", False),
-        ("AgentCompactWidgetReceiver", kotlin_dir / "AgentCompactWidgetReceiver.kt", "AgentCompactGlanceWidget",
+        ("AgentCompactWidgetReceiver", kotlin_dir / "AgentCompactWidgetReceiver.kt",
          "agent_compact_widget_info", "@string/widget_compact_name", "2", "108dp", "@drawable/widget_preview_img_4x2", "@layout/widget_preview_4x2", False),
-        ("AgentStatusWhiteWidgetReceiver", kotlin_dir / "AgentPureWhiteWidgets.kt", "AgentStatusWhiteGlanceWidget",
+        ("AgentStatusWhiteWidgetReceiver", kotlin_dir / "AgentPureWhiteWidgets.kt",
          "agent_status_white_widget_info", "@string/widget_status_white_name", "3", "154dp", "@drawable/widget_preview_img_4x3", "@layout/widget_preview_4x3", True),
-        ("AgentCompactWhiteWidgetReceiver", kotlin_dir / "AgentPureWhiteWidgets.kt", "AgentCompactWhiteGlanceWidget",
+        ("AgentCompactWhiteWidgetReceiver", kotlin_dir / "AgentPureWhiteWidgets.kt",
          "agent_compact_white_widget_info", "@string/widget_compact_white_name", "2", "108dp", "@drawable/widget_preview_img_4x2", "@layout/widget_preview_4x2", True),
     ):
         _check_receiver(manifest, receiver, provider, ns, check, label_res)
         src = pure_white_source if source_file.name == "AgentPureWhiteWidgets.kt" else source_file.read_text(encoding="utf-8")
         check(
-            f"class {receiver} : GlanceAppWidgetReceiver()" in src and f"glanceAppWidget = {widget}()" in src,
-            f"Incorrect {receiver} implementation",
+            f"class {receiver} : AppWidgetProvider()" in src and "WidgetRenderCache.evict(" in src,
+            f"Incorrect {receiver} native AppWidgetProvider implementation",
         )
         info = ElementTree.parse(source_dir / f"res/xml/{provider}.xml").getroot()
         check(info.tag == "appwidget-provider", f"Invalid {provider} root")
@@ -275,13 +275,17 @@ def check_widget_structure(manifest, source_dir: Path, kotlin_dir: Path, ns: str
         features = info.get(ns + "widgetFeatures") or ""
         check(("hide_from_picker" in features) == retired, f"{provider} hide_from_picker mismatch (retired={retired})")
 
-    renderer_source = (kotlin_dir / "WidgetSingleRowRenderer.kt").read_text(encoding="utf-8")
-    check("setAutoStart" not in renderer_source,
-          "WidgetSingleRowRenderer.kt must not invoke non-remotable ViewFlipper.setAutoStart")
-    check("ContextCompat.getColor" not in renderer_source and ".setTextColor(" not in renderer_source,
-          "WidgetSingleRowRenderer.kt must use RemoteViews.setColor(..., \"setTextColor\", @ColorRes) for dynamic night mode")
-    check('setColor(' in renderer_source and '"setTextColor"' in renderer_source,
-          "WidgetSingleRowRenderer.kt must bind text color via RemoteViews.setColor with @ColorRes")
+    for renderer_name in ("WidgetSingleRowRenderer.kt", "WidgetBoardRenderer.kt"):
+        renderer_source = (kotlin_dir / renderer_name).read_text(encoding="utf-8")
+        check("setAutoStart" not in renderer_source,
+              f"{renderer_name} must not invoke non-remotable ViewFlipper.setAutoStart")
+        check("ContextCompat.getColor" not in renderer_source and ".setTextColor(" not in renderer_source,
+              f"{renderer_name} must use RemoteViews.setColor(..., \"setTextColor\", @ColorRes) for dynamic night mode")
+        check('setColor(' in renderer_source and '"setTextColor"' in renderer_source,
+              f"{renderer_name} must bind text color via RemoteViews.setColor with @ColorRes")
+    board_renderer_source = (kotlin_dir / "WidgetBoardRenderer.kt").read_text(encoding="utf-8")
+    check("removeAllViews" not in board_renderer_source and "addView" not in board_renderer_source,
+          "WidgetBoardRenderer.kt must use fixed-slot RemoteViews.reapply() without removeAllViews/addView")
 
     for layout_name in (
         "widget_loading_single_row", "widget_preview_2x1", "widget_preview_4x1",
@@ -289,8 +293,19 @@ def check_widget_structure(manifest, source_dir: Path, kotlin_dir: Path, ns: str
     ):
         _check_bottom_aligned_card_layout(source_dir / f"res/layout/{layout_name}.xml", "63dp", ns, check)
 
-    for layout_name, expected_h in (("widget_preview_4x2", "158dp"), ("widget_preview_4x3", "254dp")):
+    for layout_name, expected_h in (
+        ("widget_preview_4x2", "158dp"), ("widget_preview_4x3", "254dp"),
+        ("widget_compact_4x2", "158dp"), ("widget_board_4x3", "254dp"),
+    ):
         _check_bottom_aligned_card_layout(source_dir / f"res/layout/{layout_name}.xml", expected_h, ns, check)
+    for board_layout, max_rows in (("widget_compact_4x2", 3), ("widget_board_4x3", 4)):
+        board_tree = ElementTree.parse(source_dir / f"res/layout/{board_layout}.xml").getroot()
+        check(len(list(board_tree.iter("ViewFlipper"))) == 0, f"{board_layout}.xml must not contain ViewFlipper")
+        found_ids = {n.get(ns + "id").split("/", 1)[-1] for n in board_tree.iter() if n.get(ns + "id")}
+        for req_id in ("widget_board_card", "widget_header_line_0", "widget_overview_bar", "widget_tasks_tray", "widget_empty_row") + tuple(
+            f"widget_task_row_{i}" for i in range(max_rows)
+        ):
+            check(req_id in found_ids, f"{board_layout}.xml missing fixed slot id {req_id}")
 
     for slide_name in ("widget_mini_2x1_slide", "widget_strip_4x1_slide"):
         slide_path = source_dir / f"res/layout/{slide_name}.xml"
@@ -354,7 +369,10 @@ def check_widget_structure(manifest, source_dir: Path, kotlin_dir: Path, ns: str
     receivers = manifest.findall("application/receiver")
     check(len(receivers) == 8, f"Expected 8 widget receivers in AndroidManifest.xml, found {len(receivers)}")
     for kt in sorted(kotlin_dir.glob("*.kt")):
-        line_count = len(kt.read_text(encoding="utf-8").splitlines())
+        kt_text = kt.read_text(encoding="utf-8")
+        check("androidx.glance" not in kt_text and "GlanceAppWidget" not in kt_text,
+              f"{kt.name} must not use GlanceAppWidget (causes API 33+ removeAllViews flicker)")
+        line_count = len(kt_text.splitlines())
         check(line_count <= MAX_FILE_LINES, f"{kt.name} has {line_count} lines (limit {MAX_FILE_LINES})")
     scripts_dir = source_dir.parents[3] / "scripts"
     for py_name in (

@@ -54,11 +54,11 @@ def check_structure():
         "SnapshotStore": "incoming.snapshotVersion <= previous.snapshot.snapshotVersion",
         "DisplayMapper": ("数据截至", "WorkBuddy", "Kimi Code", "ZCode", "Qwen Code", "Qoder", "DeepSeek Harness"),
         "MonitorNotificationManager": "IMPORTANCE_HIGH",
-        "AgentStatusGlanceWidget": "GlanceAppWidget()",
-        "AgentCompactGlanceWidget": "GlanceAppWidget()",
+        "AgentStatusWidgetReceiver": ("class AgentStatusWidgetReceiver : AppWidgetProvider()", "fun refreshAll("),
+        "AgentCompactWidgetReceiver": ("class AgentCompactWidgetReceiver : AppWidgetProvider()", "fun refreshAll("),
         "AgentPureWhiteWidgets": (
-            "class AgentStatusWhiteGlanceWidget : GlanceAppWidget()",
-            "class AgentCompactWhiteGlanceWidget : GlanceAppWidget()",
+            "class AgentStatusWhiteWidgetReceiver : AppWidgetProvider()",
+            "class AgentCompactWhiteWidgetReceiver : AppWidgetProvider()",
             "class AgentMiniWhiteWidgetProvider : AppWidgetProvider()",
             "class AgentStripWhiteWidgetProvider : AppWidgetProvider()",
             "object LegacyWidgetRetirement",
@@ -68,11 +68,14 @@ def check_structure():
         "MonitorForegroundService": "onTimeout(",
         "MonitorRuntime": "refreshAllMonitorWidgets(",
         "WidgetModels": (
-            "widget.update(app, id)", "AgentMiniWidgetProvider.refreshAll", "AgentStripWidgetProvider.refreshAll",
+            "AgentStatusWidgetReceiver.refreshAll", "AgentCompactWidgetReceiver.refreshAll",
+            "AgentMiniWidgetProvider.refreshAll", "AgentStripWidgetProvider.refreshAll",
             "AgentMiniWhiteWidgetProvider.refreshAll", "AgentStripWhiteWidgetProvider.refreshAll",
             "fun buildWidgetProjectGroups(",
         ),
-        "WidgetContent": ("STANDARD_WIDGET_2ROW_HEIGHT_DP", "STANDARD_WIDGET_3ROW_HEIGHT_DP", "resolveWidgetCardHeightDp("),
+        "WidgetBoardPolicy": ("STANDARD_WIDGET_2ROW_HEIGHT_DP", "STANDARD_WIDGET_3ROW_HEIGHT_DP", "resolveWidgetCardHeightDp(", "fun planBoardWidget("),
+        "WidgetBoardRenderer": ("fun renderBoardWidget(", "object WidgetBoardUpdater"),
+        "WidgetRenderFingerprint": "class WidgetRenderFingerprintStore",
         "WidgetSingleRowPolicy": ("fun planMini2x1(", "fun planStrip4x1("),
         "WidgetSingleRowRenderer": ("fun renderMini2x1(", "fun renderStrip4x1("),
         "AgentMiniWidgetProvider": ("class AgentMiniWidgetProvider : AppWidgetProvider()", "fun refreshAll("),
@@ -122,7 +125,7 @@ def check_structure():
 
     test_source = ANDROID / "app/src/test/java/dev/agentmonitor"
     for name in ("WidgetPaletteContrastTest", "SnapshotStoreTest", "UiAppearanceAndSampleTest",
-                 "UiV2ModelTest", "SampleSessionTest", "WidgetSingleRowPolicyTest",
+                 "UiV2ModelTest", "SampleSessionTest", "WidgetSingleRowPolicyTest", "WidgetBoardRendererTest",
                  "PerfGlassMotionTest", "OverviewV3Test"):
         check((test_source / f"{name}.kt").is_file(), f"Missing JVM tests in {name}")
     print("Android source/Gradle/Manifest/widget/perf structure: OK (static check)")

@@ -2,15 +2,7 @@ package dev.agentmonitor
 
 import android.app.Application
 import android.content.Context
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.glance.GlanceModifier
-import androidx.glance.action.clickable
-import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.action.actionStartActivity
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -151,28 +143,6 @@ internal fun readWidgetStatus(context: Context, forcedBackdrop: WidgetBackdropSt
     )
 }
 
-@Composable
-internal fun widgetStatus(context: Context, forcedBackdrop: WidgetBackdropStyle? = null): WidgetStatus {
-    val monitor = context.monitor
-    val sample by monitor.appearance.sampleBundle.collectAsState()
-    val current by monitor.store.current.collectAsState()
-    val transport by monitor.connection.collectAsState()
-    val phase by monitor.phase.collectAsState()
-    val mode by monitor.appearance.effectiveEffectMode.collectAsState()
-    val style by monitor.appearance.widgetBackdropStyle.collectAsState()
-    val showCounts by monitor.appearance.widgetShowCounts.collectAsState()
-    val version by monitor.widgetRefreshVersion.collectAsState()
-    val acks by monitor.failureAcks.collectAsState()
-    val profiles by monitor.profiles.collectAsState()
-    val signals = remember(context, version) {
-        readWidgetSystemSignals(context, lastKnownCrossWindowBlur = monitor.lastKnownCrossWindowBlur.value)
-    }
-    return buildWidgetStatus(
-        sample, current, transport, phase, mode, style, showCounts, signals,
-        context.resources.configuration.fontScale, forcedBackdrop, acks, profiles.activeProfileId,
-    )
-}
-
 internal data class OfflineWidgetBanner(val health: String, val times: WidgetTimes, val badge: WidgetBadge)
 
 internal fun offlineWidgetBanner(status: ConnectionStatus): OfflineWidgetBanner {
@@ -189,9 +159,6 @@ internal fun offlineWidgetBanner(status: ConnectionStatus): OfflineWidgetBanner 
         WidgetBadge(label, R.color.stale, if (resume) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview),
     )
 }
-
-internal fun GlanceModifier.open(context: Context, route: MonitorRoute): GlanceModifier =
-    clickable(actionStartActivity(route.toIntent(context)))
 
 @Immutable
 internal data class WidgetProjectGroup(
@@ -275,7 +242,7 @@ internal fun buildWidgetProjectGroups(
         ).map { it.group }
 }
 
-private inline fun runSingleRowRefresh(
+private inline fun runProviderRefresh(
     label: String,
     onFailure: (String) -> Unit,
     action: () -> Boolean,
@@ -295,35 +262,31 @@ internal suspend fun refreshAllMonitorWidgets(
     onFailure: (String) -> Unit = {},
 ): Boolean = withContext(Dispatchers.Default) {
     mutex.withLock {
-        val widgets = listOf(
-            AgentStatusGlanceWidget(),
-            AgentCompactGlanceWidget(),
-            AgentStatusWhiteGlanceWidget(),
-            AgentCompactWhiteGlanceWidget(),
-        )
-        val glanceUpdated = refreshInstalledWidgets(
-            widgets,
-            ids = { GlanceAppWidgetManager(app).getGlanceIds(it.javaClass) },
-            update = { widget, id -> widget.update(app, id) },
-            onFailure = { onFailure("Widget ${it.javaClass.simpleName} 更新请求失败") },
-        )
+        val boardUpdated = listOf(
+            "AgentStatusWidgetReceiver" to { AgentStatusWidgetReceiver.refreshAll(app) },
+            "AgentCompactWidgetReceiver" to { AgentCompactWidgetReceiver.refreshAll(app) },
+            "AgentStatusWhiteWidgetReceiver" to { AgentStatusWhiteWidgetReceiver.refreshAll(app) },
+            "AgentCompactWhiteWidgetReceiver" to { AgentCompactWhiteWidgetReceiver.refreshAll(app) },
+        ).fold(false) { acc, (name, action) ->
+            runProviderRefresh(name, onFailure, action) || acc
+        }
         val singleRowUpdated = if (singleRowRefresher != null) {
-            runSingleRowRefresh("单行小组件", onFailure) { singleRowRefresher(app) }
+            runProviderRefresh("单行小组件", onFailure) { singleRowRefresher(app) }
         } else {
-            val mini = runSingleRowRefresh("AgentMiniWidgetProvider", onFailure) {
+            val mini = runProviderRefresh("AgentMiniWidgetProvider", onFailure) {
                 AgentMiniWidgetProvider.refreshAll(app)
             }
-            val strip = runSingleRowRefresh("AgentStripWidgetProvider", onFailure) {
+            val strip = runProviderRefresh("AgentStripWidgetProvider", onFailure) {
                 AgentStripWidgetProvider.refreshAll(app)
             }
-            val miniWhite = runSingleRowRefresh("AgentMiniWhiteWidgetProvider", onFailure) {
+            val miniWhite = runProviderRefresh("AgentMiniWhiteWidgetProvider", onFailure) {
                 AgentMiniWhiteWidgetProvider.refreshAll(app)
             }
-            val stripWhite = runSingleRowRefresh("AgentStripWhiteWidgetProvider", onFailure) {
+            val stripWhite = runProviderRefresh("AgentStripWhiteWidgetProvider", onFailure) {
                 AgentStripWhiteWidgetProvider.refreshAll(app)
             }
             mini || strip || miniWhite || stripWhite
         }
-        glanceUpdated || singleRowUpdated
+        boardUpdated || singleRowUpdated
     }
 }

@@ -7,26 +7,6 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.TypedValue
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.glance.GlanceModifier
-import androidx.glance.appwidget.cornerRadius
-import androidx.glance.background
-import androidx.glance.layout.Alignment
-import androidx.glance.layout.Box
-import androidx.glance.layout.Row
-import androidx.glance.layout.Spacer
-import androidx.glance.layout.fillMaxWidth
-import androidx.glance.layout.height
-import androidx.glance.layout.padding
-import androidx.glance.layout.width
-import androidx.glance.semantics.contentDescription
-import androidx.glance.semantics.semantics
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
-import androidx.glance.unit.ColorProvider
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.ceil
@@ -129,55 +109,4 @@ internal fun planWidgetHeader(
     for (step in 20 downTo 1) candidate(true, step / 20f)?.let { return it }
     // Hosts can report transient zero/tiny sizes while resizing.
     return WidgetHeaderPlan(true, true, true, .55f, .5f, listOf(0, 0, 0))
-}
-
-@Composable
-internal fun WidgetHeader(context: Context, plan: WidgetHeaderPlan, density: Float, health: String,
-                          online: Boolean, times: WidgetTimes, badge: WidgetBadge) {
-    val labelStyle = TextStyle(fontSize = plan.labelSp.sp, color = ColorProvider(R.color.text_primary),
-        fontWeight = FontWeight.Bold)
-    val timeStyle = TextStyle(fontSize = plan.timeSp.sp, color = ColorProvider(R.color.text_secondary))
-    val background = when (badge.colorRes) {
-        R.color.attention -> R.color.attention_soft
-        R.color.failed -> R.color.failed_soft
-        R.color.running -> R.color.running_soft
-        R.color.ended -> R.color.ended_soft
-        else -> R.color.stale_soft
-    }
-    for ((index, height) in plan.lineHeightsPx.withIndex()) {
-        Row(GlanceModifier.fillMaxWidth().height((height / density).dp),
-            verticalAlignment = Alignment.Vertical.CenterVertically) {
-            if (index == 0) {
-                if (online) {
-                    Spacer(GlanceModifier.width(7.dp).height(7.dp)
-                        .background(ColorProvider(R.color.widget_running_marker)).cornerRadius(4.dp))
-                    Spacer(GlanceModifier.width(5.dp))
-                }
-                Text(health, style = labelStyle)
-                Spacer(GlanceModifier.width(4.dp))
-            }
-            val time = when {
-                index == 0 && !plan.splitTimes -> times.together(plan.short, online)
-                index == 0 -> times.dataLabel(true)
-                index == 1 && plan.splitTimes -> times.macLabel(true)
-                else -> null
-            }
-            Box(GlanceModifier.defaultWeight(), contentAlignment = Alignment.CenterStart) {
-                if (time != null) {
-                    val description = when {
-                        !plan.splitTimes -> times.description
-                        index == 0 -> "数据截至${times.data}"
-                        else -> "电脑最后心跳${times.mac}"
-                    }
-                    Text(time, GlanceModifier.semantics { contentDescription = description }, style = timeStyle)
-                }
-            }
-            if (index == plan.lineHeightsPx.lastIndex) {
-                if (time != null) Spacer(GlanceModifier.width(4.dp))
-                Text(badge.label, GlanceModifier.background(ColorProvider(background)).cornerRadius(12.dp)
-                    .open(context, badge.route).padding(horizontal = 8.dp, vertical = 2.dp),
-                    style = labelStyle.copy(color = ColorProvider(badge.colorRes)))
-            }
-        }
-    }
 }

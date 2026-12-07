@@ -6,11 +6,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
-import androidx.glance.GlanceId
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
-import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.provideContent
 
 /**
  * Pure retirement decision helper: only disable a legacy comparison provider when no active home
@@ -60,44 +55,11 @@ internal object LegacyWidgetRetirement {
     }
 }
 
-class AgentStatusWhiteGlanceWidget : GlanceAppWidget() {
-    override val sizeMode: SizeMode = SizeMode.Exact
-
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        provideContent { MonitorWidgetContent(context, WidgetFormat.BOARD, forcedBackdrop = WidgetBackdropStyle.PURE_WHITE) }
-    }
-}
-
-class AgentStatusWhiteWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget = AgentStatusWhiteGlanceWidget()
-
-    override fun onDisabled(context: Context) {
-        super.onDisabled(context)
-        LegacyWidgetRetirement.disableIfUnused(context, AgentStatusWhiteWidgetReceiver::class.java)
-    }
-}
-
-class AgentCompactWhiteGlanceWidget : GlanceAppWidget() {
-    override val sizeMode: SizeMode = SizeMode.Exact
-
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        provideContent { MonitorWidgetContent(context, WidgetFormat.COMPACT, forcedBackdrop = WidgetBackdropStyle.PURE_WHITE) }
-    }
-}
-
-class AgentCompactWhiteWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget = AgentCompactWhiteGlanceWidget()
-
-    override fun onDisabled(context: Context) {
-        super.onDisabled(context)
-        LegacyWidgetRetirement.disableIfUnused(context, AgentCompactWhiteWidgetReceiver::class.java)
-    }
-}
-
-class AgentMiniWhiteWidgetProvider : AppWidgetProvider() {
+class AgentStatusWhiteWidgetReceiver : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        if (appWidgetIds.isEmpty()) return
-        AgentMiniWidgetProvider.updateWidgets(context, appWidgetManager, appWidgetIds, WidgetBackdropStyle.PURE_WHITE)
+        WidgetBoardUpdater.updateWidgets(
+            context, appWidgetManager, appWidgetIds, WidgetFormat.BOARD, WidgetBackdropStyle.PURE_WHITE, force = true,
+        )
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -107,7 +69,81 @@ class AgentMiniWhiteWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle,
     ) {
         val status = readWidgetStatus(context, WidgetBackdropStyle.PURE_WHITE)
-        AgentMiniWidgetProvider.updateSingle(context, appWidgetManager, appWidgetId, status, newOptions)
+        WidgetBoardUpdater.updateSingle(context, appWidgetManager, appWidgetId, status, newOptions, WidgetFormat.BOARD, force = true)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetRenderCache.evict(appWidgetIds)
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        LegacyWidgetRetirement.disableIfUnused(context, AgentStatusWhiteWidgetReceiver::class.java)
+    }
+
+    companion object {
+        internal fun refreshAll(context: Context): Boolean =
+            WidgetBoardUpdater.refreshFor(
+                context, AgentStatusWhiteWidgetReceiver::class.java, WidgetFormat.BOARD, WidgetBackdropStyle.PURE_WHITE,
+            )
+    }
+}
+
+class AgentCompactWhiteWidgetReceiver : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        WidgetBoardUpdater.updateWidgets(
+            context, appWidgetManager, appWidgetIds, WidgetFormat.COMPACT, WidgetBackdropStyle.PURE_WHITE, force = true,
+        )
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        val status = readWidgetStatus(context, WidgetBackdropStyle.PURE_WHITE)
+        WidgetBoardUpdater.updateSingle(context, appWidgetManager, appWidgetId, status, newOptions, WidgetFormat.COMPACT, force = true)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetRenderCache.evict(appWidgetIds)
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        LegacyWidgetRetirement.disableIfUnused(context, AgentCompactWhiteWidgetReceiver::class.java)
+    }
+
+    companion object {
+        internal fun refreshAll(context: Context): Boolean =
+            WidgetBoardUpdater.refreshFor(
+                context, AgentCompactWhiteWidgetReceiver::class.java, WidgetFormat.COMPACT, WidgetBackdropStyle.PURE_WHITE,
+            )
+    }
+}
+
+class AgentMiniWhiteWidgetProvider : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        if (appWidgetIds.isEmpty()) return
+        AgentMiniWidgetProvider.updateWidgets(context, appWidgetManager, appWidgetIds, WidgetBackdropStyle.PURE_WHITE, force = true)
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        val status = readWidgetStatus(context, WidgetBackdropStyle.PURE_WHITE)
+        AgentMiniWidgetProvider.updateSingle(context, appWidgetManager, appWidgetId, status, newOptions, force = true)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetRenderCache.evict(appWidgetIds)
     }
 
     override fun onDisabled(context: Context) {
@@ -124,7 +160,7 @@ class AgentMiniWhiteWidgetProvider : AppWidgetProvider() {
 class AgentStripWhiteWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         if (appWidgetIds.isEmpty()) return
-        AgentStripWidgetProvider.updateWidgets(context, appWidgetManager, appWidgetIds, WidgetBackdropStyle.PURE_WHITE)
+        AgentStripWidgetProvider.updateWidgets(context, appWidgetManager, appWidgetIds, WidgetBackdropStyle.PURE_WHITE, force = true)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -134,7 +170,12 @@ class AgentStripWhiteWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle,
     ) {
         val status = readWidgetStatus(context, WidgetBackdropStyle.PURE_WHITE)
-        AgentStripWidgetProvider.updateSingle(context, appWidgetManager, appWidgetId, status, newOptions)
+        AgentStripWidgetProvider.updateSingle(context, appWidgetManager, appWidgetId, status, newOptions, force = true)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetRenderCache.evict(appWidgetIds)
     }
 
     override fun onDisabled(context: Context) {

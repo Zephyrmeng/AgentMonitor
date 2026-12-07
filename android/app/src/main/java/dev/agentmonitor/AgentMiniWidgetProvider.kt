@@ -9,7 +9,7 @@ import android.os.Bundle
 class AgentMiniWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         if (appWidgetIds.isEmpty()) return
-        updateWidgets(context, appWidgetManager, appWidgetIds)
+        updateWidgets(context, appWidgetManager, appWidgetIds, force = true)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -18,7 +18,12 @@ class AgentMiniWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle,
     ) {
-        updateSingle(context, appWidgetManager, appWidgetId, readWidgetStatus(context), newOptions)
+        updateSingle(context, appWidgetManager, appWidgetId, readWidgetStatus(context), newOptions, force = true)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetRenderCache.evict(appWidgetIds)
     }
 
     companion object {
@@ -33,7 +38,7 @@ class AgentMiniWidgetProvider : AppWidgetProvider() {
             val manager = AppWidgetManager.getInstance(context) ?: return false
             val ids = manager.getAppWidgetIds(ComponentName(context, providerClass))
             if (ids.isEmpty()) return false
-            return updateWidgets(context, manager, ids, forcedBackdrop)
+            return updateWidgets(context, manager, ids, forcedBackdrop, force = false)
         }
 
         internal fun updateWidgets(
@@ -41,12 +46,13 @@ class AgentMiniWidgetProvider : AppWidgetProvider() {
             manager: AppWidgetManager,
             ids: IntArray,
             forcedBackdrop: WidgetBackdropStyle? = null,
+            force: Boolean = true,
         ): Boolean {
             val status = readWidgetStatus(context, forcedBackdrop)
             var updated = false
             for (id in ids) {
                 val options = manager.getAppWidgetOptions(id)
-                if (updateSingle(context, manager, id, status, options)) updated = true
+                if (updateSingle(context, manager, id, status, options, force)) updated = true
             }
             return updated
         }
@@ -57,10 +63,15 @@ class AgentMiniWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int,
             status: WidgetStatus,
             options: Bundle?,
+            force: Boolean = true,
+            cache: WidgetRenderFingerprintStore = WidgetRenderCache,
         ): Boolean {
             val metrics = readSingleRowMetrics(context, options, status.fontScale, DEFAULT_MINI_2X1_WIDTH_DP)
             val state = planMini2x1(status, metrics)
+            val fingerprint = StampedWidgetFingerprint(state, WidgetEnvironmentStamp.from(context, status.fontScale))
+            if (cache.shouldSkip(appWidgetId, WidgetFormat.MINI_2X1, fingerprint, force)) return false
             manager.updateAppWidget(appWidgetId, renderMini2x1(context, appWidgetId, state))
+            cache.record(appWidgetId, WidgetFormat.MINI_2X1, fingerprint)
             return true
         }
     }
