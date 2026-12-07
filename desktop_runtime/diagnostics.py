@@ -10,7 +10,7 @@ import zipfile
 from collector.redactor import sanitize_display_text
 from platform_adapters.atomic_fs import atomic_write
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 _RELEASES = "https://github.com/Zephyrmeng/AgentMonitor/releases"
 _LATEST = "/repos/Zephyrmeng/AgentMonitor/releases/latest"
 _VERSION_PATTERN = re.compile(

@@ -2,6 +2,17 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.0.1] - 2026-12-08
+
+Patch release eliminating Android 4×2 / 4×3 home-screen widget refresh flicker, adding Python 3.10 `tomllib` import fallbacks, hardening Windows CI relay timing, and refreshing bilingual README documentation and `v1.0.x` previews.
+
+### Android Client (`versionCode = 22`, `versionName = "1.0.1"`)
+- **Flicker-free native `AppWidgetProvider` migration for 4×2 & 4×3 widgets (`WidgetBoardRenderer.kt`, `WidgetBoardPolicy.kt`, `WidgetRenderFingerprint.kt`, `res/layout/widget_compact_4x2.xml`, `res/layout/widget_board_4x3.xml`)**: Migrated `4×2` and `4×3` home-screen widgets (preserving legacy `*White*` receiver class names for seamless in-place takeover of existing home-screen instances) from `GlanceAppWidget` to native `AppWidgetProvider` backed by a fixed single-`layoutId` flat XML hierarchy and in-place `RemoteViews.reapply()` updates (zero `removeAllViews` / `addView`), and added `WidgetRenderCache` content-fingerprint deduplication across all 4 widget sizes (`2×1`, `4×1`, `4×2`, `4×3`) so 30s heartbeats and unchanged background refreshes issue zero redundant IPC redraws across light and dark themes.
+
+### Cross-Platform Runtime, CI & Documentation
+- **Python 3.10 `tomllib` compatibility & Windows CI stability (`desktop_runtime/_agent_hooks_extended.py`, `_agent_hooks_toml.py`, `_agent_hooks.py`, `tests/test_relay.py`)**: Guarded `tomllib` imports with a `tomllib -> tomli -> None` fallback so Python 3.10 relay and hook environments import cleanly without `ModuleNotFoundError`, and made WebSocket broadcast assertions in `tests/test_relay.py` resilient to delayed `snapshot_update` frames on slower Windows CI runners.
+- **User-first bilingual README & refreshed `v1.0.x` previews (`README.md`, `README.zh-CN.md`, `assets/readme/`, `docs/assets/`)**: Streamlined bilingual README homepages around plain-language user workflows, refreshed synthetic 2x Retina desktop and Android screenshots, and added the 4-size home-screen widgets + HyperOS 4 Super Island showcase (`docs/assets/widgets-showcase.png`).
+
 ## [1.0.0] - 2026-12-07
 
 First stable `v1.0.0` release: 9 adapted local AI coding agents (adding WorkBuddy, Kimi Code, ZCode, Qwen Code, Qoder, and DeepSeek Harness), 2×1/4×1/4×2/4×3 pure-white Glance home-screen widgets with minimal widescreen standby/disconnected icons, HyperOS 4 edge-to-edge & Super Island Live Updates overhaul, unified Direction A Overview deck with multi-agent offline & opt-in online quota sync, cold-start scroll performance refactoring, and desktop Codex recovery / motion / quota settings upgrades.
