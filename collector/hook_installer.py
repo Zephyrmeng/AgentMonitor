@@ -1,4 +1,4 @@
-"""Declarative, atomic, backup-and-rollback hook installer for all 8 supported local agents."""
+"""Declarative, atomic, backup-and-rollback hook installer for all 9 supported local agents."""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +13,9 @@ import stat
 import sys
 from tempfile import NamedTemporaryFile
 
+from desktop_runtime._agent_dsh_lifecycle import DSH_PATCH_PLAN, run_dsh_installer_action
 from desktop_runtime._agent_hooks_extended import (
-    AGENT_ALIASES,
-    normalize_installer_agent as normalize_agent,
-    resolve_default_agent_target as resolve_default_target,
+    AGENT_ALIASES, normalize_installer_agent as normalize_agent, resolve_default_agent_target as resolve_default_target,
 )
 from desktop_runtime._agent_hooks_toml import TomlHookError, plan_kimi_install_toml, plan_kimi_uninstall_toml
 
@@ -33,23 +32,19 @@ AGENT_PLAN_FILES = {
 
 @dataclass(frozen=True)
 class InstallResult:
-    action: str
-    target_path: Path
-    applied: bool
-    changed: bool
-    backup_path: Path | None
-    events_touched: tuple[str, ...]
-    planned_document: dict | str | None = None
+    action: str; target_path: Path; applied: bool; changed: bool
+    backup_path: Path | None; events_touched: tuple[str, ...]; planned_document: dict | str | None = None
 
 
 def load_patch_plan(agent: str = "claude_code", plan_path: Path | None = None) -> dict:
     canonical = normalize_agent(agent)
+    if canonical == "deepseek_harness" and plan_path is None:
+        return deepcopy(DSH_PATCH_PLAN)
     path = Path(plan_path) if plan_path is not None else AGENT_PLAN_FILES[canonical]
     data = json.loads(path.read_bytes().decode("utf-8-sig"))
     if not isinstance(data, dict) or not isinstance(data.get("events"), list):
         raise ValueError(f"Invalid {canonical} hook patch plan")
     return data
-
 
 def load_claude_patch_plan(plan_path: Path = CLAUDE_PLAN_PATH) -> dict:
     return load_patch_plan("claude_code", plan_path=plan_path)
@@ -64,7 +59,6 @@ def build_hook_command(source: str, repo_root: Path | None, db_path: Path, mappi
 def build_claude_hook_command(repo_root: Path | None, db_path: Path, mapping_path: Path, *, python_executable: str | Path | None = None) -> str:
     return build_hook_command("claude_code", repo_root, db_path, mapping_path, python_executable=python_executable)
 
-
 def build_zcode_process_handler(repo_root: Path | None, db_path: Path, mapping_path: Path, *, python_executable: str | Path | None = None) -> dict:
     py = str(python_executable or sys.executable)
     entry = [str(Path(repo_root) / "collector/hook_cli.py")] if repo_root is not None else ["-m", "collector.hook_cli"]
@@ -75,7 +69,8 @@ def build_zcode_process_handler(repo_root: Path | None, db_path: Path, mapping_p
 def _argv_matches_managed(argv: list[str], marker: str, source: str) -> bool:
     accepted = (
         ("codex", "codex_cli", "codex_desktop") if source == "codex"
-        else (("qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn") if source == "qoder" else (source,))
+        else (("qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn") if source == "qoder"
+              else (("deepseek_harness", "dsh", "deepseek", "deepseek-harness") if source == "deepseek_harness" else (source,)))
     )
     for idx in range(len(argv) - 1):
         norm = argv[idx].replace("\\", "/")
@@ -305,7 +300,6 @@ def _sync_directory(directory: Path) -> None:
     finally:
         os.close(fd)
 
-
 def _create_timestamped_backup(target_path: Path, raw_bytes: bytes) -> Path:
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -395,19 +389,30 @@ def _run_toml_action(action: str, target: Path, active_plan: dict, command: str 
     return _finish_write(action, target, original, new_bytes, st, touched, new_bytes.decode("utf-8"), apply=apply)
 
 
+def _run_dsh_action(action: str, target: Path, command: str | dict | None, *, apply: bool) -> InstallResult:
+    return run_dsh_installer_action(
+        action, target, command, apply=apply, reject_fn=_reject_symlink_and_non_regular, read_fn=_read_regular_bytes,
+        backup_fn=_create_timestamped_backup, write_fn=_atomic_write_bytes, result_cls=InstallResult,
+        plan_install_fn=plan_install_document, plan_uninstall_fn=plan_uninstall_document,
+    )
+
+
 def install_agent_hooks(agent: str, target_path: Path | str, command: str | dict, *, apply: bool = False, plan: dict | None = None) -> InstallResult:
     canonical = normalize_agent(agent)
     active_plan, target = plan or load_patch_plan(canonical), Path(target_path)
+    if active_plan.get("format") == "dsh_cordis_dual":
+        return _run_dsh_action("install", target, command, apply=apply)
     if active_plan.get("format") == "toml_array_of_tables":
         return _run_toml_action("install", target, active_plan, command, apply=apply)
     doc, original, st = _load_target_json(target)
     planned, touched = plan_install_document(doc, command, plan=active_plan, default_source=canonical)
     return _finish_write("install", target, original, (json.dumps(planned, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), st, touched, planned, apply=apply)
 
-
 def uninstall_agent_hooks(agent: str, target_path: Path | str, *, command: str | dict | None = None, apply: bool = False, plan: dict | None = None) -> InstallResult:
     canonical = normalize_agent(agent)
     active_plan, target = plan or load_patch_plan(canonical), Path(target_path)
+    if active_plan.get("format") == "dsh_cordis_dual":
+        return _run_dsh_action("uninstall", target, command, apply=apply)
     if active_plan.get("format") == "toml_array_of_tables":
         return _run_toml_action("uninstall", target, active_plan, command, apply=apply)
     doc, original, st = _load_target_json(target)
@@ -416,14 +421,10 @@ def uninstall_agent_hooks(agent: str, target_path: Path | str, *, command: str |
     planned, touched = plan_uninstall_document(doc, command=command, plan=active_plan, default_source=canonical)
     return _finish_write("uninstall", target, original, (json.dumps(planned, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), st, touched, planned, apply=apply)
 
-
 def install_claude_hooks(target_path: Path | str, command: str, *, apply: bool = False, plan: dict | None = None) -> InstallResult:
     return install_agent_hooks("claude_code", target_path, command, apply=apply, plan=plan)
-
-
 def uninstall_claude_hooks(target_path: Path | str, *, command: str | None = None, apply: bool = False, plan: dict | None = None) -> InstallResult:
     return uninstall_agent_hooks("claude_code", target_path, command=command, apply=apply, plan=plan)
-
 
 def rollback(target_path: Path | str, backup_path: Path | str, *, apply: bool = True) -> InstallResult:
     target, backup = Path(target_path), Path(backup_path)

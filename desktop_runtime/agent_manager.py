@@ -1,4 +1,4 @@
-"""Detect all 8 local agents and edit only the hook groups registered by this installation."""
+"""Detect all 9 local agents and edit only the hook groups registered by this installation."""
 from datetime import datetime, timezone
 import json
 import os
@@ -14,6 +14,8 @@ from ._agent_hooks import (
     helper_args, hook_command, hook_groups, json_bytes, known_apps, plain_file, read_document,
     read_raw_file, trusted,
 )
+from ._agent_dsh_lifecycle import apply_dsh_agent
+from ._agent_hooks_dsh import DSH_PATCH_FILENAME, resolve_dsh_home
 from ._agent_hooks_extended import (
     check_agent_policy_conflict, detect_cli_or_data_dir, resolve_multi_env_dir,
     resolve_qoder_config_dir, zcode_command_token, zcode_process_handler,
@@ -31,6 +33,7 @@ _ALIASES = {
     "claude_code": "claude", "codex_cli": "codex", "codex_desktop": "codex",
     "kimi": "kimi_code", "qwen": "qwen_code", "qcode": "qwen_code",
     "qoder_cli": "qoder", "qoder-cn": "qoder", "qoder_cn": "qoder", "qodercn": "qoder", "qoderclicn": "qoder",
+    "dsh": "deepseek_harness", "deepseek": "deepseek_harness", "deepseek-harness": "deepseek_harness",
 }
 
 
@@ -63,6 +66,7 @@ class AgentManager:
                 self.home, self.env, ("QWEN_RUNTIME_DIR", "QWEN_HOME"), ".qwen", config_dir,
             ) / "settings.json",
             "qoder": resolve_qoder_config_dir(self.home, self.env, config_dir) / "settings.json",
+            "deepseek_harness": resolve_dsh_home(self.home, self.env, config_dir) / DSH_PATCH_FILENAME,
         }
 
     def _agent_id(self, agent_id):
@@ -161,7 +165,7 @@ class AgentManager:
                 "can_disable": owned, "last_signal_at": signal, "guidance": guidance}
 
     def _finish_connected_status(self, agent, path, doc, record, installed):
-        if agent != "kimi_code":
+        if agent not in ("kimi_code", "deepseek_harness"):
             policy_err = check_agent_policy_conflict(agent, doc, platform=self.platform, env=self.env)
             if policy_err:
                 raise HookConflict(policy_err)
@@ -317,6 +321,9 @@ class AgentManager:
                 journal, manifest_corrupt = self._load_journal()
                 record = journal["agents"].get(agent)
                 installed = self._installed(agent)
+                if agent == "deepseek_harness":
+                    owned = isinstance(record, dict)
+                    return apply_dsh_agent(self, action, journal, manifest_corrupt, record, installed)
                 if agent == "kimi_code":
                     if action == "disable" and record is None:
                         return self._inactive(agent, installed)

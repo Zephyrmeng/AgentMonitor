@@ -31,12 +31,12 @@ def isolated_env(data_dir: Path, scratch: Path) -> dict[str, str]:
     return env
 
 
-def _run_hook(helper, cwd, env, state, payload):
-    result = subprocess.run([helper, "--source", "claude_code", "--state", state],
+def _run_hook(helper, cwd, env, state, payload, *, source="claude_code"):
+    result = subprocess.run([helper, "--source", source, "--state", state],
                             cwd=cwd, env=env, input=json.dumps(payload).encode("utf-8"),
                             capture_output=True, timeout=12)
     assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"{}\n", (
-        "Hook helper did not return neutral output", result.returncode, result.stderr,
+        "Hook helper did not return neutral output", source, result.returncode, result.stderr,
     )
 
 
@@ -92,6 +92,9 @@ def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str],
         _run_hook(helper, cwd, env, state_path, {
             "hook_event_name": "SessionStart", "session_id": "smoke-active-1", "cwd": str(cwd / "demo"),
         })
+        _run_hook(helper, cwd, env, state_path, {
+            "hook_event_name": "SessionStart", "session_id": "smoke-dsh-1", "cwd": str(cwd / "demo"),
+        }, source="deepseek_harness")
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and _relay_event_count(data_dir) == 0 and _queue_count(data_dir) == 0:
             time.sleep(0.1)
@@ -139,11 +142,12 @@ def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str],
 def smoke_hook_no_qt(helper, cwd, env, state):
     # Verify frozen helper exits cleanly with neutral {} even when PySide6 directory is temporarily absent.
     state.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run([helper, "--source", "codex_cli", "--state", state],
-                            cwd=cwd, env=env, input=b"{}", capture_output=True, timeout=12)
-    assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"{}\n", (
-        "Hook helper did not return neutral output without Qt", result.returncode, result.stderr,
-    )
+    for src in ("codex_cli", "deepseek_harness"):
+        result = subprocess.run([helper, "--source", src, "--state", state],
+                                cwd=cwd, env=env, input=b"{}", capture_output=True, timeout=12)
+        assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"{}\n", (
+            "Hook helper did not return neutral output without Qt", src, result.returncode, result.stderr,
+        )
 
 
 def get_runtime(process, path):

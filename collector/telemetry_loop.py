@@ -42,6 +42,7 @@ class TelemetryLoop:
         zcode_dir=None,
         qwen_dir=None,
         qoder_dir=None,
+        dsh_dir=None,
         state_dir=None,
         online_quota_enabled: bool = False,
         online_quota_sources: tuple[str, ...] | list[str] | set[str] = (),
@@ -62,6 +63,7 @@ class TelemetryLoop:
         self.zcode_dir = zcode_dir
         self.qwen_dir = qwen_dir
         self.qoder_dir = qoder_dir
+        self.dsh_dir = dsh_dir
         self.state_dir = state_dir
         self.clock = clock
 
@@ -77,6 +79,7 @@ class TelemetryLoop:
                 zcode_dir=self.zcode_dir,
                 qwen_dir=self.qwen_dir,
                 qoder_dir=self.qoder_dir,
+                dsh_dir=self.dsh_dir,
                 state_dir=self.state_dir,
             )
         else:
@@ -98,6 +101,7 @@ class TelemetryLoop:
                 or antigravity_dir is not None
                 or kimi_dir is not None
                 or workbuddy_dir is not None
+                or dsh_dir is not None
             )
         )
         if process_probe is not None:
@@ -200,6 +204,7 @@ class TelemetryLoop:
             antigravity_dir=self.antigravity_dir,
             kimi_dir=self.kimi_dir,
             workbuddy_dir=self.workbuddy_dir,
+            dsh_dir=self.dsh_dir,
             live_cli_sources=live_cli,
         )
         emitted: list[dict] = []

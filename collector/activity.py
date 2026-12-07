@@ -57,7 +57,7 @@ _DELEGATE_TOOLS = frozenset({
     "delegate", "oil_delegate", "run_workflow", "workflow", "post_message", "read_board",
     "swarm_wait", "wait_agent", "send_input", "followup_task", "resume_agent",
     "close_agent", "stop_agent", "interrupt_agent", "list_agents", "listagents",
-    "subagenthandback", "team_create", "team_delete", "create_sub_session",
+    "subagenthandback", "subagent", "team_create", "team_delete", "create_sub_session",
 })
 _THINK_TOOLS = frozenset({
     "think", "thinking", "sequential_thinking", "sequentialthinking", "plan",

@@ -11,35 +11,21 @@ import tomllib
 import pytest
 
 from collector.hook_installer import (
-    BACKUP_PREFIX,
-    build_hook_command,
-    build_zcode_process_handler,
-    install_agent_hooks,
-    load_patch_plan,
-    main as installer_main,
-    resolve_default_target,
-    rollback,
-    uninstall_agent_hooks,
+    BACKUP_PREFIX, build_hook_command, build_zcode_process_handler, install_agent_hooks,
+    load_patch_plan, main as installer_main, resolve_default_target, rollback, uninstall_agent_hooks,
 )
 from desktop_runtime._agent_hooks import codex_key, codex_state, codex_trust_hash, expected_groups, known_apps, read_document
 from desktop_runtime._agent_hooks_toml import (
-    TomlHookError,
-    format_kimi_hook_block,
-    plan_kimi_install_toml,
-    plan_kimi_uninstall_toml,
+    TomlHookError, format_kimi_hook_block, plan_kimi_install_toml, plan_kimi_uninstall_toml,
 )
 from desktop_runtime.agent_manager import AgentManager
 from platform_adapters.atomic_fs import atomic_write
 
-
 def _write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, data)
-
+    path.parent.mkdir(parents=True, exist_ok=True); atomic_write(path, data)
 
 def _json(path: Path, data: dict) -> None:
     _write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
-
 
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_bytes().decode("utf-8-sig"))
@@ -219,7 +205,8 @@ def test_workbuddy_zcode_qwen_code_lifecycle_and_policies(tmp_path, isolated_env
     )
     all_agents = mgr.detect_all()
     assert [a["id"] for a in all_agents] == [
-        "claude", "codex", "antigravity", "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder",
+        "claude", "codex", "antigravity", "workbuddy", "kimi_code",
+        "zcode", "qwen_code", "qoder", "deepseek_harness",
     ]
 
     # WorkBuddy: enable, idempotent re-enable, policy block, disable lossless.
@@ -379,11 +366,9 @@ def test_hook_installer_supports_all_four_new_agents_dry_run_apply_uninstall_rol
 
     # CLI default target env resolution works cleanly for all agents without touching real home.
     env = {
-        "WORKBUDDY_CONFIG_DIR": str(tmp_path / "env-wb"),
-        "KIMI_CODE_HOME": str(tmp_path / "env-kimi"),
-        "ZCODE_CONFIG_DIR": str(tmp_path / "env-zcode"),
-        "QWEN_HOME": str(tmp_path / "env-qwen"),
-        "QODER_CONFIG_DIR": str(tmp_path / "env-qoder"),
+        "WORKBUDDY_CONFIG_DIR": str(tmp_path / "env-wb"), "KIMI_CODE_HOME": str(tmp_path / "env-kimi"),
+        "ZCODE_CONFIG_DIR": str(tmp_path / "env-zcode"), "QWEN_HOME": str(tmp_path / "env-qwen"),
+        "QODER_CONFIG_DIR": str(tmp_path / "env-qoder"), "DSH_HOME": str(tmp_path / "env-dsh"),
     }
     assert resolve_default_target(agent, home=tmp_path, env=env).parent.name.startswith("env-")
     rc = installer_main(["install", "--agent", agent, "--target", str(target), "--repo-root", str(tmp_path)])
@@ -469,36 +454,26 @@ def test_qoder_cn_detection_installer_upgrade_lifecycle_and_policies(tmp_path, i
     for groups in up_doc["hooks"].values():
         for grp in groups:
             for h in grp["hooks"]:
-                if h["command"] == cmd_v2:
-                    assert h["timeout"] == 2 and "async" not in h
-
+                if h["command"] == cmd_v2: assert h["timeout"] == 2 and "async" not in h
     uninstalled = uninstall_agent_hooks("qoder", target, apply=True)
     assert uninstalled.applied is True and uninstalled.changed is True and len(uninstalled.events_touched) == 13
     after_un = _read_json(target)
-    assert list(after_un["hooks"].keys()) == ["PreToolUse"]
-    assert after_un["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "user-keep.sh"
+    assert list(after_un["hooks"].keys()) == ["PreToolUse"] and after_un["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "user-keep.sh"
     assert uninstall_agent_hooks("qoder", target, apply=True).changed is False
-
     rb = rollback(target, first.backup_path, apply=True)
     assert rb.applied is True and target.read_bytes() == initial
 
     # 3) AgentManager detects which("qodercli") / ~/.qoder-cn, manages enable/idempotent/policy/disable.
-    fake_bin = tmp_path / "qoderbin"
-    fake_bin.mkdir()
+    fake_bin, bare_home = tmp_path / "qoderbin", tmp_path / "bare-home"
+    fake_bin.mkdir(); bare_home.mkdir()
     qcli = fake_bin / "qodercli"
     _write(qcli, b"#!/bin/sh\nexit 0\n")
-    if os.name != "nt":
-        qcli.chmod(0o755)
-    bare_home = tmp_path / "bare-home"
-    bare_home.mkdir()
+    if os.name != "nt": qcli.chmod(0o755)
     mgr_bin = AgentManager(tmp_path / "d-bin", helper, state, home_dir=bare_home, platform="test", env={"PATH": str(fake_bin)})
     assert mgr_bin.check("qoder")["installed"] is True and mgr_bin.check("qoder")["status"] == "not_enabled"
-
     signals = {}
-    mgr_cn = AgentManager(
-        tmp_path / "d-cn", helper, state, home_dir=cn_home, platform="test", env={"PATH": ""},
-        last_signal=lambda ag: signals.get(ag, (None, False)),
-    )
+    mgr_cn = AgentManager(tmp_path / "d-cn", helper, state, home_dir=cn_home, platform="test", env={"PATH": ""},
+                          last_signal=lambda ag: signals.get(ag, (None, False)))
     assert mgr_cn.paths["qoder"] == (cn_home / ".qoder-cn/settings.json").resolve()
     assert mgr_cn.enable("qoder-cn")["status"] == "connected_idle"
     assert mgr_cn.enable("qoder_cli")["status"] == "connected_idle"

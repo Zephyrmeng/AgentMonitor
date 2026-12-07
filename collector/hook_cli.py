@@ -56,12 +56,14 @@ def observe_record(record, source, redactor, queue):
         antigravity_hook,
         claude_hook,
         codex_hook,
+        deepseek_harness_hook,
         kimi_hook,
         qoder_hook,
         qwen_hook,
         workbuddy_hook,
         zcode_hook,
     )
+    from collector.local_titles_dsh import lookup_dsh_title, read_dsh_projcache_session
     from collector.local_titles import (
         lookup_antigravity_metadata,
         lookup_claude_title,
@@ -121,6 +123,13 @@ def observe_record(record, source, redactor, queue):
             record, redactor, queue,
             activity_classifier=classify_tool_activity,
             title_lookup=lambda sid: lookup_qoder_title(sid, transcript_path=transcript),
+        )
+    elif src in ("dsh", "deepseek", "deepseek_harness", "deepseek-harness"):
+        deepseek_harness_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            metadata_lookup=read_dsh_projcache_session,
+            title_lookup=lookup_dsh_title,
         )
     elif src in ("codex", "codex_cli", "codex_desktop"):
         if src == "codex" and not redactor.codex_source(record.get("session_id")):

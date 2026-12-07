@@ -42,6 +42,7 @@ _LEGACY_SOURCE_FALLBACK = {
     "zcode": "codex_cli",
     "qwen_code": "codex_cli",
     "qoder": "codex_cli",
+    "deepseek_harness": "codex_cli",
 }
 TELEMETRY_ONLY_SOURCES = frozenset(_LEGACY_SOURCE_FALLBACK)
 
@@ -63,8 +64,8 @@ _CONTEXT_OVERFLOW_RE = re.compile(
     re.I,
 )
 _QUOTA_EXCEEDED_RE = re.compile(
-    r"(?:insufficient[_\s-]*quota|quota[_\s-]*exceeded|usage[_\s-]*limit|credit\s+balance|"
-    r"billing|budget[_\s-]*exceeded|plan\s+limit)",
+    r"(?:insufficient[_\s-]*(?:quota|balance)|quota[_\s-]*exceeded|usage[_\s-]*limit|credit\s+balance|"
+    r"billing|budget[_\s-]*exceeded|plan\s+limit|\b402\b)",
     re.I,
 )
 _RATE_LIMITED_RE = re.compile(

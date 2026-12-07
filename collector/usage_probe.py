@@ -449,10 +449,10 @@ def probe_codex_usage(
 def probe_all_local_usage(
     *, now=None, local_tz=None, time_budget: float = _DEFAULT_ALL_TIME_BUDGET,
     codex_dir=None, antigravity_dir=None, claude_dir=None, kimi_dir=None,
-    workbuddy_dir=None, zcode_dir=None, qwen_dir=None, qoder_dir=None,
+    workbuddy_dir=None, zcode_dir=None, qwen_dir=None, qoder_dir=None, dsh_dir=None,
     state_dir=None, claude_rate_limits_path=None,
 ) -> dict | None:
-    """Aggregate read-only offline usage and local quota windows across all 8 supported agents."""
+    """Aggregate read-only offline usage and local quota windows across all 9 supported agents."""
     if isinstance(time_budget, bool) or not isinstance(time_budget, (int, float)) or not math.isfinite(time_budget) or time_budget <= 0:
         return None
     bounds = resolve_local_day_bounds(now=now, local_tz=local_tz)
@@ -462,6 +462,7 @@ def probe_all_local_usage(
     eff_now = None if now is None else now_dt
     eff_tz = now_dt.tzinfo if local_tz is None else local_tz
 
+    from collector.usage_dsh_probe import probe_deepseek_harness_local_usage
     from collector.usage_local_probes import (
         probe_antigravity_local_usage, probe_claude_local_usage, probe_kimi_local_usage,
         probe_qoder_local_usage, probe_qwen_local_usage, probe_workbuddy_local_usage, probe_zcode_local_usage,
@@ -473,14 +474,14 @@ def probe_all_local_usage(
         lambda b: (_probe_codex_source(codex_dir=codex_dir, now=eff_now, local_tz=eff_tz, time_budget=b) or (None, None))[1],
         lambda b: probe_antigravity_local_usage(antigravity_dir=antigravity_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_claude_local_usage(
-            claude_dir=claude_dir, state_dir=state_dir, rate_limits_path=claude_rate_limits_path,
-            now=eff_now, local_tz=eff_tz, time_budget=b,
+            claude_dir=claude_dir, state_dir=state_dir, rate_limits_path=claude_rate_limits_path, now=eff_now, local_tz=eff_tz, time_budget=b,
         ),
         lambda b: probe_kimi_local_usage(kimi_dir=kimi_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_workbuddy_local_usage(workbuddy_dir=workbuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_zcode_local_usage(zcode_dir=zcode_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_qwen_local_usage(qwen_dir=qwen_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_qoder_local_usage(qoder_dir=qoder_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        lambda b: probe_deepseek_harness_local_usage(dsh_dir=dsh_dir, state_dir=state_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
     )
     for runner in runners:
         rem = deadline - time.monotonic()

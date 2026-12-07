@@ -13,6 +13,7 @@ import time
 
 from collector.liveness import _TERMINAL_STATES, _TIMESTAMP_KEYS, _parse_timestamp, _unpack_runner_result
 from collector.local_titles import _antigravity_candidate_dirs, _safe_id
+from collector.local_titles_dsh import read_dsh_session_latest_mtime
 from collector.local_titles_extra import (
     _open_ro_sqlite_file,
     _resolve_with_fallbacks,
@@ -22,7 +23,8 @@ from collector.local_titles_extra import (
 from collector.redactor import alias
 
 PS_COMMAND = ("/bin/ps", "-axo", "args=")
-CLI_PROCESS_SOURCES = frozenset({"claude_code", "qwen_code", "qoder", "zcode", "workbuddy"})
+CLI_PROCESS_SOURCES = frozenset({"claude_code", "qwen_code", "qoder", "zcode", "workbuddy", "deepseek_harness"})
+_DSH_CHECKPOINT_IDLE_SECONDS = 180.0
 
 _SQLITE_TIMEOUT = 0.05
 _WRAPPERS = frozenset({"env", "nohup", "nice", "time", "caffeinate", "arch", "npx", "bunx", "pnpx"})
@@ -52,6 +54,9 @@ _CLI_BINARY_ALIASES = {
     "zcode-cli": "zcode",
     "workbuddy": "workbuddy",
     "codebuddy": "workbuddy",
+    "dsh": "deepseek_harness",
+    "deepseek-harness": "deepseek_harness",
+    "dsh-desktop": "deepseek_harness",
 }
 _PATH_PACKAGE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("claude_code", (
@@ -89,6 +94,13 @@ _PATH_PACKAGE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "/workbuddy/",
         "/codebuddy/",
         "/tencent-cloud.coding-copilot",
+    )),
+    ("deepseek_harness", (
+        "/@deepseek-ai/dsh/",
+        "/@deepseek-ai/deepseek-harness/",
+        "/deepseek-harness/",
+        "/dsh-desktop/",
+        "/dsh-desktop",
     )),
 )
 
@@ -139,6 +151,8 @@ def _match_macos_app_command(cmd_line: str) -> str | None:
         return "zcode"
     if app_key.startswith("workbuddy") or app_key.startswith("codebuddy"):
         return "workbuddy"
+    if app_key in ("deepseekharness", "dsh", "dshdesktop"):
+        return "deepseek_harness"
     return None
 
 
@@ -374,6 +388,23 @@ def _reconcile_workbuddy_entry(info: dict, *, workbuddy_dir=None) -> str | None:
         con.close()
 
 
+def _reconcile_dsh_entry(
+    info: dict, *, now_ts: float, last_ts: float, grace_seconds: float, dsh_dir=None, live_cli_sources=None,
+) -> str | None:
+    if (info.get("work_state") != "idle"
+            and live_cli_sources is not None
+            and "deepseek_harness" not in live_cli_sources):
+        return "run.cancelled"
+    idle_cutoff = max(_DSH_CHECKPOINT_IDLE_SECONDS, float(grace_seconds))
+    if info.get("work_state", "running") != "running" or (now_ts - last_ts) < idle_cutoff:
+        return None
+    raw_sid = info.get("raw_session_id")
+    if not isinstance(raw_sid, str) or not raw_sid.strip():
+        return None
+    latest_mtime = read_dsh_session_latest_mtime(raw_sid.strip(), dsh_dir=dsh_dir)
+    return "run.idle" if (latest_mtime is not None and (now_ts - latest_mtime) >= idle_cutoff) else None
+
+
 def find_reconcilable_sessions(
     open_sessions: dict[str, dict],
     *,
@@ -382,6 +413,7 @@ def find_reconcilable_sessions(
     antigravity_dir=None,
     kimi_dir=None,
     workbuddy_dir=None,
+    dsh_dir=None,
     live_cli_sources: set[str] | None = None,
 ) -> list[tuple[str, str]]:
     """Return sorted `(run_id, event_kind)` reconciliation actions for stale non-Codex sessions."""
@@ -394,7 +426,7 @@ def find_reconcilable_sessions(
     if now_ts is None:
         return []
 
-    candidates: list[tuple[str, str, dict]] = []
+    candidates: list[tuple[str, str, dict, float]] = []
     has_antigravity = False
     for run_id, info in sorted(open_sessions.items()):
         if not isinstance(run_id, str) or not run_id or not isinstance(info, dict):
@@ -416,7 +448,7 @@ def find_reconcilable_sessions(
             continue
         if source == "antigravity":
             has_antigravity = True
-        candidates.append((run_id, source, info))
+        candidates.append((run_id, source, info, last_ts))
 
     if not candidates:
         return []
@@ -425,7 +457,7 @@ def find_reconcilable_sessions(
         _read_antigravity_summary_index(antigravity_dir) if has_antigravity else ({}, {})
     )
     actions: list[tuple[str, str]] = []
-    for run_id, source, info in candidates:
+    for run_id, source, info, last_ts in candidates:
         action: str | None = None
         if source == "antigravity":
             action = _reconcile_antigravity_entry(info, ag_by_cid, ag_by_alias)
@@ -444,6 +476,11 @@ def find_reconcilable_sessions(
                   and live_cli_sources is not None
                   and "workbuddy" not in live_cli_sources):
                 action = "run.cancelled"
+        elif source == "deepseek_harness":
+            action = _reconcile_dsh_entry(
+                info, now_ts=now_ts, last_ts=last_ts, grace_seconds=grace_seconds,
+                dsh_dir=dsh_dir, live_cli_sources=live_cli_sources,
+            )
         elif source in CLI_PROCESS_SOURCES:
             if (info.get("work_state") != "idle"
                     and live_cli_sources is not None

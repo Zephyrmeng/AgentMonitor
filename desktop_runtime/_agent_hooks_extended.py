@@ -209,6 +209,13 @@ def detect_cli_or_data_dir(agent: str, path: Path, home: Path, env: dict[str, st
             or shutil.which("qoderclicn", path=search_path)
             or shutil.which("qoder", path=search_path)
         )
+    if agent == "deepseek_harness":
+        return bool(
+            path.parent.is_dir()
+            or (home / ".dsh").is_dir()
+            or shutil.which("dsh", path=search_path)
+            or shutil.which("deepseek-harness", path=search_path)
+        )
     return False
 
 
@@ -289,6 +296,8 @@ AGENT_ALIASES = {
     "qwen": "qwen_code", "qcode": "qwen_code", "qwen_code": "qwen_code",
     "qoder": "qoder", "qoder_cli": "qoder", "qoder-cn": "qoder",
     "qoder_cn": "qoder", "qodercn": "qoder", "qoderclicn": "qoder",
+    "dsh": "deepseek_harness", "deepseek": "deepseek_harness",
+    "deepseek-harness": "deepseek_harness", "deepseek_harness": "deepseek_harness",
 }
 _QODER_CN_ALIASES = frozenset({"qoder-cn", "qoder_cn", "qodercn", "qoderclicn"})
 _DEFAULT_TARGETS = {
@@ -300,6 +309,7 @@ _DEFAULT_TARGETS = {
     "zcode": (("ZCODE_CONFIG_DIR",), ".zcode/cli", "config.json"),
     "qwen_code": (("QWEN_RUNTIME_DIR", "QWEN_HOME"), ".qwen", "settings.json"),
     "qoder": (("QODER_CONFIG_DIR", "QODERCN_CONFIG_DIR", "QODER_HOME"), ".qoder", "settings.json"),
+    "deepseek_harness": (("AGENT_MONITOR_DSH_DIR", "DSH_HOME"), ".dsh", "cordis.patch.yml"),
 }
 
 

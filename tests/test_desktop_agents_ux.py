@@ -9,6 +9,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication, QScrollArea
 
+from desktop_ui.app import DesktopApplication
 from desktop_ui.ipc_transport import Endpoint, IpcError
 from desktop_ui.main_window import MainWindow
 from desktop_ui.motion_engine import motion_clock, motion_config
@@ -18,7 +19,7 @@ from desktop_ui.pages_agents import AgentsPage
 @pytest.fixture(scope="module")
 def app():
     existing = QApplication.instance()
-    instance = existing if existing is not None else QApplication([])
+    instance = existing if existing is not None else DesktopApplication([])
     instance.setQuitOnLastWindowClosed(False)
     return instance
 
@@ -276,8 +277,6 @@ def test_uninstalled_agents_expand_and_collapse_with_zero_layout_or_scrollbar_ji
         assert "重复上报" in codex_card.action_feedback.text()
         assert codex_card.action_feedback.toolTip() != ""
     finally:
-        win.tray.hide()
-        win.timer.stop()
-        win.close()
+        win.quit_application()
         win.deleteLater()
         QApplication.processEvents()

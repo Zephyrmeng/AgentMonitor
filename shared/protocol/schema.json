@@ -68,7 +68,7 @@
       "enum": ["online", "collector_stale", "relay_disconnected", "unsynced"]
     },
     "Source": {
-      "enum": ["codex_cli", "codex_desktop", "antigravity", "claude_code", "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder"]
+      "enum": ["codex_cli", "codex_desktop", "antigravity", "claude_code", "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder", "deepseek_harness"]
     },
     "ActivityKind": {
       "enum": ["thinking", "reading", "searching", "editing", "executing", "testing", "browsing", "delegating"]

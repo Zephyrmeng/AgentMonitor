@@ -1,4 +1,5 @@
 """Soft Glass dual-theme stylesheet generator (re-exports palette and pulse_icon)."""
+import gc
 import sys
 
 from PySide6.QtGui import QColor, QPalette
@@ -347,6 +348,7 @@ def _build_stylesheet(p: SoftGlassPalette, surface_solid: str) -> str:
 
 
 def apply_theme(app: QApplication, theme: str) -> SoftGlassPalette:
+    gc.collect()
     p = resolve_palette(app, theme)
     set_current_palette(p)
 
@@ -370,7 +372,15 @@ def apply_theme(app: QApplication, theme: str) -> SoftGlassPalette:
     for role in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText, QPalette.ColorRole.WindowText):
         palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(p.text_tertiary))
     app.setPalette(palette)
-    app.setStyleSheet(_build_stylesheet(p, surface_solid))
+    qss = _build_stylesheet(p, surface_solid)
+    was_gc = gc.isenabled()
+    if was_gc:
+        gc.disable()
+    try:
+        app.setStyleSheet(qss)
+    finally:
+        if was_gc:
+            gc.enable()
     for top in app.topLevelWidgets():
         top.update()
         for child in top.findChildren(QWidget):

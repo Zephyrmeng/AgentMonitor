@@ -1,9 +1,10 @@
-"""Local coding agent onboarding page supporting all 8 agents with Keyed diff reuse."""
+"""Local coding agent onboarding page supporting all 9 agents with Keyed diff reuse."""
 from functools import partial
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
+from desktop_ui._agent_error_texts import ERROR_DETAILS
 from desktop_ui.brand_icons import AgentBadgeWidget, brand_order_index, resolve_brand
 from desktop_ui.collapsible import ElidedCaptionLabel
 from desktop_ui.controls import RefreshSpinButton, StatusButton
@@ -35,33 +36,6 @@ GUIDANCE = {
     "awaiting_trust": "在对应的应用中确认信任后，点击「检查接入」。",
     "connected_idle": "开始一个新会话后，这里会显示收到的活动。",
     "connected_active": "已收到这个应用的实时活动。",
-}
-ERROR_DETAILS = {
-    "Managed hooks are missing.": "托管的 Hook 条目缺失",
-    "Managed hooks need an update for this version.": "托管的 Hook 配置需随版本升级补全",
-    "The packaged helper command has changed or is unavailable.": "Hook 辅助程序路径已变更或不可用",
-    "Hook helper is unavailable. Restore the packaged helper and retry.": "Hook 辅助程序不可用，请恢复完整应用包后重试",
-    "Hook ownership metadata is corrupt. Restore the ownership backup.": "Hook 所有权记录已损坏",
-    "Ownership records are corrupt. Restore managed-hooks.json from a backup.": "本地所有权记录文件（managed-hooks.json）已损坏",
-    "Could not read or update the hook configuration.": "无法读取或更新 Hook 配置文件",
-    "Agent config directory changed. Restore the recorded path before editing hooks.": "Agent 配置目录路径已变更，请先恢复原配置路径",
-    "A managed hook was edited, moved, or duplicated. Restore it before retrying.": "托管的 Hook 条目已被外部修改、移位或重复",
-    "The managed Antigravity group was edited. Restore it before retrying.": "Antigravity 托管 Hook 组已被外部修改",
-    "A managed Kimi hook was edited. Restore it before retrying.": "托管的 Kimi Hook 条目已被外部修改",
-    "A managed Kimi hook was duplicated. Restore it before retrying.": "托管的 Kimi Hook 条目存在重复",
-    "An identical hook has no ownership record. Review it in the agent settings.": "配置文件中已存在无归属记录的相同 Hook",
-    "An identical hook has no ownership record. Review it in ~/.kimi-code/config.toml.": "~/.kimi-code/config.toml 中已存在无归属记录的相同 Hook",
-    "An unowned hook occupies the managed slot. Review the agent settings.": "配置文件中已存在未托管的相同 Hook",
-    "An unowned Kimi hook occupies the managed slot. Review ~/.kimi-code/config.toml.": "~/.kimi-code/config.toml 中已存在未托管的相同 Hook",
-    "Claude Code settings disable user hooks. Check the agent's hook policy.": "Claude Code 配置禁用了用户级 Hook",
-    "Claude Code managed policy disables user hooks. Check managed-settings.json.": "Claude Code 系统托管策略禁用了用户级 Hook，请核对 managed-settings.json",
-    "WorkBuddy settings disable user hooks. Check ~/.workbuddy/settings.json.": "WorkBuddy 配置禁用了用户级 Hook，请核对 ~/.workbuddy/settings.json",
-    "Qwen Code settings disable user hooks (disableAllHooks=true).": "Qwen Code 配置禁用了用户级 Hook（disableAllHooks=true）",
-    "Qoder settings disable user hooks. Check ~/.qoder/settings.json.": "Qoder 配置禁用了用户级 Hook，请核对 ~/.qoder/settings.json（或 ~/.qoder-cn/settings.json）",
-    "ZCode settings disable hooks (hooks.enabled=false). Enable hooks in ~/.zcode/cli/config.json.": "ZCode 未启用 Hooks（hooks.enabled=false），请在 ~/.zcode/cli/config.json 开启",
-    "An active manual 'agent_monitor' hook group exists in hooks.json and would duplicate events with 'agent_monitor_desktop'. Remove the manual group before enabling desktop hooks.":
-        "hooks.json 中已存在手动 agent_monitor 组，启用桌面托管会重复上报，请先移除手动组",
-    "Agent Monitor hooks are disabled in Codex. Enable them in Codex Hooks settings.": "Codex 中已禁用 AgentMonitor Hook，请在 Codex Hooks 设置中重新启用",
 }
 
 

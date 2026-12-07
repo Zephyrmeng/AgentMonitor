@@ -17,6 +17,7 @@ _SOURCES = (
     "codex", "codex_cli", "codex_desktop", "claude", "claude_code", "antigravity",
     "workbuddy", "kimi", "kimi_code", "zcode", "qwen", "qwen_code", "qcode",
     "qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn",
+    "dsh", "deepseek", "deepseek_harness", "deepseek-harness",
 )
 
 

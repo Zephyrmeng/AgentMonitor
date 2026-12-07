@@ -72,7 +72,7 @@ def test_source_and_activity_schema_parity():
 
     for src in (
         "codex_cli", "codex_desktop", "antigravity", "claude_code",
-        "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder",
+        "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder", "deepseek_harness",
     ):
         ev = observation(1, source=src)
         validate_event(ev)

@@ -15,6 +15,7 @@ _SOURCES = {
     "zcode": "zcode",
     "qwen_code": "qwen_code",
     "qoder": "qoder",
+    "deepseek_harness": "deepseek_harness",
 }
 _SIGNAL_SECONDS = 90
 

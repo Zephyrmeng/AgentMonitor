@@ -12,6 +12,7 @@ from ._agent_hooks import (
     _AG_GROUP, HookConflict, NAMES, codex_key, codex_state, digest, hook_groups, plain_file,
     read_document, read_raw_file,
 )
+from ._agent_dsh_lifecycle import has_live_dsh_instance_hooks
 from ._agent_hooks_extended import is_agent_monitor_command, zcode_command_token
 from ._agent_hooks_toml import TomlHookError, parse_kimi_toml, rewrite_kimi_toml
 
@@ -295,6 +296,11 @@ def discover_live_corrupt_entries(
             continue
         path = paths[agent]
         try:
+            if agent == "deepseek_harness":
+                expected_cmd, _ = command_fn(agent)
+                if has_live_dsh_instance_hooks(path, state_file, expected_cmd):
+                    entries[agent] = {"path": str(path), "corrupt_manifest": True}
+                continue
             if not plain_file(path):
                 continue
             expected_cmd, _ = command_fn(agent)

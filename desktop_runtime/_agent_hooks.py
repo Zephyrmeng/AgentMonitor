@@ -1,4 +1,4 @@
-"""Hook formats and trust verification for all 8 supported local agents."""
+"""Hook formats and trust verification for all 9 supported local agents."""
 import base64
 import hashlib
 import json
@@ -9,6 +9,7 @@ import shlex
 import shutil
 import stat
 
+from ._agent_hooks_dsh import DSH_EVENTS, DSH_MATCHERS
 from ._agent_hooks_extended import (
     codex_managed_hooks_only,
     normalize_codex_handler_for_hash,
@@ -59,6 +60,7 @@ _EVENTS = {
         "PermissionRequest", "PermissionDenied", "Notification", "Stop", "StopFailure",
         "SubagentStart", "SubagentStop", "SessionEnd",
     ),
+    "deepseek_harness": DSH_EVENTS,
 }
 NAMES = {
     "claude": "Claude Code",
@@ -69,6 +71,7 @@ NAMES = {
     "zcode": "ZCode",
     "qwen_code": "Qwen Code",
     "qoder": "Qoder",
+    "deepseek_harness": "DeepSeek Harness",
 }
 SOURCES = {
     "claude": "claude_code",
@@ -79,6 +82,7 @@ SOURCES = {
     "zcode": "zcode",
     "qwen_code": "qwen_code",
     "qoder": "qoder",
+    "deepseek_harness": "deepseek_harness",
 }
 
 
@@ -126,6 +130,7 @@ def known_apps(agent, home, env, platform, *, app_roots=None):
             "zcode": ("ZCode", "ZCode Preview"),
             "qwen_code": ("Qwen Code Desktop", "Qwen Code"),
             "qoder": ("Qoder", "Qoder CN"),
+            "deepseek_harness": ("DeepSeek Harness", "DSH"),
         }.get(agent, ())
         roots = app_roots if app_roots is not None else (Path("/Applications"), home / "Applications")
         return any(
@@ -155,6 +160,12 @@ def known_apps(agent, home, env, platform, *, app_roots=None):
                 (root / "Programs/Qoder/Qoder.exe").is_file()
                 or (prog / "Qoder/Qoder.exe").is_file()
                 or (root / "Programs/Qoder CN/Qoder CN.exe").is_file()
+            )
+        if agent == "deepseek_harness":
+            return (
+                (root / "Programs/DeepSeek Harness/DeepSeek Harness.exe").is_file()
+                or (prog / "DeepSeek Harness/DeepSeek Harness.exe").is_file()
+                or (root / "Programs/dsh-desktop/dsh-desktop.exe").is_file()
             )
     return False
 
@@ -246,6 +257,7 @@ def expected_groups(agent, command, *, helper=None, state_file=None):
         "workbuddy": _WORKBUDDY_MATCHERS,
         "qwen_code": _QWEN_MATCHERS,
         "qoder": _QODER_MATCHERS,
+        "deepseek_harness": DSH_MATCHERS,
     }.get(agent, frozenset())
     return {
         event: {"hooks": [handler], **({"matcher": "*"} if event in matcher_set else {})}

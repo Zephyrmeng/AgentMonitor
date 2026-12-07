@@ -279,8 +279,8 @@ def test_nav_dual_sliders_tabs_reduced_motion_fade_and_collapsible_inert(app, ma
 
 
 def test_seven_agent_brand_icons_keyed_reuse_optimistic_toggle_and_window_pause(app, manual_clock):
-    # 1. All 8 brands + unknown fallback render cleanly in both light and dark themes
-    assert len(BRAND_ORDER) == 8
+    # 1. All 9 brands + unknown fallback render cleanly in both light and dark themes
+    assert len(BRAND_ORDER) == 9
     for theme_name in ("light", "dark"):
         apply_theme(app, theme_name)
         for bid in (*BRAND_ORDER, "custom_unknown_agent"):
@@ -298,6 +298,11 @@ def test_seven_agent_brand_icons_keyed_reuse_optimistic_toggle_and_window_pause(
     assert resolve_brand("qoder-cn").brand_id == "qoder"
     assert resolve_brand("qoder").accent_light == "#2ADB5C"
     assert resolve_brand("qoder").accent_dark == "#42EA74"
+    assert agent_display_name("deepseek_harness") == "DeepSeek Harness"
+    assert resolve_brand("dsh").brand_id == "deepseek_harness"
+    assert resolve_brand("deepseek").brand_id == "deepseek_harness"
+    assert resolve_brand("deepseek_harness").accent_light == "#4D6BFE"
+    assert resolve_brand("deepseek_harness").accent_dark == "#738CFF"
 
     # 2. Keyed reconciliation on AgentsPage & DevicesPage preserves widget identity & keyboard focus
     sample_agents = [
@@ -377,8 +382,19 @@ def test_agent_policy_conflict_error_details_map_to_chinese(app):
     for agent_id, doc in cases:
         msg = check_agent_policy_conflict(agent_id, doc, platform="darwin", env={})
         assert msg is not None and msg in ERROR_DETAILS, (agent_id, msg)
+    from desktop_runtime._agent_hooks_dsh import (
+        DSH_BRIDGE_MISSING_DETAIL, DSH_HOOKS_UNOWNED_DETAIL, DSH_PATCH_DUPLICATED_DETAIL,
+        DSH_PATCH_EDITED_DETAIL, DSH_PATCH_LAYOUT_DETAIL, DSH_PATCH_UNOWNED_DETAIL,
+    )
     assert "Claude Code managed policy disables user hooks. Check managed-settings.json." in ERROR_DETAILS
     assert "Agent Monitor hooks are disabled in Codex. Enable them in Codex Hooks settings." in ERROR_DETAILS
+    for dsh_err in (
+        DSH_BRIDGE_MISSING_DETAIL, DSH_PATCH_EDITED_DETAIL, DSH_PATCH_DUPLICATED_DETAIL,
+        DSH_PATCH_UNOWNED_DETAIL, DSH_HOOKS_UNOWNED_DETAIL, DSH_PATCH_LAYOUT_DETAIL,
+    ):
+        assert dsh_err in ERROR_DETAILS and any(
+            kw in ERROR_DETAILS[dsh_err].lower() for kw in ("dsh", "cordis", "agent-monitor-hooks")
+        )
 
 
 def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
@@ -388,7 +404,7 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
     expected_scales = {
         "antigravity": 1.02, "codex": 0.96, "claude": 0.98, "workbuddy": 1.04,
         "kimi_code": 1.02, "zcode": 0.90, "qwen_code": 0.98, "qoder": 0.98,
-        "system_idle": 1.00,
+        "deepseek_harness": 0.98, "system_idle": 1.00,
     }
     for bid, scale in expected_scales.items():
         meta = resolve_brand(bid)
@@ -401,6 +417,8 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
     assert resolve_brand("kimi_code").halo_light == (35, 137, 255, 0.25)
     assert resolve_brand("qwen_code").halo_light == (8, 45, 255, 0.22)
     assert resolve_brand("qoder").halo_light == (42, 219, 92, 0.24)
+    assert resolve_brand("deepseek_harness").halo_light == (77, 107, 254, 0.25)
+    assert resolve_brand("deepseek_harness").halo_dark == (115, 140, 255, 0.30)
     assert resolve_brand("codex").halo_light == (15, 23, 42, 0.18)
     assert resolve_brand("zcode").halo_dark == (226, 232, 240, 0.14)
 
@@ -440,6 +458,10 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
         render_agent_halo_pixmap("codex_cli", size=slot30, glyph_size=30, dark=False, dpr=2.0)
         is render_agent_halo_pixmap("codex", size=slot30, glyph_size=30, dark=False, dpr=2.0)
     )
+    assert (
+        render_agent_halo_pixmap("dsh", size=slot30, glyph_size=30, dark=False, dpr=2.0)
+        is render_agent_halo_pixmap("deepseek_harness", size=slot30, glyph_size=30, dark=False, dpr=2.0)
+    )
 
     # AgentsPage & StatusPage icon proportions (30px card bare icon, 20px status tile & feed icons)
     agents_page = AgentsPage(lambda *a, **k: None)
@@ -458,7 +480,7 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
             "paired_phone_count": 1,
             "recent_events": [{"source": "qoder_cli", "kind": "run.started", "observed_at": 1700000000}],
         })
-        assert len(status_page._agent_badges) == 8
+        assert len(status_page._agent_badges) == 9
         assert all(b.glyph_size == 20 and b.slot_size >= 32 for b in status_page._agent_badges)
         feed_badge = status_page.events._rows[0][1]
         assert feed_badge.glyph_size == 20 and feed_badge.slot_size >= 32
