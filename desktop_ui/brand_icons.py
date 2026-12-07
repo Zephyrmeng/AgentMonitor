@@ -46,7 +46,7 @@ BRAND_REGISTRY: dict[str, AgentBrandMeta] = {
     ),
 }
 
-SYSTEM_IDLE_BRAND = AgentBrandMeta("system_idle", "AgentMonitor", "空闲监控态", "#3A4D6B", "#DCE6F5", 1.00, (58, 77, 107, 0.20), (186, 210, 245, 0.18))
+SYSTEM_IDLE_BRAND = AgentBrandMeta("system_idle", "AgentMonitor", "空闲监控态", "#2575F5", "#78B8FF", 1.00, (37, 130, 244, 0.23), (80, 176, 255, 0.28))
 UNKNOWN_BRAND = AgentBrandMeta("unknown", "本地 Agent", "本地 Agent", "#3A4D6B", "#DCE6F5", 1.00, (58, 77, 107, 0.20), (186, 210, 245, 0.18))
 
 _ALIAS_TO_BRAND: dict[str, str] = {
@@ -279,7 +279,17 @@ def _bare_svg(brand_id: str, dark: bool) -> str:
             f'<g transform="translate(12 12) scale(0.90) translate(-12 -12)">'
             f'<path d="{_DEEPSEEK_PATH}" fill="{c}" fill-rule="evenodd"/></g>'
         )
-    # system_idle / unknown fallback: official three-arc pulse mark (zero box/frame)
+    if brand_id == "system_idle":
+        g0, g1 = ("#78B8FF", "#2CE2C8") if dark else ("#2575F5", "#0EB4A6")
+        f_hex, f_op = ("#48A0FF", "0.18") if dark else ("#2575F5", "0.11")
+        return _svg(
+            f'<defs><linearGradient id="si-g" gradientUnits="userSpaceOnUse" x1="2" y1="4" x2="22" y2="20">'
+            f'<stop offset="0%" stop-color="{g0}"/><stop offset="100%" stop-color="{g1}"/></linearGradient></defs>'
+            f'<rect x="2.5" y="4.0" width="19" height="12.6" rx="3.2" fill="{f_hex}" fill-opacity="{f_op}" stroke="url(#si-g)" stroke-width="2.1"/>'
+            '<path d="M9.2 10.4L11.2 12.4L15.0 8.5" stroke="url(#si-g)" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>'
+            '<line x1="8.2" y1="20.0" x2="15.8" y2="20.0" stroke="url(#si-g)" stroke-width="2.15" stroke-linecap="round"/>'
+        )
+    # unknown fallback: official three-arc pulse mark (zero box/frame)
     a1, a2, a3, pulse = ("#7CB0F5", "#76CCA0", "#8FA3C0", "#DCE6F5") if dark else ("#5A8FD6", "#76A998", "#8FA2BE", "#3A4D6B")
     return _svg(
         '<g transform="translate(12 12) scale(0.2711) translate(-54 -54)">'

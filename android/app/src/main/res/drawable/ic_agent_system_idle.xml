@@ -1,33 +1,23 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:scaleX="1.22"
-        android:scaleY="1.22">
-        <path
-            android:pathData="M33.0,34.4 A27.6,27.6 0 0,1 65.8,29.0"
-            android:strokeColor="@color/widget_badge_system_arc1"
-            android:strokeWidth="6.5"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M75.5,36.8 A27.6,27.6 0 0,1 78.7,66.4"
-            android:strokeColor="@color/widget_badge_system_arc3"
-            android:strokeWidth="6.5"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M71.0,75.8 A27.6,27.6 0 0,1 28.4,64.5"
-            android:strokeColor="@color/widget_badge_system_arc2"
-            android:strokeWidth="6.5"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M30,56 H41.5 L47,41.5 L54.5,67.5 L61,50 L66,56 H78"
-            android:strokeColor="@color/widget_badge_system_pulse"
-            android:strokeWidth="5.6"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round" />
-    </group>
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M 5.7,4.0 L 18.3,4.0 A 3.2,3.2 0 0,1 21.5,7.2 L 21.5,13.4 A 3.2,3.2 0 0,1 18.3,16.6 L 5.7,16.6 A 3.2,3.2 0 0,1 2.5,13.4 L 2.5,7.2 A 3.2,3.2 0 0,1 5.7,4.0 Z"
+        android:fillAlpha="0.14"
+        android:fillColor="@color/widget_badge_system_arc1"
+        android:strokeColor="@color/widget_badge_system_arc1"
+        android:strokeWidth="2.1" />
+    <path
+        android:pathData="M 9.2,10.4 L 11.2,12.4 L 15.0,8.5"
+        android:strokeColor="@color/widget_badge_system_arc2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.15" />
+    <path
+        android:pathData="M 8.2,20.0 L 15.8,20.0"
+        android:strokeColor="@color/widget_badge_system_arc2"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.15" />
 </vector>

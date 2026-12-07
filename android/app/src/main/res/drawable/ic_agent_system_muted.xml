@@ -1,36 +1,25 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:scaleX="1.22"
-        android:scaleY="1.22">
-        <path
-            android:pathData="M33.0,34.4 A27.6,27.6 0 0,1 65.8,29.0"
-            android:strokeAlpha="0.55"
-            android:strokeColor="@color/widget_badge_system_muted_fg"
-            android:strokeWidth="6.2"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M75.5,36.8 A27.6,27.6 0 0,1 78.7,66.4"
-            android:strokeAlpha="0.45"
-            android:strokeColor="@color/widget_badge_system_muted_fg"
-            android:strokeWidth="6.2"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M71.0,75.8 A27.6,27.6 0 0,1 28.4,64.5"
-            android:strokeAlpha="0.55"
-            android:strokeColor="@color/widget_badge_system_muted_fg"
-            android:strokeWidth="6.2"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="M30,56 H41.5 L47,41.5 L54.5,67.5 L61,50 L66,56 H78"
-            android:strokeColor="@color/widget_badge_system_muted_fg"
-            android:strokeWidth="5.4"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round" />
-    </group>
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M 3.183,5.224 A 3.2,3.2 0 0,0 2.5,7.2 L 2.5,13.4 A 3.2,3.2 0 0,0 5.7,16.6 L 14.559,16.6 Z M 8.041,4.0 L 18.3,4.0 A 3.2,3.2 0 0,1 21.5,7.2 L 21.5,13.4 A 3.2,3.2 0 0,1 20.092,16.051 Z"
+        android:fillAlpha="0.09"
+        android:fillColor="@color/widget_badge_system_muted_fg" />
+    <path
+        android:pathData="M 2.454,4.495 A 4.225,4.225 0 0,0 1.475,7.2 L 1.475,13.4 A 4.225,4.225 0 0,0 5.7,17.625 L 15.584,17.625 Z M 7.016,2.975 L 18.3,2.975 A 4.225,4.225 0 0,1 22.525,7.2 L 22.525,13.4 A 4.225,4.225 0 0,1 20.827,16.786 Z M 3.916,5.956 A 2.175,2.175 0 0,0 3.525,7.2 L 3.525,13.4 A 2.175,2.175 0 0,0 5.7,15.575 L 13.534,15.575 Z M 9.066,5.025 L 18.3,5.025 A 2.175,2.175 0 0,1 20.475,7.2 L 20.475,13.4 A 2.175,2.175 0 0,1 19.347,15.306 Z"
+        android:fillColor="@color/widget_badge_system_muted_fg"
+        android:fillType="evenOdd" />
+    <path
+        android:pathData="M 8.2,20.0 L 15.8,20.0"
+        android:strokeAlpha="0.75"
+        android:strokeColor="@color/widget_badge_system_muted_fg"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.05" />
+    <path
+        android:pathData="M 4.8,3.8 L 19.2,18.2"
+        android:strokeColor="@color/widget_badge_system_muted_fg"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.1" />
 </vector>

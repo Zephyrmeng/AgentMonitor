@@ -144,6 +144,16 @@ DEEPSEEK_PATH = (
     "0.253 0.253 0 0 1 -0.161 -0.318 c 0.039 -0.12 0.164 -0.191 0.285 -0.179 0.445 0.04 0.91 0.144 1.27 0.422 "
     "0.398 0.312 0.636 0.789 0.874 1.25 0.183 0.359 0.39 1.135 0.305 1.503 z"
 )
+MUTED_MONITOR_FILL = (
+    "M 3.183 5.224 A 3.2 3.2 0 0 0 2.5 7.2 L 2.5 13.4 A 3.2 3.2 0 0 0 5.7 16.6 L 14.559 16.6 Z "
+    "M 8.041 4.0 L 18.3 4.0 A 3.2 3.2 0 0 1 21.5 7.2 L 21.5 13.4 A 3.2 3.2 0 0 1 20.092 16.051 Z"
+)
+MUTED_MONITOR_RING = (
+    "M 2.454 4.495 A 4.225 4.225 0 0 0 1.475 7.2 L 1.475 13.4 A 4.225 4.225 0 0 0 5.7 17.625 L 15.584 17.625 Z "
+    "M 7.016 2.975 L 18.3 2.975 A 4.225 4.225 0 0 1 22.525 7.2 L 22.525 13.4 A 4.225 4.225 0 0 1 20.827 16.786 Z "
+    "M 3.916 5.956 A 2.175 2.175 0 0 0 3.525 7.2 L 3.525 13.4 A 2.175 2.175 0 0 0 5.7 15.575 L 13.534 15.575 Z "
+    "M 9.066 5.025 L 18.3 5.025 A 2.175 2.175 0 0 1 20.475 7.2 L 20.475 13.4 A 2.175 2.175 0 0 1 19.347 15.306 Z"
+)
 
 
 @dataclass(frozen=True)
@@ -166,11 +176,11 @@ CORE_HALO_SPECS: tuple[HaloIconSpec, ...] = (
     HaloIconSpec("qwen", 0.98, (8, 45, 255), 0.22, (91, 123, 255), 0.29),
     HaloIconSpec("qoder", 0.98, (42, 219, 92), 0.24, (66, 234, 116), 0.27),
     HaloIconSpec("deepseek", 0.98, (77, 107, 254), 0.25, (115, 140, 255), 0.30),
-    HaloIconSpec("system_idle", 1.00, (15, 23, 42), 0.14, (186, 210, 245), 0.18),
+    HaloIconSpec("system_idle", 1.00, (37, 130, 244), 0.23, (80, 176, 255), 0.28),
 )
 FALLBACK_HALO_SPECS: tuple[HaloIconSpec, ...] = (
     HaloIconSpec("unknown", 0.96, (15, 23, 42), 0.16, (192, 210, 232), 0.14),
-    HaloIconSpec("system_muted", 1.00, (15, 23, 42), 0.12, (159, 177, 202), 0.14),
+    HaloIconSpec("system_muted", 1.00, (90, 106, 130), 0.14, (148, 168, 196), 0.16),
 )
 ALL_HALO_SPECS: tuple[HaloIconSpec, ...] = CORE_HALO_SPECS + FALLBACK_HALO_SPECS
 
@@ -255,24 +265,23 @@ def build_official_svg(key: str, dark: bool) -> str:
             f'<g transform="translate(12 12) scale(0.90) translate(-12 -12)"><path d="{DEEPSEEK_PATH}" fill="{c}" fill-rule="evenodd"/></g></svg>'
         )
     if key == "system_idle":
-        a1, a2, a3, p = ("#7CB0F5", "#76CCA0", "#8FA3C0", "#DCE6F5") if dark else ("#5A8FD6", "#76A998", "#8FA2BE", "#3A4D6B")
+        g0, g1, fc, fa = ("#78B8FF", "#2CE2C8", "#48A0FF", "0.18") if dark else ("#2575F5", "#0EB4A6", "#2575F5", "0.11")
         return (
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
-            '<g transform="translate(12 12) scale(0.2711) translate(-54 -54)">'
-            f'<path d="M33.0,34.4 A27.6,27.6 0 0,1 65.8,29.0" stroke="{a1}" stroke-width="6.5" stroke-linecap="round"/>'
-            f'<path d="M75.5,36.8 A27.6,27.6 0 0,1 78.7,66.4" stroke="{a3}" stroke-width="6.5" stroke-linecap="round"/>'
-            f'<path d="M71.0,75.8 A27.6,27.6 0 0,1 28.4,64.5" stroke="{a2}" stroke-width="6.5" stroke-linecap="round"/>'
-            f'<path d="M30,56 H41.5 L47,41.5 L54.5,67.5 L61,50 L66,56 H78" stroke="{p}" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/></g></svg>'
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><defs>'
+            f'<linearGradient id="si-{s}" gradientUnits="userSpaceOnUse" x1="2" y1="4" x2="22" y2="20">'
+            f'<stop offset="0%" stop-color="{g0}"/><stop offset="100%" stop-color="{g1}"/></linearGradient></defs>'
+            f'<rect x="2.5" y="4.0" width="19" height="12.6" rx="3.2" ry="3.2" fill="{fc}" fill-opacity="{fa}" stroke="url(#si-{s})" stroke-width="2.1"/>'
+            f'<path d="M 9.2 10.4 L 11.2 12.4 L 15.0 8.5" stroke="url(#si-{s})" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>'
+            f'<line x1="8.2" y1="20.0" x2="15.8" y2="20.0" stroke="url(#si-{s})" stroke-width="2.15" stroke-linecap="round"/></svg>'
         )
     if key == "system_muted":
-        c = "#9FB1CA" if dark else "#667791"
+        c, fa = ("#9CB0CA", "0.10") if dark else ("#687A94", "0.08")
         return (
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
-            '<g transform="translate(12 12) scale(0.2711) translate(-54 -54)">'
-            f'<path d="M33.0,34.4 A27.6,27.6 0 0,1 65.8,29.0" stroke="{c}" stroke-opacity="0.55" stroke-width="6.2" stroke-linecap="round"/>'
-            f'<path d="M75.5,36.8 A27.6,27.6 0 0,1 78.7,66.4" stroke="{c}" stroke-opacity="0.45" stroke-width="6.2" stroke-linecap="round"/>'
-            f'<path d="M71.0,75.8 A27.6,27.6 0 0,1 28.4,64.5" stroke="{c}" stroke-opacity="0.55" stroke-width="6.2" stroke-linecap="round"/>'
-            f'<path d="M30,56 H41.5 L47,41.5 L54.5,67.5 L61,50 L66,56 H78" stroke="{c}" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"/></g></svg>'
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+            f'<path d="{MUTED_MONITOR_FILL}" fill="{c}" fill-opacity="{fa}"/>'
+            f'<path d="{MUTED_MONITOR_RING}" fill="{c}" fill-rule="evenodd"/>'
+            f'<line x1="8.2" y1="20.0" x2="15.8" y2="20.0" stroke="{c}" stroke-width="2.05" stroke-linecap="round" stroke-opacity="0.75"/>'
+            f'<path d="M 4.8 3.8 L 19.2 18.2" stroke="{c}" stroke-width="2.1" stroke-linecap="round"/></svg>'
         )
     if key == "unknown":
         c = "#C0D2E8" if dark else "#44556E"
