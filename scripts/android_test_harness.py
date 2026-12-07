@@ -50,9 +50,9 @@ def check_structure():
     for name in ("settings.gradle.kts", "build.gradle.kts", "gradle.properties", "app/build.gradle.kts"):
         check((ANDROID / name).is_file(), f"Missing {name}")
     for name, marker in {
-        "MonitorModels": ("snapshot_version", "WORKBUDDY", "KIMI_CODE", "ZCODE", "QWEN_CODE", "QODER"),
+        "MonitorModels": ("snapshot_version", "WORKBUDDY", "KIMI_CODE", "ZCODE", "QWEN_CODE", "QODER", "DEEPSEEK_HARNESS"),
         "SnapshotStore": "incoming.snapshotVersion <= previous.snapshot.snapshotVersion",
-        "DisplayMapper": ("数据截至", "WorkBuddy", "Kimi Code", "ZCode", "Qwen Code", "Qoder"),
+        "DisplayMapper": ("数据截至", "WorkBuddy", "Kimi Code", "ZCode", "Qwen Code", "Qoder", "DeepSeek Harness"),
         "MonitorNotificationManager": "IMPORTANCE_HIGH",
         "AgentStatusGlanceWidget": "GlanceAppWidget()",
         "AgentCompactGlanceWidget": "GlanceAppWidget()",

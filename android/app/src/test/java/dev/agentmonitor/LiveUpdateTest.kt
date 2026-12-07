@@ -140,7 +140,12 @@ class LiveUpdateTest {
         val expectedCodes = mapOf(
             Source.ANTIGRAVITY to "AG", Source.CODEX_CLI to "CX", Source.CODEX_DESKTOP to "CX",
             Source.CLAUDE_CODE to "CC", Source.WORKBUDDY to "WB", Source.KIMI_CODE to "KM",
-            Source.ZCODE to "ZC", Source.QWEN_CODE to "QW", Source.QODER to "QD", Source.UNKNOWN to "AI",
+            Source.ZCODE to "ZC", Source.QWEN_CODE to "QW", Source.QODER to "QD",
+            Source.DEEPSEEK_HARNESS to "DS", Source.UNKNOWN to "AI",
+        )
+        assertEquals(
+            IslandIconSpec(WidgetAgentBrand.DEEPSEEK_HARNESS, R.drawable.ic_halo_agent_deepseek, StatusNotificationTone.RUNNING.accentColor, true),
+            resolveIslandIconSpec(Source.DEEPSEEK_HARNESS, StatusNotificationTone.RUNNING, online = true),
         )
         val history = mixed.runs.filter { it.workState == WorkState.COMPLETED || it.workState == WorkState.TURN_ENDED }
         for (source in Source.entries) {

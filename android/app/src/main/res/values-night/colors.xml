@@ -87,6 +87,10 @@
     <color name="widget_badge_qoder_end">#FF0E2718</color>
     <color name="widget_badge_qoder_border">#5942EA74</color>
     <color name="widget_badge_qoder_fg">#FF42EA74</color>
+    <color name="widget_badge_deepseek_start">#FF1B244A</color>
+    <color name="widget_badge_deepseek_end">#FF141B38</color>
+    <color name="widget_badge_deepseek_border">#52738CFF</color>
+    <color name="widget_badge_deepseek_fg">#FF738CFF</color>
     <color name="widget_badge_unknown_start">#FF2D394C</color>
     <color name="widget_badge_unknown_end">#FF212B3B</color>
     <color name="widget_badge_unknown_border">#38C4D4E8</color>

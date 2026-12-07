@@ -335,4 +335,159 @@ class UsageQuotaModelsTest {
         assertFalse(shouldShowQuotaOverflowBadge(overflowCount = 4, scrollMaxValue = 280, canScrollForward = false))
         assertFalse(shouldShowQuotaOverflowBadge(overflowCount = 0, scrollMaxValue = 280, canScrollForward = true))
     }
+
+    @Test
+    fun deepSeekHarnessMappingsLocalUsageAndBalanceOnlyCurrencyRenderWithoutFakeProgressBar() {
+        assertEquals("DeepSeek Harness", DisplayMapper.source(Source.DEEPSEEK_HARNESS))
+        assertEquals("DeepSeek", quotaSourceDisplayName(Source.DEEPSEEK_HARNESS))
+        val brand = WidgetAgentBrand.from(Source.DEEPSEEK_HARNESS)
+        assertEquals(WidgetAgentBrand.DEEPSEEK_HARNESS, brand)
+        assertEquals(R.drawable.ic_halo_agent_deepseek, brand.iconRes)
+        assertEquals("DeepSeek", brand.label)
+
+        val localOnly = UsageSourceSummary(
+            source = Source.DEEPSEEK_HARNESS,
+            quotaKind = "local_usage_only",
+            todayTotalTokens = 420_000L,
+            todayInputTokens = 300_000L,
+            todayOutputTokens = 120_000L,
+        )
+        val localUi = deriveQuotaSourceUiModel(localOnly, referenceNow = now, zone = shanghai, today = today)
+        assertEquals("DeepSeek", localUi.displayName)
+        assertEquals("420K", localUi.compactChipText)
+        assertFalse(localUi.showProgressBar)
+        assertNull(localUi.primaryRemainingPct)
+
+        val cnyBalance = UsageSourceSummary(
+            source = Source.DEEPSEEK_HARNESS,
+            quotaKind = "balance_only",
+            creditsRemaining = 110.0,
+            creditsUnit = "¥",
+            todayTotalTokens = 420_000L,
+        )
+        val cnyUi = deriveQuotaSourceUiModel(cnyBalance, referenceNow = now, zone = shanghai, today = today)
+        assertEquals("¥110", cnyUi.compactChipText)
+        assertFalse(cnyUi.showProgressBar)
+        assertNull(cnyUi.primaryRemainingPct)
+        assertTrue(cnyUi.detailLine.orEmpty().contains("余额 ¥110"))
+
+        val usdBalance = UsageSourceSummary(
+            source = Source.DEEPSEEK_HARNESS,
+            quotaKind = "balance_only",
+            creditsRemaining = 15.5,
+            creditsUnit = "$",
+        )
+        val usdUi = deriveQuotaSourceUiModel(usdBalance, referenceNow = now, zone = shanghai, today = today)
+        assertEquals("$15.5", usdUi.compactChipText)
+        assertFalse(usdUi.showProgressBar)
+        assertNull(usdUi.primaryRemainingPct)
+        assertEquals("余额 $15.5", usdUi.detailLine)
+    }
+
+    @Test
+    fun collapsedCompactChipMetricsTrimWideDecimalsWhileExpandedDetailsKeepFullPrecision() {
+        // Token tiers in collapsed chip: >=100M integer, 10M..99.9M <=1 decimal, <10M <=2 decimals / K.
+        assertEquals("617M", formatChipCompactTokens(616_520_000L))
+        assertEquals("100M", formatChipCompactTokens(99_960_000L))
+        assertEquals("12.5M", formatChipCompactTokens(12_540_000L))
+        assertEquals("15M", formatChipCompactTokens(15_020_000L))
+        assertEquals("10M", formatChipCompactTokens(9_996_000L))
+        assertEquals("1.12M", formatChipCompactTokens(1_120_000L))
+        assertEquals("1.2M", formatChipCompactTokens(1_200_000L))
+        assertEquals("420K", formatChipCompactTokens(420_000L))
+
+        // Credit tiers in collapsed chip: >=100 integer, 10..99.9 <=1 decimal, <10 <=1 decimal without .0.
+        assertEquals("190", formatChipCompactCredits(190.26))
+        assertEquals("100", formatChipCompactCredits(99.96))
+        assertEquals("12.5", formatChipCompactCredits(12.54))
+        assertEquals("12", formatChipCompactCredits(12.02))
+        assertEquals("3.3", formatChipCompactCredits(3.26))
+        assertEquals("3", formatChipCompactCredits(3.02))
+
+        // Verify collapsed chip vs expanded detail separation on real Xiaomi screenshot values (616.52M & 190.26Cr).
+        val heavyTokenSource = UsageSourceSummary(
+            source = Source.CODEX_CLI,
+            quotaKind = "local_usage_only",
+            todayTotalTokens = 616_520_000L,
+            todayInputTokens = 116_520_000L,
+            todayCachedInputTokens = 490_000_000L,
+            todayOutputTokens = 10_000_000L,
+        )
+        val tokenUi = deriveQuotaSourceUiModel(heavyTokenSource, referenceNow = now, zone = shanghai, today = today)
+        assertEquals("617M", tokenUi.compactChipText)
+        assertEquals("今日 616.52M", tokenUi.todayBadgeText)
+        assertTrue(tokenUi.detailLine.orEmpty().contains("输入 116.52M"))
+
+        val heavyCreditsSource = UsageSourceSummary(
+            source = Source.WORKBUDDY,
+            quotaKind = "local_usage_only",
+            todayUsedCredits = 190.26,
+            creditsUnit = "Credits",
+        )
+        val creditsUi = deriveQuotaSourceUiModel(heavyCreditsSource, referenceNow = now, zone = shanghai, today = today)
+        assertEquals("190Cr", creditsUi.compactChipText)
+        assertEquals("今日 190.26 Cr", creditsUi.todayBadgeText)
+        assertEquals("今日已用 190.26 Credits", creditsUi.detailLine)
+    }
+
+    @Test
+    fun kimiStaleWhileIdlePreservesCachedWindowShowsNeutralColdStartAndSeparatesTrueAuthExpired() {
+        // 1. Stale with cached percentage windows: shows normal 64% + progress bar (never overwritten by "需授权"),
+        // and expanded detail line softly indicates cached balance awaiting next session refresh.
+        val kimiStaleCached = UsageSourceSummary(
+            source = Source.KIMI_CODE,
+            quotaKind = "rolling_windows",
+            quotaState = "stale",
+            window5hUsedPct = 36.0, // 64% remaining
+            window5hResetAt = "2026-12-07T09:00:00Z",
+            window7dUsedPct = 22.0, // 78% remaining
+            window7dResetAt = "2026-12-12T00:00:00Z",
+            todayTotalTokens = 180_000L,
+        )
+        assertTrue(isActiveQuotaSource(kimiStaleCached))
+        val cachedUi = deriveQuotaSourceUiModel(kimiStaleCached, referenceNow = now, zone = shanghai, today = today)
+        assertEquals(64, cachedUi.primaryRemainingPct)
+        assertEquals(QuotaSeverity.NORMAL, cachedUi.severity)
+        assertEquals("64%", cachedUi.compactChipText)
+        assertTrue(cachedUi.showProgressBar)
+        assertFalse(cachedUi.isAuthExpired)
+        assertEquals("今日 180K", cachedUi.todayBadgeText)
+        assertEquals("缓存余量 · 待下次会话刷新", cachedUi.detailLine)
+
+        // 2. Stale cold-start without cached windows or today usage (including 0-token payload):
+        // active in dock, neutral "待刷新" without ▲/✕ or red alert, expanded explains OAuth idle / long-lived Key.
+        for (coldItem in listOf(
+            UsageSourceSummary(source = Source.KIMI_CODE, quotaKind = "rolling_windows", quotaState = "stale"),
+            UsageSourceSummary(
+                source = Source.KIMI_CODE, quotaKind = "rolling_windows", quotaState = "stale",
+                todayTotalTokens = 0L, todayInputTokens = 0L, todayCachedInputTokens = 0L, todayOutputTokens = 0L,
+            ),
+        )) {
+            assertTrue(isActiveQuotaSource(coldItem))
+            val coldUi = deriveQuotaSourceUiModel(coldItem, referenceNow = now, zone = shanghai, today = today)
+            assertNull(coldUi.primaryRemainingPct)
+            assertNull(coldUi.severity)
+            assertFalse(coldUi.showProgressBar)
+            assertFalse(coldUi.isAuthExpired)
+            assertEquals("待刷新", coldUi.compactChipText)
+            assertNull(coldUi.todayBadgeText)
+            assertEquals("OAuth 闲置已过期 · 下次对话或配置长效 Key 后自动刷新", coldUi.detailLine)
+        }
+
+        // 3. True HTTP 401/403 auth_expired: shows explicit "需授权" and re-auth hint even when local tokens exist.
+        val kimiTrue401 = UsageSourceSummary(
+            source = Source.KIMI_CODE,
+            quotaKind = "rolling_windows",
+            quotaState = "auth_expired",
+            todayTotalTokens = 420_000L,
+        )
+        assertTrue(isActiveQuotaSource(kimiTrue401))
+        val authUi = deriveQuotaSourceUiModel(kimiTrue401, referenceNow = now, zone = shanghai, today = today)
+        assertTrue(authUi.isAuthExpired)
+        assertNull(authUi.primaryRemainingPct)
+        assertFalse(authUi.showProgressBar)
+        assertEquals("需授权", authUi.compactChipText)
+        assertEquals("今日 420K", authUi.todayBadgeText)
+        assertEquals("配额凭证已过期 · 请重新授权或检查长效 Key", authUi.detailLine)
+    }
 }

@@ -30,6 +30,7 @@ internal enum class WidgetAgentBrand(val iconRes: Int, val label: String) {
     ZCODE(R.drawable.ic_halo_agent_zcode, "ZCode"),
     QWEN_CODE(R.drawable.ic_halo_agent_qwen, "Qwen Code"),
     QODER(R.drawable.ic_halo_agent_qoder, "Qoder"),
+    DEEPSEEK_HARNESS(R.drawable.ic_halo_agent_deepseek, "DeepSeek"),
     UNKNOWN(R.drawable.ic_halo_agent_unknown, "其他来源");
 
     companion object {
@@ -42,6 +43,7 @@ internal enum class WidgetAgentBrand(val iconRes: Int, val label: String) {
             Source.ZCODE -> ZCODE
             Source.QWEN_CODE -> QWEN_CODE
             Source.QODER -> QODER
+            Source.DEEPSEEK_HARNESS -> DEEPSEEK_HARNESS
             Source.UNKNOWN -> UNKNOWN
         }
     }

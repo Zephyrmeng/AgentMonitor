@@ -109,6 +109,10 @@ class WireProtocolTest {
             "qoder" to Source.QODER,
             "qoder_cli" to Source.QODER,
             "qoder-cn" to Source.QODER,
+            "deepseek_harness" to Source.DEEPSEEK_HARNESS,
+            "dsh" to Source.DEEPSEEK_HARNESS,
+            "deepseek" to Source.DEEPSEEK_HARNESS,
+            "deepseek-harness" to Source.DEEPSEEK_HARNESS,
             "future_unknown_agent" to Source.UNKNOWN,
         )
         for ((wire, expected) in cases) {
@@ -124,6 +128,10 @@ class WireProtocolTest {
             WireProtocol.snapshot(Raw.snapshot(1, 1).replace("\"source\":\"codex_cli\"", "\"source\":\"qoder_cli\"")),
         )
         assertEquals(true, encodedQoder.contains("\"source\":\"qoder\""))
+        val encodedDeepSeek = WireProtocol.encodeSnapshot(
+            WireProtocol.snapshot(Raw.snapshot(1, 1).replace("\"source\":\"codex_cli\"", "\"source\":\"dsh\"")),
+        )
+        assertEquals(true, encodedDeepSeek.contains("\"source\":\"deepseek_harness\""))
     }
 
     @Test
@@ -149,7 +157,9 @@ class WireProtocolTest {
                 {"source":"qoder","quota_kind":"future_quota_kind_v2","quota_state":"future_state_v2",
                  "cycle_used_pct":55.0,"cycle_reset_at":"2027-01-01T00:00:00Z","cycle_window_kind":"future_biweekly",
                  "credits_remaining":900,"credits_total":2000,"credits_unit":"Cr",
-                 "buckets":[{"bucket_id":"addon","bucket_label":"Add-on","window_kind":"future_pack","used_pct":null}]}
+                 "buckets":[{"bucket_id":"addon","bucket_label":"Add-on","window_kind":"future_pack","used_pct":null}]},
+                {"source":"deepseek_harness","quota_kind":"balance_only","quota_state":"fresh",
+                 "credits_remaining":110.0,"credits_unit":"¥","today_total_tokens":420000}
             ]}
         """.trimIndent()
 
@@ -170,7 +180,7 @@ class WireProtocolTest {
         val extRaw = Raw.snapshot(2, 2).dropLast(1) + ""","usage_summary":$fullUsageJson}"""
         val extSnap = WireProtocol.snapshot(extRaw)
         val sources = extSnap.usageSummary!!.sources
-        assertEquals(4, sources.size)
+        assertEquals(5, sources.size)
         assertEquals("Plus", sources[0].planLabel)
         assertEquals(120.0, sources[0].creditsRemaining ?: -1.0, 0.001)
         assertEquals(true, sources[1].buckets?.first()?.isPrimaryBucket)
@@ -178,13 +188,15 @@ class WireProtocolTest {
         assertEquals(12.5, sources[2].todayUsedCredits ?: -1.0, 0.001)
         assertEquals("future_quota_kind_v2", sources[3].quotaKind)
         assertEquals("future_pack", sources[3].buckets?.single()?.windowKind)
+        assertEquals(Source.DEEPSEEK_HARNESS, sources[4].source)
+        assertEquals("¥", sources[4].creditsUnit)
         assertEquals(extSnap, WireProtocol.snapshot(WireProtocol.encodeSnapshot(extSnap)))
 
         val beatPage = Raw.page(1..1, 1)
             .replace("approval.requested", "collector.heartbeat")
             .replace("""{${Raw.identity},"request_id":null}""", """{"status":"alive","usage_summary":$fullUsageJson}""")
         val beatUsage = (WireProtocol.page(beatPage).events.single().event.payload as HeartbeatPayload).usageSummary
-        assertEquals(4, beatUsage?.sources?.size)
+        assertEquals(5, beatUsage?.sources?.size)
 
         // 3. Reject malformed bucket/credit values while keeping schema boundaries tight.
         val invalidPayloads = listOf(

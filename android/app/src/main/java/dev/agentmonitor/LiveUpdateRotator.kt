@@ -112,6 +112,7 @@ internal fun liveUpdateSourceCode(source: Source): String = when (source) {
     Source.ZCODE -> "ZC"
     Source.QWEN_CODE -> "QW"
     Source.QODER -> "QD"
+    Source.DEEPSEEK_HARNESS -> "DS"
     Source.UNKNOWN -> "AI"
 }
 

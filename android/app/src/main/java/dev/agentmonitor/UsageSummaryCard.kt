@@ -97,6 +97,8 @@ internal fun quotaProgressFraction(pct: Double?): Float =
     if (pct == null || !pct.isFinite()) 0f else (pct / 100.0).toFloat().coerceIn(0f, 1f)
 
 internal fun formatUsageTokenBreakdown(source: UsageSourceSummary): String? {
+    val breakdownSum = (source.todayInputTokens ?: 0L) + (source.todayCachedInputTokens ?: 0L) + (source.todayOutputTokens ?: 0L)
+    if (breakdownSum <= 0L && (source.todayTotalTokens ?: 0L) <= 0L) return null
     val parts = buildList {
         source.todayInputTokens?.let { add("输入 ${formatCompactTokens(it)}") }
         source.todayCachedInputTokens?.let { add("缓存 ${formatCompactTokens(it)}") }
@@ -199,7 +201,7 @@ internal fun OverviewQuotaCompactDock(
                     maxLines = 1, softWrap = false,
                 )
                 Row(
-                    modifier = Modifier.weight(1f).horizontalScroll(scrollState),
+                    modifier = Modifier.weight(1f).horizontalScroll(scrollState).padding(end = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -257,16 +259,16 @@ private fun QuotaMiniChip(
     tint: Boolean,
 ) {
     val colors = LocalSoftGlassColors.current
-    val chipBg = when (item.severity) {
-        QuotaSeverity.CRITICAL -> colors.failedSoft
-        QuotaSeverity.WARN -> colors.attentionSoft
-        QuotaSeverity.NORMAL, null -> if (tint) colors.textPrimary.copy(alpha = 0.042f) else colors.staleSoft
+    val chipBg = when {
+        item.severity == QuotaSeverity.CRITICAL -> colors.failedSoft
+        item.severity == QuotaSeverity.WARN || item.isAuthExpired -> colors.attentionSoft
+        else -> if (tint) colors.textPrimary.copy(alpha = 0.042f) else colors.staleSoft
     }
-    val textColor = when (item.severity) {
-        QuotaSeverity.CRITICAL -> colors.failed
-        QuotaSeverity.WARN -> colors.attention
-        QuotaSeverity.NORMAL -> colors.textPrimary
-        null -> colors.textSecondary
+    val textColor = when {
+        item.severity == QuotaSeverity.CRITICAL -> colors.failed
+        item.severity == QuotaSeverity.WARN || item.isAuthExpired -> colors.attention
+        item.severity == QuotaSeverity.NORMAL -> colors.textPrimary
+        else -> colors.textSecondary
     }
     val barColor = when (item.severity) {
         QuotaSeverity.CRITICAL -> colors.failed

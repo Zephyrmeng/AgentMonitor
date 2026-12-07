@@ -27,12 +27,12 @@ REMOVED_NINE_PATCH_SURFACES: tuple[str, ...] = (
 
 REMOVED_BADGE_BRANDS: tuple[str, ...] = (
     "antigravity", "codex", "claude", "workbuddy", "kimi",
-    "zcode", "qwen", "qoder", "unknown", "system",
+    "zcode", "qwen", "qoder", "deepseek", "unknown", "system",
 )
 
 CORE_HALO_ICONS: tuple[str, ...] = (
     "antigravity", "codex", "claude", "workbuddy", "kimi",
-    "zcode", "qwen", "qoder", "system_idle",
+    "zcode", "qwen", "qoder", "deepseek", "system_idle",
 )
 ALL_HALO_ICONS: tuple[str, ...] = CORE_HALO_ICONS + ("unknown", "system_muted")
 HALO_ICON_SIZE = (256, 256)
@@ -107,7 +107,7 @@ def _read_webp_meta(path: Path, check) -> tuple[int, int, bool, bytes]:
 
 
 def check_halo_icons(source_dir: Path, check) -> None:
-    check(len(CORE_HALO_ICONS) == 9, "Expected 9 core tinted-halo icons (18 day/night assets)")
+    check(len(CORE_HALO_ICONS) == 10, "Expected 10 core tinted-halo icons (20 day/night assets)")
     for key in ALL_HALO_ICONS:
         for conflict_dir in ("drawable", "drawable-night", "drawable-nodpi", "drawable-night-nodpi"):
             for ext in (".webp", ".png", ".xml"):

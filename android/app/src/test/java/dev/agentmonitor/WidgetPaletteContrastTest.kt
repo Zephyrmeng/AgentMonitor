@@ -35,11 +35,11 @@ class WidgetPaletteContrastTest {
     )
     private val removedBadgeBrands = listOf(
         "antigravity", "codex", "claude", "workbuddy", "kimi",
-        "zcode", "qwen", "qoder", "unknown", "system",
+        "zcode", "qwen", "qoder", "deepseek", "unknown", "system",
     )
     private val haloIcons = listOf(
         "antigravity", "codex", "claude", "workbuddy", "kimi",
-        "zcode", "qwen", "qoder", "system_idle", "unknown", "system_muted",
+        "zcode", "qwen", "qoder", "deepseek", "system_idle", "unknown", "system_muted",
     )
     private val previewSpecs = mapOf(
         "widget_preview_img_2x1" to (504 to 213),

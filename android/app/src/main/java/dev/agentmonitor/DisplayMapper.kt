@@ -99,6 +99,7 @@ object DisplayMapper {
         Source.ZCODE -> "ZCode"
         Source.QWEN_CODE -> "Qwen Code"
         Source.QODER -> "Qoder"
+        Source.DEEPSEEK_HARNESS -> "DeepSeek Harness"
         Source.UNKNOWN -> "其他来源"
     }
 

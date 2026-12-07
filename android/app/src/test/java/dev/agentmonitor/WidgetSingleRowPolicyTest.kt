@@ -464,6 +464,10 @@ class WidgetSingleRowPolicyTest {
         assertEquals(R.drawable.widget_single_right_zone_pure_white_bg, stripWhite.rightZone.bgRes)
         assertFalse(stripWhite.slides[0].showOnlineDot)
 
+        val dsStatus = status(snapshot(runs = listOf(run("ds-1", Source.DEEPSEEK_HARNESS, WorkState.RUNNING, "p5", "DeepSeekRepo", "重构流水线"))))
+        assertEquals(R.drawable.ic_halo_agent_deepseek, planMini2x1(dsStatus, std2x1, zone, today).slides.single().badgeIconRes)
+        assertEquals(R.drawable.ic_halo_agent_deepseek, planStrip4x1(dsStatus, std4x1, zone, today).slides.single().badgeIconRes)
+
         // Legacy *WhiteWidget* retirement must preserve active instances and only disable unused providers.
         assertFalse(shouldDisableLegacyWidgetProvider(intArrayOf(42), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT))
         assertTrue(shouldDisableLegacyWidgetProvider(intArrayOf(), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT))

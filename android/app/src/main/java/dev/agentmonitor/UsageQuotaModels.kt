@@ -8,6 +8,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 internal const val QUOTA_VISIBLE_CHIP_TARGET = 4
 
@@ -59,6 +60,7 @@ internal data class QuotaSourceUiModel(
     val todayBadgeText: String?,
     val windows: List<QuotaWindowUiModel>,
     val detailLine: String?,
+    val isAuthExpired: Boolean = false,
 )
 
 @Immutable
@@ -105,6 +107,7 @@ internal fun orderBucketsForSource(source: Source, buckets: List<UsageBucket>): 
 
 internal fun quotaSourceDisplayName(source: Source): String = when (source) {
     Source.CODEX_CLI, Source.CODEX_DESKTOP -> "Codex"
+    Source.DEEPSEEK_HARNESS -> "DeepSeek"
     else -> DisplayMapper.source(source)
 }
 
@@ -141,6 +144,9 @@ internal fun formatRemainingWindowMeta(
     return if (resetPart != null) "$pctPart · $resetPart" else pctPart
 }
 
+private fun String.trimTrailingZeroDecimal(): String =
+    if ('.' in this) trimEnd('0').trimEnd('.') else this
+
 internal fun formatCreditsAmount(value: Double?): String {
     if (value == null || !value.isFinite() || value < 0.0) return "—"
     if (value >= 10_000.0) {
@@ -152,20 +158,44 @@ internal fun formatCreditsAmount(value: Double?): String {
     if (abs(value - roundedInt) < 0.005) return roundedInt.toLong().toString()
     val oneDecimal = round(value * 10.0) / 10.0
     if (abs(value - oneDecimal) < 0.005) return String.format(Locale.US, "%.1f", value)
-    return String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+    return String.format(Locale.US, "%.2f", value).trimTrailingZeroDecimal()
+}
+
+internal fun formatChipCompactCredits(value: Double?): String {
+    if (value == null || !value.isFinite() || value < 0.0) return "—"
+    if (value >= 10_000.0) {
+        val k = value / 1_000.0
+        return if (k >= 99.95) "${round(k).toLong()}K"
+        else "${String.format(Locale.US, "%.1f", k).trimTrailingZeroDecimal()}K"
+    }
+    if (value >= 99.95) return round(value).toLong().toString()
+    val tenths = (round(value * 10.0) / 10.0).coerceAtLeast(0.0)
+    return String.format(Locale.US, "%.1f", tenths).trimTrailingZeroDecimal()
 }
 
 internal fun formatChipCompactTokens(tokens: Long?): String {
     if (tokens == null || tokens < 0L) return "—"
     return when {
         tokens < 1_000L -> tokens.toString()
-        tokens < 99_950L -> String.format(Locale.US, "%.1fK", tokens / 1_000.0).removeSuffix(".0K")
-            .let { if (it.endsWith("K")) it else "${it}K" }
+        tokens < 99_950L -> "${String.format(Locale.US, "%.1f", tokens / 1_000.0).trimTrailingZeroDecimal()}K"
         tokens < 999_500L -> "${(tokens / 1_000.0).roundToInt()}K"
-        tokens < 999_995_000L -> String.format(Locale.US, "%.2fM", tokens / 1_000_000.0).removeSuffix(".00M")
-            .let { if (it.endsWith("M")) it else "${it}M" }
-        else -> String.format(Locale.US, "%.2fB", tokens / 1_000_000_000.0).removeSuffix(".00B")
-            .let { if (it.endsWith("B")) it else "${it}B" }
+        tokens < 9_995_000L -> "${String.format(Locale.US, "%.2f", tokens / 1_000_000.0).trimTrailingZeroDecimal()}M"
+        tokens < 99_950_000L -> "${String.format(Locale.US, "%.1f", tokens / 1_000_000.0).trimTrailingZeroDecimal()}M"
+        tokens < 999_500_000L -> "${(tokens / 1_000_000.0).roundToInt()}M"
+        tokens < 9_995_000_000L -> "${String.format(Locale.US, "%.2f", tokens / 1_000_000_000.0).trimTrailingZeroDecimal()}B"
+        tokens < 99_950_000_000L -> "${String.format(Locale.US, "%.1f", tokens / 1_000_000_000.0).trimTrailingZeroDecimal()}B"
+        else -> "${(tokens / 1_000_000_000.0).roundToLong()}B"
+    }
+}
+
+internal fun formatExpandedBadgeTokens(tokens: Long?): String {
+    if (tokens == null || tokens < 0L) return "—"
+    return when {
+        tokens < 1_000L -> tokens.toString()
+        tokens < 99_950L -> "${String.format(Locale.US, "%.1f", tokens / 1_000.0).trimTrailingZeroDecimal()}K"
+        tokens < 999_500L -> "${(tokens / 1_000.0).roundToInt()}K"
+        tokens < 999_995_000L -> "${String.format(Locale.US, "%.2f", tokens / 1_000_000.0).trimTrailingZeroDecimal()}M"
+        else -> "${String.format(Locale.US, "%.2f", tokens / 1_000_000_000.0).trimTrailingZeroDecimal()}B"
     }
 }
 
@@ -192,7 +222,9 @@ internal fun isActiveQuotaSource(source: UsageSourceSummary): Boolean {
         (source.todayOutputTokens ?: 0L) +
         (source.todayCachedInputTokens ?: 0L)
     val hasTokens = (source.todayTotalTokens != null && source.todayTotalTokens > 0L) || tokenSum > 0L
-    val hasStateNotice = source.quotaState == "auth_expired" || source.quotaState == "probe_error"
+    val hasStateNotice = source.quotaState == "auth_expired" ||
+        source.quotaState == "probe_error" ||
+        source.quotaState == "stale"
     return hasWindow || hasCredits || hasTokens || hasStateNotice
 }
 
@@ -300,7 +332,7 @@ private fun formatQuotaDetailLine(item: UsageSourceSummary, windows: List<QuotaW
     val parts = buildList {
         val hasCreditsWindow = windows.any { it.id == "credits" }
         val cycleExpired = windows.any { (it.id == "cycle" || it.id == "credits") && it.wasExpiredReset }
-        if (item.todayUsedCredits != null) {
+        if (item.todayUsedCredits != null && item.todayUsedCredits > 0.0) {
             val unit = item.creditsUnit?.takeIf { it.isNotBlank() } ?: "Credits"
             add("今日已用 ${formatCreditsAmount(item.todayUsedCredits)} $unit")
         } else if (!hasCreditsWindow && item.creditsRemaining != null && item.creditsTotal != null) {
@@ -317,9 +349,13 @@ private fun formatQuotaDetailLine(item: UsageSourceSummary, windows: List<QuotaW
         }
         formatUsageTokenBreakdown(item)?.let(::add)
         when (item.quotaState) {
-            "auth_expired" -> add("配额凭证已过期")
+            "auth_expired" -> add("配额凭证已过期 · 请重新授权或检查长效 Key")
             "probe_error" -> add("配额采样暂不可用")
             "window_reset" -> add("窗口已重置")
+            "stale" -> {
+                if (windows.any { it.wasExpiredReset }) add("过期窗口已重置")
+                add(if (windows.isNotEmpty()) "缓存余量 · 待下次会话刷新" else "OAuth 闲置已过期 · 下次对话或配置长效 Key 后自动刷新")
+            }
             else -> if (windows.any { it.wasExpiredReset }) add("过期窗口已重置")
         }
     }
@@ -342,27 +378,33 @@ internal fun deriveQuotaSourceUiModel(
 ): QuotaSourceUiModel {
     val brand = WidgetAgentBrand.from(item.source)
     val displayName = quotaSourceDisplayName(item.source)
-    val windows = extractQuotaWindows(item, referenceNow, zone, today)
+    val isAuthExpired = item.quotaState == "auth_expired"
+    val windows = if (isAuthExpired) emptyList() else extractQuotaWindows(item, referenceNow, zone, today)
     val primaryRemainingPct = selectPrimaryRemainingPct(item.source, windows)
     val severity = primaryRemainingPct?.let(QuotaSeverity::fromRemainingPct)
     val totalTokens = resolveEffectiveTotalTokens(item)
+    val hasPositiveUsedCredits = item.todayUsedCredits != null && item.todayUsedCredits > 0.0
+    val hasPositiveTokens = totalTokens != null && totalTokens > 0L
 
     val compactChipText = when {
+        isAuthExpired -> "需授权"
         primaryRemainingPct != null && severity != null -> formatRemainingChipText(primaryRemainingPct, severity)
-        item.todayUsedCredits != null -> "${formatCreditsAmount(item.todayUsedCredits)}Cr"
+        hasPositiveUsedCredits -> "${formatChipCompactCredits(item.todayUsedCredits)}Cr"
         item.creditsRemaining != null -> {
             val unit = item.creditsUnit
-            if (unit == "¥" || unit == "$") "$unit${formatCreditsAmount(item.creditsRemaining)}"
-            else "${formatCreditsAmount(item.creditsRemaining)}Cr"
+            if (unit == "¥" || unit == "$") "$unit${formatChipCompactCredits(item.creditsRemaining)}"
+            else "${formatChipCompactCredits(item.creditsRemaining)}Cr"
         }
+        hasPositiveTokens -> formatChipCompactTokens(totalTokens)
+        item.quotaState == "stale" -> "待刷新"
+        item.todayUsedCredits != null -> "${formatChipCompactCredits(item.todayUsedCredits)}Cr"
         totalTokens != null -> formatChipCompactTokens(totalTokens)
-        item.quotaState == "auth_expired" -> "需授权"
         else -> "—"
     }
 
     val todayPart = when {
-        item.todayUsedCredits != null -> "今日 ${formatCreditsAmount(item.todayUsedCredits)} Cr"
-        totalTokens != null -> "今日 ${formatChipCompactTokens(totalTokens)}"
+        hasPositiveUsedCredits -> "今日 ${formatCreditsAmount(item.todayUsedCredits)} Cr"
+        hasPositiveTokens -> "今日 ${formatExpandedBadgeTokens(totalTokens)}"
         else -> null
     }
     val planPart = item.planLabel?.trim()?.takeIf { it.isNotEmpty() }
@@ -382,6 +424,7 @@ internal fun deriveQuotaSourceUiModel(
         todayBadgeText = todayBadgeText,
         windows = windows,
         detailLine = formatQuotaDetailLine(item, windows),
+        isAuthExpired = isAuthExpired,
     )
 }
 

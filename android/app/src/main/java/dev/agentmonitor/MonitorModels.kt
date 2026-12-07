@@ -88,6 +88,7 @@ enum class Source(internal val wireName: String) {
     @SerialName("zcode") ZCODE("zcode"),
     @SerialName("qwen_code") QWEN_CODE("qwen_code"),
     @SerialName("qoder") QODER("qoder"),
+    @SerialName("deepseek_harness") DEEPSEEK_HARNESS("deepseek_harness"),
     @SerialName("unknown") UNKNOWN("unknown"),
 }
 
@@ -101,6 +102,9 @@ internal object SourceSerializer : LenientEnumSerializer<Source>(
         "qwen" to Source.QWEN_CODE,
         "qoder_cli" to Source.QODER,
         "qoder-cn" to Source.QODER,
+        "dsh" to Source.DEEPSEEK_HARNESS,
+        "deepseek" to Source.DEEPSEEK_HARNESS,
+        "deepseek-harness" to Source.DEEPSEEK_HARNESS,
     ),
 )
 
