@@ -12,6 +12,7 @@
 | [desktop-lan/progress.md](desktop-lan/progress.md) | Execution progress, dual-model verification receipts, and frozen GUI↔Core IPC contract |
 | [event-contract.md](event-contract.md) | V1 read-only wire schema, single-authority reducer, pagination, `/healthz` tiers, and `X-Agent-Monitor-Features` negotiation |
 | [android-prototype.md](android-prototype.md) | Android 13+ client architecture, build/test matrix, and verification scope |
+| [android-first-scroll-jank-diagnosis.md](android-first-scroll-jank-diagnosis.md) | Dual-model root-cause diagnosis and fix plan for Android cold-start first-scroll jank |
 | [ui-soft-glass-spec.md](ui-soft-glass-spec.md) | HyperOS 4 soft-glass rendering (community Miuix), 4×3 & 4×2 Glance widgets, and Live Updates spec |
 | [manual-setup-guide.md](manual-setup-guide.md) | macOS collector setup, offline QR pairing, Claude/Codex/Antigravity hooks, and rollback |
 | [remote-relay-runbook.md](remote-relay-runbook.md) | Step-by-step remote self-hosted relay runbook with expected outputs & troubleshooting (Human & Agent friendly, 中文) |
