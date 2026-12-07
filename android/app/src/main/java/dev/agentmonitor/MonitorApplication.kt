@@ -10,6 +10,7 @@ class MonitorApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         monitor = MonitorRuntime(this)
+        LegacyWidgetRetirement.reconcile(this)
     }
 }
 

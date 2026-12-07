@@ -8,6 +8,7 @@ import java.time.LocalDate
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import javax.imageio.ImageIO
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -58,7 +59,7 @@ class UiAppearanceAndSampleTest {
                     resolveWidgetBackground(EffectMode.LOW_EFFECT, signals))
             }
         }
-        assertEquals(R.drawable.widget_translucent_bg, WidgetSurfaceStyle.SOFT_GLASS_STATIC.backgroundRes)
+        assertEquals(R.drawable.widget_pure_white_bg, WidgetSurfaceStyle.SOFT_GLASS_STATIC.backgroundRes)
         assertEquals(R.drawable.widget_low_fx_bg, WidgetSurfaceStyle.LOW_EFFECT.backgroundRes)
     }
 
@@ -227,16 +228,21 @@ class UiAppearanceAndSampleTest {
                 return palette.getValue(node.getAttribute("android:$attribute").removePrefix("@color/"))
             }
             val pill = surface("widget_pill_bg", "solid", "color")
-            val backdrops = listOf("widget_translucent_bg", "widget_clear_bg").flatMap { drawable ->
-                listOf("startColor", "endColor").map { endpoint ->
-                    "$drawable $endpoint" to surface(drawable, "gradient", endpoint)
+            fun sampleNinePatch(drawable: String): List<Pair<String, Color>> {
+                val img = ImageIO.read(File(res, "drawable$suffix-xxxhdpi/$drawable.9.png"))
+                val x = img.width / 2
+                return listOf("top" to 9, "bottom" to img.height - 10).map { (pos, y) ->
+                    "$drawable $pos" to Color(img.getRGB(x, y).toLong() and 0xFFFFFFFFL)
                 }
-            } + ("widget_low_fx_bg" to surface("widget_low_fx_bg", "solid", "color"))
+            }
+            val backdrops = listOf("widget_pure_white_bg", "widget_low_fx_bg")
+                .flatMap(::sampleNinePatch)
             for ((backdrop, color) in backdrops) {
+                val trayKey = if (backdrop.startsWith("widget_pure_white_bg")) "widget_pure_white_metric_bg" else "widget_metric_bg"
                 for (paper in listOf(Color.Black, Color.White)) {
                     val card = color.compositeOver(paper)
                     val label = "$suffix $backdrop $paper"
-                    val taskStrip = palette.getValue("widget_metric_bg").compositeOver(card)
+                    val taskStrip = palette.getValue(trayKey).compositeOver(card)
                     for (name in listOf("text_primary", "text_secondary", "running", "attention", "failed", "ended", "stale")) {
                         assertContrast("$label $name", palette.getValue(name), card)
                         assertContrast("$label task strip $name", palette.getValue(name), taskStrip)
@@ -249,12 +255,16 @@ class UiAppearanceAndSampleTest {
     }
 
     @Test
-    fun widgetBackdropUsesBothPreferencesWithTheSameLowEffectOverride() {
+    fun widgetBackdropUsesPureWhiteByDefaultWithLowEffectOverride() {
         val static = WidgetSurfaceStyle.SOFT_GLASS_STATIC
-        assertEquals(R.drawable.widget_translucent_bg, resolveWidgetBackdropRes(WidgetBackdropStyle.TRANSLUCENT, static))
-        assertEquals(R.drawable.widget_clear_bg, resolveWidgetBackdropRes(WidgetBackdropStyle.CLEAR, static))
+        assertEquals(R.drawable.widget_pure_white_bg, resolveWidgetBackdropRes(WidgetBackdropStyle.PURE_WHITE, static))
+        assertEquals(R.drawable.widget_single_pure_white_bg, resolveSingleRowBackdropRes(WidgetBackdropStyle.PURE_WHITE, static))
+        assertEquals(R.color.widget_pure_white_metric_bg, resolveWidgetMetricBgColorRes(WidgetBackdropStyle.PURE_WHITE, static))
+        assertEquals(R.drawable.widget_single_right_zone_pure_white_bg, resolveSingleRowRightZoneBgRes(WidgetBackdropStyle.PURE_WHITE, static))
         for (style in WidgetBackdropStyle.entries) {
             assertEquals(R.drawable.widget_low_fx_bg, resolveWidgetBackdropRes(style, WidgetSurfaceStyle.LOW_EFFECT))
+            assertEquals(R.drawable.widget_single_low_fx_bg, resolveSingleRowBackdropRes(style, WidgetSurfaceStyle.LOW_EFFECT))
+            assertEquals(R.color.widget_metric_bg, resolveWidgetMetricBgColorRes(style, WidgetSurfaceStyle.LOW_EFFECT))
         }
     }
 
@@ -269,8 +279,11 @@ class UiAppearanceAndSampleTest {
         val expected = listOf(WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY, WorkState.FAILED,
             WorkState.RUNNING, WorkState.COMPLETED)
         for ((format, height, withCounts, withoutCounts) in listOf(
-            RowLimit(WidgetFormat.BOARD, 260f, 4, 4), RowLimit(WidgetFormat.COMPACT, 148f, 2, 3),
-            RowLimit(WidgetFormat.COMPACT, 108f, 2, 2),
+            RowLimit(WidgetFormat.BOARD, 254f, 4, 4),
+            RowLimit(WidgetFormat.BOARD, 260f, 4, 4),
+            RowLimit(WidgetFormat.COMPACT, 158f, 3, 3),
+            RowLimit(WidgetFormat.COMPACT, 148f, 2, 3),
+            RowLimit(WidgetFormat.COMPACT, 108f, 1, 2),
         )) {
             for ((counts, limit) in listOf(true to withCounts, false to withoutCounts)) {
                 val plan = testLayout(WidgetMetrics(250f, height, 1f, counts, 1f), format)

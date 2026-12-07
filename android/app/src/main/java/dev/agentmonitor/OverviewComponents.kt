@@ -1,9 +1,12 @@
 package dev.agentmonitor
 
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -12,10 +15,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,7 +32,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -36,11 +47,87 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 
-private val monogramShape = RoundedCornerShape(9.dp)
+// Pre-rendered 02 Tinted Halo WebP assets embed a 40dp bare glyph inside a 64dp halo canvas.
+private const val HALO_CANVAS_RATIO = 64f / 40f
+private val haloBitmapCache = ConcurrentHashMap<Pair<Boolean, Int>, ImageBitmap>()
+
+private fun themedResourceContext(context: Context, dark: Boolean): Context {
+    val targetNight = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+    if ((context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == targetNight) return context
+    val config = Configuration(context.resources.configuration).apply {
+        uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or targetNight
+    }
+    return context.createConfigurationContext(config)
+}
+
+private fun loadHaloBitmap(context: Context, dark: Boolean, resId: Int): ImageBitmap? {
+    val key = dark to resId
+    haloBitmapCache[key]?.let { return it }
+    val decoded = runCatching {
+        BitmapFactory.decodeResource(themedResourceContext(context, dark).resources, resId)?.asImageBitmap()
+    }.getOrNull() ?: return null
+    return haloBitmapCache.putIfAbsent(key, decoded) ?: decoded
+}
+
+@Composable
+internal fun AgentBrandHaloIcon(brand: WidgetAgentBrand, visualSize: Dp, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val dark = LocalSoftGlassColors.current == darkColors
+    val bitmap = remember(context, dark, brand.iconRes) { loadHaloBitmap(context, dark, brand.iconRes) }
+    val canvasSize = visualSize * HALO_CANVAS_RATIO
+    Box(modifier.size(visualSize), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                modifier = Modifier.requiredSize(canvasSize),
+                contentScale = ContentScale.Fit,
+            )
+        } else {
+            Image(
+                painter = painterResource(brand.iconRes),
+                contentDescription = null,
+                modifier = Modifier.requiredSize(canvasSize),
+                contentScale = ContentScale.Fit,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ProjectAgentBadges(brands: List<WidgetAgentBrand>, modifier: Modifier = Modifier) {
+    val visible = if (brands.isEmpty()) listOf(WidgetAgentBrand.UNKNOWN) else brands
+    if (visible.size == 1) {
+        Box(modifier.size(30.dp), contentAlignment = Alignment.Center) {
+            AgentBrandHaloIcon(brand = visible.first(), visualSize = 26.dp)
+        }
+        return
+    }
+    val colors = LocalSoftGlassColors.current
+    val overflow = visible.size - 2
+    Row(modifier, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        Box(Modifier.width(42.dp).height(26.dp)) {
+            AgentBrandHaloIcon(visible[0], 23.dp, Modifier.align(Alignment.CenterStart).zIndex(1f))
+            AgentBrandHaloIcon(visible[1], 22.dp, Modifier.align(Alignment.CenterStart).offset(x = 18.dp, y = 0.5.dp).zIndex(2f))
+        }
+        if (overflow > 0) {
+            Text(
+                text = "+$overflow",
+                color = colors.textTertiary,
+                style = tabularStyle(MaterialTheme.typography.labelSmall).copy(fontSize = 10.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
 
 @Immutable
 internal data class OverviewRunUiModel(
@@ -50,6 +137,7 @@ internal data class OverviewRunUiModel(
     val workState: WorkState,
     val stateBadgeText: String,
     val sourceLabel: String,
+    val brand: WidgetAgentBrand = WidgetAgentBrand.UNKNOWN,
     val observedLabel: String,
     val isWaitingLabel: Boolean,
     val worktreeAlias: String?,
@@ -85,6 +173,7 @@ internal fun buildOverviewRunUiModel(
         workState = run.workState,
         stateBadgeText = "${DisplayMapper.workSymbol(run.workState)} ${DisplayMapper.work(run.workState)}",
         sourceLabel = DisplayMapper.source(run.source),
+        brand = WidgetAgentBrand.from(run.source),
         observedLabel = waitLabel ?: compactObservedTime(run.stateObservedAt, today, zoneId),
         isWaitingLabel = waitLabel != null,
         worktreeAlias = run.worktreeId?.let(DisplayMapper::alias),
@@ -254,7 +343,6 @@ internal fun OverviewProjectHeader(row: ProjectTreeRow.ProjectHeader, modifier: 
         animationSpec = if (reduceMotion) snap() else AgentMotionSprings.disclosureSpec(),
         label = "项目展开方向",
     )
-    val monogram = remember(row.title) { projectMonogram(row.title) }
     val badge = remember(row.totalCount, row.runningCount, row.attentionCount, row.failedCount) {
         projectSummaryBadge(row)
     }
@@ -264,8 +352,6 @@ internal fun OverviewProjectHeader(row: ProjectTreeRow.ProjectHeader, modifier: 
         SummaryBadgeTone.RUN -> colors.running to colors.runningSoft
         SummaryBadgeTone.NEUTRAL -> colors.textSecondary to if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.staleSoft
     }
-    val monogramBg = if (tint) colors.textPrimary.copy(alpha = 0.06f) else colors.staleSoft
-    val monogramIsWide = remember(monogram) { monogram.any { it.code > 0x7F } && monogram.codePointCount(0, monogram.length) > 1 }
 
     Row(
         modifier.fillMaxWidth()
@@ -276,22 +362,7 @@ internal fun OverviewProjectHeader(row: ProjectTreeRow.ProjectHeader, modifier: 
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.sizeIn(minWidth = 28.dp, minHeight = 28.dp)
-                .background(monogramBg, monogramShape)
-                .then(if (!tint) Modifier.border(0.75.dp, colors.lowFxBorder, monogramShape) else Modifier)
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                monogram,
-                color = colors.textSecondary,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = if (monogramIsWide) 10.sp else 11.5.sp),
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+        ProjectAgentBadges(row.brands)
         Text(
             row.title,
             Modifier.weight(1f),

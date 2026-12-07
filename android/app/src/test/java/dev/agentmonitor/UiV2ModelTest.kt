@@ -405,7 +405,7 @@ class UiV2ModelTest {
     @Test fun collapseRetainsVisibleProjectCountsAndSkipsEmptyProjects() {
         val members = listOf(run("active"), run("failed", WorkState.FAILED),
             run("pending", WorkState.APPROVAL_REQUESTED), run("reply", WorkState.AWAITING_REPLY))
-        assertEquals(ProjectTreeRow.ProjectHeader("p", 4, 1, 2, 1, true), taskTree(members, true).single())
+        assertEquals(ProjectTreeRow.ProjectHeader("p", 4, 1, 2, 1, true, brands = listOf(WidgetAgentBrand.ANTIGRAVITY)), taskTree(members, true).single())
         assertTrue(taskTree(emptyList()).isEmpty())
     }
 

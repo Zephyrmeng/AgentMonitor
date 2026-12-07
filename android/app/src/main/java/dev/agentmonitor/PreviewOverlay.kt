@@ -213,7 +213,7 @@ private fun SamplePanel(
                                 }
                             }
                         },
-                    ) { Text("同步双小组件") }
+                    ) { Text("同步桌面小组件") }
                     OutlinedButton(enabled = interactive, onClick = {
                         if (!interactive) return@OutlinedButton
                         requestPreview(true)

@@ -9,13 +9,20 @@ import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 
 // Deterministic font metrics for local JVM geometry tests. The widget supplies Android TextPaint metrics.
-internal fun testHeader(metrics: WidgetMetrics, format: WidgetFormat,
-                        times: WidgetTimes = WidgetTimes("09:09", "09:09", sameMinute = true)) =
-    planWidgetHeader(metrics, format, widgetHealth(LinkHealth.ONLINE, true), true, times, "待处理 2") { value, sp, bold ->
-        val em = sp * metrics.fontScale * metrics.density
-        val width = value.sumOf { if (it.code > 255) 1.0 else if (it == ' ') .3 else .58 }
-        TextExtent(ceil(width * em * (if (bold) 1.05 else 1.0)).toInt(), ceil(em * 1.4f).toInt())
-    }
+internal fun testHeader(
+    metrics: WidgetMetrics,
+    format: WidgetFormat,
+    times: WidgetTimes = WidgetTimes("09:09", "09:09", sameMinute = true),
+    online: Boolean = true,
+) = planWidgetHeader(
+    metrics, format,
+    widgetHealth(if (online) LinkHealth.ONLINE else LinkHealth.COLLECTOR_STALE, true),
+    online, times, "待处理 2",
+) { value, sp, bold ->
+    val em = sp * metrics.fontScale * metrics.density
+    val width = value.sumOf { if (it.code > 255) 1.0 else if (it == ' ') .3 else .58 }
+    TextExtent(ceil(width * em * (if (bold) 1.05 else 1.0)).toInt(), ceil(em * 1.4f).toInt())
+}
 
 internal fun testLayout(metrics: WidgetMetrics, format: WidgetFormat) =
     WidgetLayoutPolicy.plan(metrics, format, testHeader(metrics, format))
@@ -40,9 +47,9 @@ internal class WidgetLayoutBudgetTest(
         val board = format == WidgetFormat.BOARD
         for (w in listOf(250f, 360f)) for (h in listOf(108f, 154f, 170f, 260f, 199.5f)) {
             val m = WidgetMetrics(w, h, scale, counts, density)
-            val header = testHeader(m, format, WidgetTimes("12-04 09:09", "12-03 09:09"))
+            val header = testHeader(m, format, WidgetTimes("12-04 09:09", "12-03 09:09"), online = false)
             val p = WidgetLayoutPolicy.plan(m, format, header)
-            assertEquals(if (board) 14 else 10, p.verticalPaddingDp)
+            assertEquals(if (board) 11 else 9, p.verticalPaddingDp)
             assertEquals(if (board) 15 else 14, p.horizontalPaddingDp)
             val inset = m.px(p.verticalPaddingDp)
             var y = inset + header.lineHeightsPx.sum()
@@ -54,7 +61,7 @@ internal class WidgetLayoutBudgetTest(
                 y += m.px(p.rowHeightDp)
             }
             assertTrue("last edge $y at ${w}x$h", y + inset <= (h * density).toInt())
-            if (p.maxRows > 0) assertTrue(y + inset + m.px(if (board) 6 else 4) <= (h * density).toInt())
+            if (p.maxRows > 0) assertTrue(y + inset + m.px(2) <= (h * density).toInt())
             if (!counts) assertEquals(OverviewMode.NONE, p.overviewMode)
         }
     }
@@ -131,14 +138,21 @@ class WidgetLayoutPolicyTest {
     @Test fun headerUsesFullThenShortThenMovesBadgeBeforeSplittingTheTimes() {
         val format = WidgetFormat.BOARD
         val m = WidgetMetrics(360f, 260f, 1f, true, 2.625f)
-        val diffMinuteTimes = WidgetTimes("09:09", "09:08", sameMinute = false)
-        val variants = (360 downTo 190).map { testHeader(m.copy(widthDp = it.toFloat()), format, diffMinuteTimes) }
+        val diffMinuteTimes = WidgetTimes("09:09", "09:12", sameMinute = false)
+        // Online healthy headers collapse differing minutes to concise "同步 HH:mm" while preserving dual accessibility description.
+        assertEquals("同步 09:12", diffMinuteTimes.together(false, online = true))
+        assertEquals("同步 09:12", diffMinuteTimes.together(true, online = true))
+        assertEquals("数据 09:09 · 心跳 09:12", diffMinuteTimes.together(false, online = false))
+        assertFalse(testHeader(m.copy(widthDp = 250f, fontScale = 2f), format, diffMinuteTimes, online = true).splitTimes)
+
+        // Offline/stale headers retain dual timestamps and degrade progressively from full -> short -> badge below -> split.
+        val variants = (360 downTo 190).map { testHeader(m.copy(widthDp = it.toFloat()), format, diffMinuteTimes, online = false) }
         val modes = variants.map { Triple(it.short, it.badgeBelow, it.splitTimes) }.distinct()
         assertEquals(listOf(Triple(false, false, false), Triple(true, false, false),
             Triple(true, true, false), Triple(true, true, true)), modes)
-        assertTrue(testHeader(m, WidgetFormat.COMPACT, diffMinuteTimes).short)
+        assertTrue(testHeader(m, WidgetFormat.COMPACT, diffMinuteTimes, online = false).short)
         val splitTimes = WidgetTimes("12-04 09:09", "12-03 08:08", sameMinute = false)
-        val extreme = testHeader(m.copy(widthDp = 250f, fontScale = 2f), format, splitTimes)
+        val extreme = testHeader(m.copy(widthDp = 250f, fontScale = 2f), format, splitTimes, online = false)
         assertTrue(extreme.splitTimes && extreme.badgeBelow)
         assertTrue(extreme.lineHeightsPx.size >= 2 && extreme.lineHeightsPx.all { it > 0 })
         assertEquals("数 12-04 09:09", splitTimes.dataLabel(extreme.short))
@@ -154,6 +168,33 @@ class WidgetLayoutPolicyTest {
         assertEquals("同步 21:17", same.together(true))
         assertEquals("○ 中继断开 · 样张", widgetHealth(LinkHealth.RELAY_DISCONNECTED, true))
         assertEquals("○ 心跳过期", widgetHealth(LinkHealth.COLLECTOR_STALE, false))
+    }
+
+    @Test
+    fun hyperOsHeightClampAndVerticalRhythmPreserveRowsWithoutClipping() {
+        assertEquals(STANDARD_WIDGET_2ROW_HEIGHT_DP, resolveWidgetCardHeightDp(WidgetFormat.COMPACT, 175.9f), 0f)
+        assertEquals(STANDARD_WIDGET_3ROW_HEIGHT_DP, resolveWidgetCardHeightDp(WidgetFormat.COMPACT, 271.1f), 0f)
+        assertEquals(140f, resolveWidgetCardHeightDp(WidgetFormat.COMPACT, 140f), 0f)
+        assertEquals(320f, resolveWidgetCardHeightDp(WidgetFormat.COMPACT, 320f), 0f)
+        assertEquals(STANDARD_WIDGET_3ROW_HEIGHT_DP, resolveWidgetCardHeightDp(WidgetFormat.BOARD, 271.1f), 0f)
+        assertEquals(STANDARD_WIDGET_2ROW_HEIGHT_DP, resolveWidgetCardHeightDp(WidgetFormat.BOARD, 175.9f), 0f)
+        assertEquals(230f, resolveWidgetCardHeightDp(WidgetFormat.BOARD, 230f), 0f)
+        assertEquals(340f, resolveWidgetCardHeightDp(WidgetFormat.BOARD, 340f), 0f)
+
+        val board100 = testLayout(WidgetMetrics(335f, STANDARD_WIDGET_3ROW_HEIGHT_DP, 1.0f, true, 3.25f), WidgetFormat.BOARD)
+        assertTrue("4x3 @ 254dp 1.0x must preserve 4 double rows", board100.showSecondLine && board100.maxRows == 4)
+        assertTrue("4x3 @ 254dp row height ${board100.rowHeightDp}", board100.rowHeightDp >= 38)
+        val board115 = testLayout(WidgetMetrics(335f, STANDARD_WIDGET_3ROW_HEIGHT_DP, 1.15f, true, 3.25f), WidgetFormat.BOARD)
+        assertTrue("4x3 @ 254dp 1.15x must preserve 4 double rows", board115.showSecondLine && board115.maxRows == 4)
+
+        for (scale in listOf(1.0f, 1.15f, 1.30f)) {
+            val compact = testLayout(WidgetMetrics(335f, STANDARD_WIDGET_2ROW_HEIGHT_DP, scale, true, 3.25f), WidgetFormat.COMPACT)
+            assertEquals("4x2 @ 158dp scale=$scale must keep 3 rows", 3, compact.maxRows)
+            assertEquals(OverviewMode.INLINE_SUMMARY, compact.overviewMode)
+        }
+        val compactNoCounts = testLayout(WidgetMetrics(335f, STANDARD_WIDGET_2ROW_HEIGHT_DP, 1.0f, false, 3.25f), WidgetFormat.COMPACT)
+        assertEquals(3, compactNoCounts.maxRows)
+        assertTrue("4x2 without counts should expand rows for dual-line display", compactNoCounts.rowHeightDp >= 30)
     }
 
     @Test fun prioritizesWholeRowsBeforeRichCardsAndTiles() {
@@ -253,12 +294,52 @@ class WidgetLayoutPolicyTest {
         val padding = plan.horizontalPaddingDp.toFloat()
         val timeBoard = widgetTimeColumnWidthDp(250f, padding, 2f, compact = false)
         val timeCompact = widgetTimeColumnWidthDp(250f, padding, 2f, compact = true)
-        val boardTitle = 250f - 2 * padding - 35f - timeBoard
-        val compactTitle = 250f - 2 * padding - 49f - timeCompact
+        val boardTitle = 250f - 2 * padding - BOARD_ROW_CHROME_DP - timeBoard
+        val compactTitle = 250f - 2 * padding - COMPACT_ROW_CHROME_DP - timeCompact
         assertTrue(timeBoard > 0 && timeCompact > 0)
         assertTrue("board title width $boardTitle", boardTitle >= 72f)
         assertTrue("compact title width $compactTitle", compactTitle >= 72f)
         assertEquals(55f, widgetTimeColumnWidthDp(360f, 15f, 1f, compact = false), 0f)
+    }
+
+    @Test
+    fun widgetProjectionTracksSingleRowGroupsBeyondTopFourWithoutActivityChurn() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val today = java.time.LocalDate.of(2026, 12, 5)
+        val template = snapshot.runs.first { it.workState == WorkState.RUNNING }
+        val runs = (1..6).map { idx ->
+            template.copy(
+                projectId = "proj-$idx",
+                projectName = "Project $idx",
+                runId = "run-$idx",
+                parentRunId = null,
+                sessionId = "session-$idx",
+                turnId = "turn-$idx",
+                workState = WorkState.RUNNING,
+                stateObservedAt = "2026-12-05T02:10:0${9 - idx}Z",
+                runTitle = "Task $idx",
+            )
+        }
+        val base = snapshot.copy(
+            dataAsOf = "2026-12-05T02:10:09Z",
+            macLastSeenAt = "2026-12-05T02:10:09Z",
+            pendingItems = emptyList(),
+            runs = runs,
+            projects = runs.map { MonitorProject(it.projectId, emptyList(), listOf(SessionGroup(it.sessionId, listOf(it.runId))), it.projectName) },
+            summary = MonitorSummary(0, runs.size, 0, 0, runs.size),
+        )
+        val activityOnly = base.copy(runs = runs.mapIndexed { idx, run ->
+            if (idx == 5) run.copy(activity = ActivityKind.READING, activityDetail = "读取文档") else run
+        })
+        val sixthGroupChanged = base.copy(runs = runs.mapIndexed { idx, run ->
+            if (idx == 5) run.copy(runTitle = "Task 6 Updated") else run
+        })
+        val projBase = buildWidgetProjection(base, TransportState.CONNECTED, zone, today)
+        val projActivity = buildWidgetProjection(activityOnly, TransportState.CONNECTED, zone, today)
+        val projSixth = buildWidgetProjection(sixthGroupChanged, TransportState.CONNECTED, zone, today)
+        assertEquals(6, projBase.singleRowGroups.size)
+        assertEquals(projBase, projActivity)
+        assertNotEquals(projBase, projSixth)
     }
 
     @Test
@@ -323,5 +404,13 @@ class WidgetLayoutPolicyTest {
         assertEquals(MonitorRoute.RunDetail("current-run"), MonitorRoute.parse(action, "current-run", "legacy-run"))
         assertEquals(MonitorRoute.Attention, MonitorRoute.parse(action, "", "legacy-run"))
         assertEquals(MonitorRoute.Attention, MonitorRoute.parse(action, null, identifier = "../run"))
+    }
+
+    @Test
+    fun inlineTitleOnlyAppliesWeightWhenTitleAndTrailingOverflowRowSlot() {
+        assertFalse("Short title + project must stay tight without dead center gap", shouldWeightInlineTitle(60, 88, 220))
+        assertFalse("Exact boundary width fits without weighting title", shouldWeightInlineTitle(132, 88, 220))
+        assertTrue("Overflowing title must take defaultWeight to preserve trailing project", shouldWeightInlineTitle(133, 88, 220))
+        assertTrue("Missing trailing label always weights title", shouldWeightInlineTitle(60, 0, 220))
     }
 }

@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@color/widget_badge_qwen_fg"
+        android:pathData="M 10.60 3.65 Q 10.60 3.31 10.90 3.13 L 11.70 2.67 Q 12.00 2.50 12.30 2.67 L 19.32 6.73 Q 20.23 7.25 20.23 8.30 L 20.23 12.63 Q 20.23 13.68 19.32 13.15 L 11.51 8.64 Q 10.60 8.12 10.60 7.07 Z" />
+    <path
+        android:fillColor="@color/widget_badge_qwen_fg"
+        android:pathData="M 19.93 14.79 Q 20.23 14.96 20.23 15.30 L 20.23 16.40 Q 20.23 16.75 19.93 16.92 L 12.91 20.98 Q 12.00 21.50 11.09 20.98 L 7.34 18.81 Q 6.43 18.29 7.34 17.76 L 15.15 13.25 Q 16.06 12.73 16.97 13.25 Z" />
+    <path
+        android:fillColor="@color/widget_badge_qwen_fg"
+        android:pathData="M 5.63 17.46 Q 5.34 17.63 5.04 17.46 L 4.07 16.92 Q 3.77 16.75 3.77 16.40 L 3.77 8.30 Q 3.77 7.25 4.68 6.73 L 8.43 4.56 Q 9.34 4.04 9.34 5.09 L 9.34 14.11 Q 9.34 15.16 8.43 15.68 Z" />
+</vector>

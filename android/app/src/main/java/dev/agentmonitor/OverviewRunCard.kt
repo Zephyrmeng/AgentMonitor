@@ -143,15 +143,21 @@ internal fun OverviewRunCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
-                Text(
-                    model.sourceLabel,
+                Row(
                     Modifier.background(sourceFill, compactChipShape)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
+                        .padding(start = 6.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AgentBrandHaloIcon(model.brand, visualSize = 14.dp)
+                    Text(
+                        model.sourceLabel,
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
                 model.worktreeAlias?.let { WorktreeTag(it) }
                 model.disambiguation?.let { disambiguation ->
                     Text(

@@ -2,6 +2,7 @@ package dev.agentmonitor
 
 import androidx.compose.runtime.Immutable
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -207,6 +208,7 @@ internal sealed interface ProjectTreeRow {
     data class ProjectHeader(
         val projectId: String, val totalCount: Int, val runningCount: Int, val attentionCount: Int,
         val failedCount: Int, val collapsed: Boolean, val title: String = DisplayMapper.alias(projectId),
+        val brands: List<WidgetAgentBrand> = emptyList(),
     ) : ProjectTreeRow {
         override val key = "project/$projectId"
     }
@@ -226,6 +228,35 @@ internal sealed interface ProjectTreeRow {
         val depth: Int get() = ancestorGuides.size
         override val key = "run/${run.runId}"
     }
+}
+
+private val activeProjectBrandStates = setOf(
+    WorkState.APPROVAL_REQUESTED,
+    WorkState.AWAITING_REPLY,
+    WorkState.FAILED,
+    WorkState.RUNNING,
+)
+
+private fun projectBrandStateRank(state: WorkState): Int = when (state) {
+    WorkState.APPROVAL_REQUESTED -> 0
+    WorkState.AWAITING_REPLY -> 1
+    WorkState.FAILED -> 2
+    WorkState.RUNNING -> 3
+    else -> 4
+}
+
+internal fun resolveProjectBrands(members: List<MonitorRun>): List<WidgetAgentBrand> {
+    if (members.isEmpty()) return emptyList()
+    val active = members.filter { it.workState in activeProjectBrandStates }
+    val candidates = if (active.isNotEmpty()) active else members
+    val ordered = candidates.sortedWith(
+        compareBy<MonitorRun> { projectBrandStateRank(it.workState) }
+            .thenByDescending { DisplayMapper.instant(it.stateObservedAt) ?: Instant.MIN }
+            .thenBy { WidgetAgentBrand.from(it.source).ordinal }
+            .thenBy { it.runId },
+    ).map { WidgetAgentBrand.from(it.source) }.distinct()
+    val (known, unknown) = ordered.partition { it != WidgetAgentBrand.UNKNOWN }
+    return if (known.isEmpty()) unknown else known + unknown
 }
 
 private data class DisplayProject(
@@ -306,6 +337,7 @@ internal fun buildProjectTree(
             project.projectId, members.size, members.count { it.workState == WorkState.RUNNING },
             members.count { it.workState == WorkState.APPROVAL_REQUESTED || it.workState == WorkState.AWAITING_REPLY },
             members.count { it.workState == WorkState.FAILED }, collapsed, project.title,
+            brands = resolveProjectBrands(members),
         ))
         if (!collapsed) {
             val headerByRun = groups.flatMap { (header, group) -> group.map { it.runId to header } }.toMap()

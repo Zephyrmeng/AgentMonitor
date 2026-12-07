@@ -178,7 +178,6 @@ internal fun StatusDisplaySettings(
     trigger: LiveUpdateTrigger,
     diagnostics: LiveUpdateDiagnostics,
     widgetShowCounts: Boolean,
-    widgetBackdrop: WidgetBackdropStyle,
     settingsUnavailable: Boolean,
     onOpenPermission: () -> Unit,
 ) {
@@ -196,7 +195,7 @@ internal fun StatusDisplaySettings(
         )
         SettingsGroupDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            WidgetDisplaySettings(widgetShowCounts, widgetBackdrop, appearance)
+            WidgetDisplaySettings(widgetShowCounts, appearance)
         }
     }
 }
@@ -226,7 +225,7 @@ internal fun LiveUpdatePermissionSection(
 }
 
 @Composable
-internal fun WidgetDisplaySettings(showCounts: Boolean, backdrop: WidgetBackdropStyle, appearance: AppearanceController) {
+internal fun WidgetDisplaySettings(showCounts: Boolean, appearance: AppearanceController) {
     val toggle = if (LocalResolvedEffect.current.reduceMotion) {
         Modifier.toggleable(
             value = showCounts, interactionSource = remember { MutableInteractionSource() },
@@ -250,10 +249,10 @@ internal fun WidgetDisplaySettings(showCounts: Boolean, backdrop: WidgetBackdrop
         }
         WidgetCountsSwitch(showCounts)
     }
-    Text("小组件背景通透度", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-    SegmentedChoiceTrack(
-        WidgetBackdropStyle.entries, backdrop, WidgetBackdropStyle::label,
-        appearance::setWidgetBackdropStyle,
+    Text(
+        "桌面小组件统一采用纯白瓷感卡片（深色模式自动切为碳墨实底），省电或低动效模式自动适配。",
+        color = LocalSoftGlassColors.current.textTertiary,
+        style = MaterialTheme.typography.bodySmall,
     )
 }
 

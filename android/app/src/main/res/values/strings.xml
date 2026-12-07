@@ -1,6 +1,21 @@
 <resources>
     <string name="app_name">Agent Monitor</string>
-    <string name="widget_name">Agent 状态 · 看板</string>
+    <string name="widget_name">全览 · 4×3</string>
     <string name="widget_initial">上次状态 · 待处理 —\n数据截至 —\n电脑最近连接 —\n尚未同步</string>
-    <string name="widget_compact_name">Agent 状态 · 紧凑</string>
+    <string name="widget_compact_name">精简 · 4×2</string>
+    <string name="widget_mini_name">状态 · 2×1</string>
+    <string name="widget_strip_name">横条 · 4×1</string>
+    <string name="widget_status_white_name">全览 · 4×3</string>
+    <string name="widget_compact_white_name">精简 · 4×2</string>
+    <string name="widget_mini_white_name">状态 · 2×1</string>
+    <string name="widget_strip_white_name">横条 · 4×1</string>
+    <string name="widget_board_description">4×3 纯白全览看板，对齐三行网格，展示 4 项双行明细、彩晕裸标与顶部概览计数</string>
+    <string name="widget_compact_description">4×2 纯白精简看板，对齐双行网格，展示 3 项紧贴单行明细与底部概览计数</string>
+    <string name="widget_mini_description">2×1 纯白单行轮播，按项目与 Agent 彩晕裸标展示待处理与运行状态</string>
+    <string name="widget_strip_description">4×1 纯白单行状态条，左侧轮播活跃项目焦点，右侧常驻全局状态与同步时间</string>
+    <string name="widget_board_white_description">4×3 纯白全览看板（旧版兼容实例）</string>
+    <string name="widget_compact_white_description">4×2 纯白精简看板（旧版兼容实例）</string>
+    <string name="widget_mini_white_description">2×1 纯白单行轮播（旧版兼容实例）</string>
+    <string name="widget_strip_white_description">4×1 纯白单行状态条（旧版兼容实例）</string>
+    <string name="widget_initial_single_row">正在同步 Agent 状态…</string>
 </resources>

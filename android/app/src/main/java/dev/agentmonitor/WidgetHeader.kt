@@ -36,9 +36,13 @@ internal data class WidgetTimes(
 ) {
     fun dataLabel(short: Boolean) = (if (short) "数 " else "数据 ") + data
     fun macLabel(short: Boolean) = (if (short) "心 " else "心跳 ") + mac
-    fun together(short: Boolean) = when {
+    fun isSingleLabel(online: Boolean = false): Boolean =
+        verified || sameMinute || (online && (mac != "—" || data != "—"))
+    fun together(short: Boolean, online: Boolean = false): String = when {
         verified -> if (data == "—") "尚未同步" else "最后更新 $data"
         sameMinute -> "同步 $data"
+        online -> (mac.takeIf { it != "—" } ?: data.takeIf { it != "—" })?.let { "同步 $it" }
+            ?: "${dataLabel(short)} · ${macLabel(short)}"
         else -> "${dataLabel(short)} · ${macLabel(short)}"
     }
     val description get() = if (verified) together(false) else "数据截至${data}，电脑最后心跳${mac}"
@@ -105,8 +109,8 @@ internal fun planWidgetHeader(
         val pill = measure(badge, labelSp, true)
         val pillWidth = pill.width + 2 * metrics.px(8)
         val pillHeight = pill.height + 2 * metrics.px(2)
-        val clock = measure(times.together(short), timeSp, false)
-        val split = !times.sameMinute && left + gap + clock.width > width
+        val clock = measure(times.together(short, online), timeSp, false)
+        val split = !times.isSingleLabel(online) && left + gap + clock.width > width
         val below = split || left + clock.width + pillWidth + 2 * gap > width
         if (!short && below) return null
         val data = if (split) measure(times.dataLabel(true), timeSp, false) else clock
@@ -136,6 +140,7 @@ internal fun WidgetHeader(context: Context, plan: WidgetHeaderPlan, density: Flo
     val background = when (badge.colorRes) {
         R.color.attention -> R.color.attention_soft
         R.color.failed -> R.color.failed_soft
+        R.color.running -> R.color.running_soft
         R.color.ended -> R.color.ended_soft
         else -> R.color.stale_soft
     }
@@ -152,12 +157,12 @@ internal fun WidgetHeader(context: Context, plan: WidgetHeaderPlan, density: Flo
                 Spacer(GlanceModifier.width(4.dp))
             }
             val time = when {
-                index == 0 && !plan.splitTimes -> times.together(plan.short)
+                index == 0 && !plan.splitTimes -> times.together(plan.short, online)
                 index == 0 -> times.dataLabel(true)
                 index == 1 && plan.splitTimes -> times.macLabel(true)
                 else -> null
             }
-            Box(GlanceModifier.defaultWeight(), contentAlignment = Alignment.Center) {
+            Box(GlanceModifier.defaultWeight(), contentAlignment = Alignment.CenterStart) {
                 if (time != null) {
                     val description = when {
                         !plan.splitTimes -> times.description

@@ -4,7 +4,6 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -17,8 +16,13 @@ import httpx
 import uvicorn
 from websockets.asyncio.client import connect
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT = SCRIPT_DIR.parent
+for entry in (str(ROOT), str(SCRIPT_DIR)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
+
+from android_widget_checks import check_widget_structure
 from relay import create_app
 from relay.cli import credential_endpoint
 from relay.stream import utc_now, wire_time
@@ -45,14 +49,33 @@ def check_structure():
     for name in ("settings.gradle.kts", "build.gradle.kts", "gradle.properties", "app/build.gradle.kts"):
         check((ANDROID / name).is_file(), f"Missing {name}")
     for name, marker in {
-        "MonitorModels": "snapshot_version",
+        "MonitorModels": ("snapshot_version", "WORKBUDDY", "KIMI_CODE", "ZCODE", "QWEN_CODE", "QODER"),
         "SnapshotStore": "incoming.snapshotVersion <= previous.snapshot.snapshotVersion",
-        "DisplayMapper": "数据截至",
+        "DisplayMapper": ("数据截至", "WorkBuddy", "Kimi Code", "ZCode", "Qwen Code", "Qoder"),
         "MonitorNotificationManager": "IMPORTANCE_HIGH",
         "AgentStatusGlanceWidget": "GlanceAppWidget()",
         "AgentCompactGlanceWidget": "GlanceAppWidget()",
+        "AgentPureWhiteWidgets": (
+            "class AgentStatusWhiteGlanceWidget : GlanceAppWidget()",
+            "class AgentCompactWhiteGlanceWidget : GlanceAppWidget()",
+            "class AgentMiniWhiteWidgetProvider : AppWidgetProvider()",
+            "class AgentStripWhiteWidgetProvider : AppWidgetProvider()",
+            "object LegacyWidgetRetirement",
+            "fun shouldDisableLegacyWidgetProvider(",
+        ),
+        "MonitorApplication": "LegacyWidgetRetirement.reconcile(",
         "MonitorForegroundService": "onTimeout(",
-        "MonitorRuntime": "widget.update(app, id)",
+        "MonitorRuntime": "refreshAllMonitorWidgets(",
+        "WidgetModels": (
+            "widget.update(app, id)", "AgentMiniWidgetProvider.refreshAll", "AgentStripWidgetProvider.refreshAll",
+            "AgentMiniWhiteWidgetProvider.refreshAll", "AgentStripWhiteWidgetProvider.refreshAll",
+            "fun buildWidgetProjectGroups(",
+        ),
+        "WidgetContent": ("STANDARD_WIDGET_2ROW_HEIGHT_DP", "STANDARD_WIDGET_3ROW_HEIGHT_DP", "resolveWidgetCardHeightDp("),
+        "WidgetSingleRowPolicy": ("fun planMini2x1(", "fun planStrip4x1("),
+        "WidgetSingleRowRenderer": ("fun renderMini2x1(", "fun renderStrip4x1("),
+        "AgentMiniWidgetProvider": ("class AgentMiniWidgetProvider : AppWidgetProvider()", "fun refreshAll("),
+        "AgentStripWidgetProvider": ("class AgentStripWidgetProvider : AppWidgetProvider()", "fun refreshAll("),
         "RelayStreamClient": "after_cursor",
         "MainActivity": ("setContent", "AttentionScreen(", "DiagnosticsRoute(", "DiagnosticsScreen(", "PreviewOverlay(",
                          "slideInHorizontally(", "slideOutHorizontally("),
@@ -89,38 +112,15 @@ def check_structure():
         "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "CAMERA",
     )}, "Unexpected Android permission set")
     service = manifest.find("application/service")
-    check(
-        service is not None and service.get(NS + "exported") == "false"
-        and service.get(NS + "foregroundServiceType") == "dataSync"
-        and service.get(NS + "name") == ".MonitorForegroundService",
-        "Incorrect foreground service declaration",
-    )
-    for receiver, widget, provider, rows, height in (
-        ("AgentStatusWidgetReceiver", "AgentStatusGlanceWidget", "agent_status_widget_info", "3", "154dp"),
-        ("AgentCompactWidgetReceiver", "AgentCompactGlanceWidget", "agent_compact_widget_info", "2", "108dp"),
-    ):
-        matches = manifest.findall(f"application/receiver[@{NS}name='.{receiver}']")
-        check(len(matches) == 1, f"Expected one {receiver}")
-        declaration = matches[0]
-        check(declaration.get(NS + "exported") == "false", f"{receiver} must be package-private")
-        check(declaration.find(f"intent-filter/action[@{NS}name='android.appwidget.action.APPWIDGET_UPDATE']")
-              is not None, f"{receiver} lacks the widget update action")
-        metadata = declaration.findall(f"meta-data[@{NS}name='android.appwidget.provider']")
-        check(len(metadata) == 1 and metadata[0].get(NS + "resource") == f"@xml/{provider}",
-              f"{receiver} must reference {provider}")
-        source = (KOTLIN / f"{receiver}.kt").read_text(encoding="utf-8")
-        check(f"class {receiver} : GlanceAppWidgetReceiver()" in source
-              and f"glanceAppWidget = {widget}()" in source, f"Incorrect {receiver} implementation")
-        info = ElementTree.parse(SOURCE / f"res/xml/{provider}.xml").getroot()
-        check(info.tag == "appwidget-provider", f"Invalid {provider} root")
-        for attr, value in {
-            "targetCellWidth": "4", "targetCellHeight": rows, "minWidth": "250dp", "minHeight": height,
-            "minResizeWidth": "250dp", "minResizeHeight": height, "updatePeriodMillis": "0",
-            "initialLayout": "@layout/widget_loading", "resizeMode": "horizontal|vertical", "widgetCategory": "home_screen",
-        }.items():
-            check(info.get(NS + attr) == value, f"{provider} requires {attr}={value}")
+    check(service is not None and service.get(NS + "exported") == "false"
+          and service.get(NS + "foregroundServiceType") == "dataSync"
+          and service.get(NS + "name") == ".MonitorForegroundService", "Incorrect foreground service declaration")
+
+    check_widget_structure(manifest, SOURCE, KOTLIN, NS, check)
+
     test_source = ANDROID / "app/src/test/java/dev/agentmonitor"
-    for name in ("SnapshotStoreTest", "UiAppearanceAndSampleTest", "UiV2ModelTest", "SampleSessionTest"):
+    for name in ("WidgetPaletteContrastTest", "SnapshotStoreTest", "UiAppearanceAndSampleTest",
+                 "UiV2ModelTest", "SampleSessionTest", "WidgetSingleRowPolicyTest"):
         check((test_source / f"{name}.kt").is_file(), f"Missing JVM tests in {name}")
     print("Android source/Gradle/Manifest/widget structure: OK (static check)")
 
@@ -142,7 +142,6 @@ def fixture_events(path):
 async def loopback_relay():
     app = create_app(":memory:", collector_token=COLLECTOR, viewer_tokens=[VIEWER],
                      normal_coalesce_seconds=WINDOW)
-    # Hold the ephemeral port through Uvicorn startup to avoid a bind race.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]

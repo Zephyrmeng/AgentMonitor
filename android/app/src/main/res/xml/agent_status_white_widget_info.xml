@@ -1,0 +1,16 @@
+<!-- Legacy v13 pure-white comparison 4x3 provider: hidden from picker, keeps existing instances alive. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp"
+    android:minHeight="154dp"
+    android:minResizeWidth="250dp"
+    android:minResizeHeight="154dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:initialLayout="@layout/widget_loading"
+    android:previewImage="@drawable/widget_preview_img_4x3"
+    android:previewLayout="@layout/widget_preview_4x3"
+    android:updatePeriodMillis="0"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:widgetFeatures="hide_from_picker"
+    android:description="@string/widget_board_white_description" />

@@ -260,7 +260,6 @@ private fun SettingsStatusDisplayCard(
 ) {
     val trigger by appearance.liveUpdateTrigger.collectAsStateWithLifecycle()
     val widgetShowCounts by appearance.widgetShowCounts.collectAsStateWithLifecycle()
-    val widgetBackdrop by appearance.widgetBackdropStyle.collectAsStateWithLifecycle()
     V3GroupedCard {
         Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("超级岛触发时机", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
@@ -270,7 +269,7 @@ private fun SettingsStatusDisplayCard(
         SettingsLiveUpdatePermissionRow(runtime, settingsUnavailable, onOpenPermission)
         SettingsGroupDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            WidgetDisplaySettings(widgetShowCounts, widgetBackdrop, appearance)
+            WidgetDisplaySettings(widgetShowCounts, appearance)
         }
     }
 }

@@ -2,22 +2,20 @@ package dev.agentmonitor
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
-import androidx.glance.action.clickable
-import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxHeight
@@ -25,96 +23,48 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
-import java.time.Duration
+import kotlin.math.ceil
 
-internal fun resolveWidgetBackdropRes(style: WidgetBackdropStyle, surface: WidgetSurfaceStyle): Int =
-    if (surface == WidgetSurfaceStyle.SOFT_GLASS_STATIC && style == WidgetBackdropStyle.CLEAR) {
-        R.drawable.widget_clear_bg
-    } else surface.backgroundRes
-
-internal data class WidgetTaskRow(val run: MonitorRun, val state: WorkState = run.workState)
-
-internal fun selectWidgetRows(snapshot: MonitorSnapshot?, maxRows: Int): List<WidgetTaskRow> {
-    if (snapshot == null || maxRows <= 0) return emptyList()
-
-    val runs = snapshot.runs.associateBy { it.runId }
-    val generated = DisplayMapper.instant(snapshot.generatedAt)
-    val recentStart = generated?.minus(Duration.ofHours(24))
-    val rows = sequence {
-        for (pending in DisplayMapper.pending(snapshot.pendingItems)) {
-            runs[pending.runId]?.let { yield(WidgetTaskRow(it, pending.workState)) }
-        }
-        for (state in listOf(WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY,
-            WorkState.FAILED, WorkState.RUNNING)) {
-            yieldAll(snapshot.runs.asSequence().filter { it.workState == state }.map { WidgetTaskRow(it) })
-        }
-        if (generated != null && recentStart != null) {
-            val ended = setOf(WorkState.TURN_ENDED, WorkState.COMPLETED, WorkState.CANCELLED)
-            yieldAll(snapshot.runs.asSequence()
-                .filter { it.workState in ended }
-                .mapNotNull { run -> DisplayMapper.instant(run.stateObservedAt)?.let { it to run } }
-                .filter { (observed, _) -> observed in recentStart..generated }
-                .sortedByDescending { (observed, _) -> observed }
-                .map { (_, run) -> WidgetTaskRow(run) })
-        }
-    }
-    return rows.distinctBy { it.run.runId }.take(maxRows).toList()
-}
-
-internal enum class WidgetFormat { BOARD, COMPACT }
-
-private fun widgetText(size: Int, color: Int, bold: Boolean = false) = TextStyle(
-    fontSize = size.sp,
-    color = ColorProvider(color),
+private fun widgetText(size: Float, color: Int, bold: Boolean = false) = TextStyle(
+    fontSize = size.sp, color = ColorProvider(color),
     fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
 )
 
-private data class WidgetStatus(
-    val snapshot: MonitorSnapshot?,
-    val link: LinkHealth,
-    val isSample: Boolean,
-    val backgroundRes: Int,
-    val showCounts: Boolean,
-    val fontScale: Float,
-    val connection: ConnectionStatus?,
-)
+internal const val STANDARD_WIDGET_2ROW_HEIGHT_DP = 158f
+internal const val STANDARD_WIDGET_3ROW_HEIGHT_DP = 254f
 
-@Composable
-private fun widgetStatus(context: Context): WidgetStatus {
-    val monitor = context.monitor
-    val sample by monitor.appearance.sampleBundle.collectAsState()
-    val current by monitor.store.current.collectAsState()
-    val transport by monitor.connection.collectAsState()
-    val phase by monitor.phase.collectAsState()
-    val mode by monitor.appearance.effectiveEffectMode.collectAsState()
-    val style by monitor.appearance.widgetBackdropStyle.collectAsState()
-    val showCounts by monitor.appearance.widgetShowCounts.collectAsState()
-    val version by monitor.widgetRefreshVersion.collectAsState()
-    val signals = remember(context, version) {
-        readWidgetSystemSignals(context, lastKnownCrossWindowBlur = monitor.lastKnownCrossWindowBlur.value)
+internal fun resolveWidgetCardHeightDp(format: WidgetFormat, hostHeightDp: Float): Float = when (format) {
+    WidgetFormat.COMPACT -> when {
+        hostHeightDp in (STANDARD_WIDGET_2ROW_HEIGHT_DP + 1f)..205f -> STANDARD_WIDGET_2ROW_HEIGHT_DP
+        hostHeightDp in (STANDARD_WIDGET_3ROW_HEIGHT_DP + 1f)..300f -> STANDARD_WIDGET_3ROW_HEIGHT_DP
+        else -> hostHeightDp
     }
-    val display = sample.display(current, transport)
-    val snapshot = display.received?.snapshot
-    return WidgetStatus(
-        snapshot, DisplayMapper.link(display.transport, snapshot), sample != null,
-        resolveWidgetBackdropRes(style, resolveWidgetBackground(mode, signals)),
-        showCounts, context.resources.configuration.fontScale,
-        if (sample == null) ConnectionStatus(phase, current?.receivedAt) else null,
-    )
+    WidgetFormat.BOARD -> when {
+        hostHeightDp in (STANDARD_WIDGET_3ROW_HEIGHT_DP + 1f)..300f -> STANDARD_WIDGET_3ROW_HEIGHT_DP
+        hostHeightDp in (STANDARD_WIDGET_2ROW_HEIGHT_DP + 1f)..205f -> STANDARD_WIDGET_2ROW_HEIGHT_DP
+        else -> hostHeightDp
+    }
+    else -> hostHeightDp
 }
 
 @Composable
-internal fun MonitorWidgetContent(context: Context, format: WidgetFormat) {
-    val status = widgetStatus(context)
+internal fun MonitorWidgetContent(
+    context: Context,
+    format: WidgetFormat,
+    forcedBackdrop: WidgetBackdropStyle? = null,
+) {
+    val status = widgetStatus(context, forcedBackdrop)
     val size = LocalSize.current
     val density = context.resources.displayMetrics.density
-    val metrics = WidgetMetrics(size.width.value, size.height.value, status.fontScale, status.showCounts, density)
+    val cardHeightDp = resolveWidgetCardHeightDp(format, size.height.value)
+    val metrics = WidgetMetrics(size.width.value, cardHeightDp, status.fontScale, status.showCounts, density)
     val offline = status.connection?.takeIf { it.phase != ConnectionPhase.CONNECTED }
     val banner = offline?.let(::offlineWidgetBanner)
     val online = offline == null && status.link == LinkHealth.ONLINE
@@ -122,8 +72,9 @@ internal fun MonitorWidgetContent(context: Context, format: WidgetFormat) {
     val times = banner?.times ?: widgetTimes(status.snapshot)
     val badge = banner?.badge ?: resolveWidgetBadge(status.snapshot, status.link)
     val route = if (offline?.phase == ConnectionPhase.STOPPED_TIMEOUT) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview
-    val header = remember(metrics, format, health, times, badge, context) {
-        planWidgetHeader(metrics, format, health, online, times, badge.label, widgetTextMeasurer(context))
+    val measure = remember(context) { widgetTextMeasurer(context) }
+    val header = remember(metrics, format, health, online, times, badge, measure) {
+        planWidgetHeader(metrics, format, health, online, times, badge.label, measure)
     }
     val plan = WidgetLayoutPolicy.plan(metrics, format, header)
     val tasks = remember(status.snapshot, status.link, plan, java.time.ZoneId.systemDefault()) {
@@ -131,103 +82,72 @@ internal fun MonitorWidgetContent(context: Context, format: WidgetFormat) {
     }
     val sectionGap = GlanceModifier.height(plan.sectionGapDp.dp)
     val showOverview = plan.overviewMode != OverviewMode.NONE
-    Column(
-        GlanceModifier.fillMaxSize().background(ImageProvider(status.backgroundRes))
-            .open(context, route)
-            .padding(horizontal = plan.horizontalPaddingDp.dp, vertical = plan.verticalPaddingDp.dp),
-    ) {
-        WidgetHeader(context, header, density, health, online, times, badge)
-        if (showOverview && format == WidgetFormat.BOARD) {
-            Spacer(sectionGap)
-            WidgetOverview(context, status.snapshot, plan)
+    val trayBgRes = status.metricBgColorRes
+    Box(GlanceModifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Column(
+            GlanceModifier.fillMaxWidth().height(cardHeightDp.dp)
+                .background(ImageProvider(status.backgroundRes))
+                .open(context, route)
+                .padding(horizontal = plan.horizontalPaddingDp.dp, vertical = plan.verticalPaddingDp.dp),
+        ) {
+            WidgetHeader(context, header, density, health, online, times, badge)
+            if (showOverview && format == WidgetFormat.BOARD) {
+                Spacer(sectionGap)
+                WidgetOverview(context, status.snapshot, plan, size.width.value, status.fontScale, trayBgRes)
+            }
+            if (tasks.emptyReason != WidgetEmptyReason.SPACE_LIMITED) {
+                Spacer(sectionGap)
+                WidgetTasks(
+                    context, status.isSample, online, offline, tasks, plan, format, metrics, measure, trayBgRes,
+                )
+            }
+            if (showOverview && format == WidgetFormat.COMPACT) {
+                Spacer(sectionGap)
+                WidgetOverview(context, status.snapshot, plan, size.width.value, status.fontScale, trayBgRes)
+            }
+            Spacer(GlanceModifier.defaultWeight())
         }
-        if (tasks.emptyReason != WidgetEmptyReason.SPACE_LIMITED) {
-            Spacer(sectionGap)
-            WidgetTasks(context, status.isSample, tasks, plan, format, status.fontScale)
-        }
-        if (showOverview && format == WidgetFormat.COMPACT) {
-            Spacer(sectionGap)
-            WidgetOverview(context, status.snapshot, plan)
-        }
-        Spacer(GlanceModifier.defaultWeight())
     }
 }
-
-internal data class OfflineWidgetBanner(val health: String, val times: WidgetTimes, val badge: WidgetBadge)
-
-internal fun offlineWidgetBanner(status: ConnectionStatus): OfflineWidgetBanner {
-    val resume = status.phase == ConnectionPhase.STOPPED_TIMEOUT
-    val label = when {
-        resume && status.stale -> "已过期 · 恢复"
-        resume -> "恢复监控"
-        status.stale -> "数据已过期"
-        else -> "打开应用"
-    }
-    return OfflineWidgetBanner(
-        status.phase.badge,
-        WidgetTimes(DisplayMapper.displayMinutes(status.lastVerifiedAt?.toString()), "—", sameMinute = true, verified = true),
-        WidgetBadge(label, R.color.stale, if (resume) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview),
-    )
-}
-
-internal fun GlanceModifier.open(context: Context, route: MonitorRoute): GlanceModifier =
-    clickable(actionStartActivity(route.toIntent(context)))
 
 private data class WidgetMetric(
-    val label: String,
-    val count: Int?,
-    val accent: Int,
-    val route: MonitorRoute = MonitorRoute.Overview,
+    val label: String, val count: Int?, val accent: Int, val route: MonitorRoute = MonitorRoute.Overview,
 ) {
-    private val active = (count ?: 0) > 0
     val value = count?.toString() ?: "—"
-    val valueColor = if (active) accent else R.color.text_secondary
-}
-
-internal fun widgetOverviewCounts(snapshot: MonitorSnapshot?): Triple<Int?, Int?, Int?> {
-    val counts = snapshot?.let(::effectiveSnapshotCounts)
-    return Triple(counts?.running, counts?.failed, snapshot?.summary?.recentEndedCount)
+    val valueColor = if ((count ?: 0) > 0) accent else R.color.text_secondary
 }
 
 @Composable
-private fun WidgetOverview(context: Context, snapshot: MonitorSnapshot?, plan: WidgetLayoutPlan) {
+private fun WidgetOverview(
+    context: Context, snapshot: MonitorSnapshot?, plan: WidgetLayoutPlan, widgetWidthDp: Float, fontScale: Float,
+    trayBgRes: Int,
+) {
     val (runningCount, failedCount, endedCount) = widgetOverviewCounts(snapshot)
     val deck = plan.overviewMode == OverviewMode.SEGMENTED_DECK
+    val endedLabel = if (widgetWidthDp < 270f || fontScale > 1.15f) "结束" else "最近结束"
     val metrics = listOf(
         WidgetMetric("运行", runningCount, R.color.running),
-        WidgetMetric(
-            "失败", failedCount, R.color.failed,
-            if ((failedCount ?: 0) > 0) MonitorRoute.Attention else MonitorRoute.Overview,
-        ),
-        WidgetMetric(if (deck) "最近结束" else "结束", endedCount, R.color.ended),
+        WidgetMetric("失败", failedCount, R.color.failed, if ((failedCount ?: 0) > 0) MonitorRoute.Attention else MonitorRoute.Overview),
+        WidgetMetric(endedLabel, endedCount, R.color.ended),
     )
-    val valueSize = if (deck) 15 else 13
-    val labelSize = 11
-    val dividerHeight = if (deck) 16.dp else 12.dp
+    val valueSize = if (deck) 14f else 12.5f
+    val dividerHeight = if (deck) 14.dp else 12.dp
     Row(
         GlanceModifier.fillMaxWidth().height(plan.overviewHeightDp.dp)
-            .background(ColorProvider(R.color.widget_metric_bg))
-            .cornerRadius(plan.overviewCornerRadiusDp.dp),
+            .background(ColorProvider(trayBgRes)).cornerRadius(plan.overviewCornerRadiusDp.dp),
         verticalAlignment = Alignment.Vertical.CenterVertically,
     ) {
         for ((index, metric) in metrics.withIndex()) {
             if (index > 0) {
-                Spacer(
-                    GlanceModifier.width(1.dp).height(dividerHeight)
-                        .background(ColorProvider(R.color.widget_row_divider)),
-                )
+                Spacer(GlanceModifier.width(1.dp).height(dividerHeight).background(ColorProvider(R.color.widget_row_divider)))
             }
-            Box(
-                GlanceModifier.defaultWeight().fillMaxHeight().open(context, metric.route),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(GlanceModifier.defaultWeight().fillMaxHeight().open(context, metric.route), contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.Vertical.CenterVertically) {
-                    Text(metric.label, style = widgetText(labelSize, R.color.text_secondary), maxLines = 1)
+                    Text(metric.label, style = widgetText(11f, R.color.text_secondary), maxLines = 1)
                     Spacer(GlanceModifier.width(if (deck) 5.dp else 4.dp))
                     Text(
                         metric.value,
-                        style = widgetText(valueSize, metric.valueColor, bold = true)
-                            .copy(fontFamily = FontFamily.Monospace),
+                        style = widgetText(valueSize, metric.valueColor, bold = true).copy(fontFamily = FontFamily.Monospace),
                         maxLines = 1,
                     )
                 }
@@ -238,46 +158,70 @@ private fun WidgetOverview(context: Context, snapshot: MonitorSnapshot?, plan: W
 
 @Composable
 private fun WidgetTasks(
-    context: Context,
-    sample: Boolean,
-    tasks: WidgetTaskSection,
-    plan: WidgetLayoutPlan,
-    format: WidgetFormat,
-    fontScale: Float,
+    context: Context, sample: Boolean, online: Boolean, offline: ConnectionStatus?,
+    tasks: WidgetTaskSection, plan: WidgetLayoutPlan, format: WidgetFormat,
+    metrics: WidgetMetrics, measure: MeasureWidgetText, trayBgRes: Int,
 ) {
     val compact = format == WidgetFormat.COMPACT
-    val width = LocalSize.current.width.value
-    val padding = plan.horizontalPaddingDp.toFloat()
-    val timeWidth = widgetTimeColumnWidthDp(width, padding, fontScale, compact).dp
+    val width = metrics.widthDp
+    val timeWidthDp = widgetTimeColumnWidthDp(width, plan.horizontalPaddingDp.toFloat(), metrics.fontScale, compact)
+    val timeWidth = timeWidthDp.dp
+    val chromeDp = if (compact) COMPACT_ROW_CHROME_DP else BOARD_ROW_CHROME_DP
+    val titleSlotPx = (metrics.innerWidthPx(format) - (chromeDp * metrics.density).toInt() - (timeWidthDp * metrics.density).toInt())
+        .coerceAtLeast(0)
+    val showDualLine = plan.showSecondLine || (compact && plan.rowHeightDp >= ceil(30f * metrics.fontScale).toInt())
     Column(
         GlanceModifier.fillMaxWidth()
-            .background(ColorProvider(R.color.widget_metric_bg))
-            .cornerRadius(14.dp)
-            .padding(vertical = plan.listVerticalInsetDp.dp),
+            .background(ColorProvider(trayBgRes))
+            .cornerRadius(if (compact) 12.dp else 14.dp)
+            .padding(horizontal = 4.dp, vertical = plan.listVerticalInsetDp.dp),
     ) {
-        tasks.emptyReason?.label?.let { label ->
-            Box(
-                GlanceModifier.fillMaxWidth().height(plan.rowHeightDp.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label, style = widgetText(if (compact) 11 else 12, R.color.text_secondary), maxLines = 1)
-            }
-        }
+        tasks.emptyReason?.let { WidgetEmptyState(it, online, offline, plan.rowHeightDp, compact, width) }
         for ((index, row) in tasks.rows.withIndex()) {
             if (index > 0) {
-                Box(
-                    GlanceModifier.fillMaxWidth().height(plan.rowGapDp.dp)
-                        .padding(start = 18.dp, end = 10.dp),
-                ) {
-                    Spacer(
-                        GlanceModifier.fillMaxWidth().height(1.dp)
-                            .background(ColorProvider(R.color.widget_row_divider)),
-                    )
+                val adjacentUrgent = widgetUrgentRowBgColorRes(row.state) != null ||
+                    widgetUrgentRowBgColorRes(tasks.rows[index - 1].state) != null
+                if (adjacentUrgent) {
+                    Spacer(GlanceModifier.height(plan.rowGapDp.dp))
+                } else {
+                    Box(
+                        GlanceModifier.fillMaxWidth().height(plan.rowGapDp.dp)
+                            .padding(start = if (compact) 35.dp else 44.dp, end = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Spacer(GlanceModifier.fillMaxWidth().height(1.dp).background(ColorProvider(R.color.widget_row_divider)))
+                    }
                 }
             }
-            val secondLine = row.secondLine.takeIf { plan.showSecondLine }
-            WidgetTaskLine(context, row, sample, secondLine, plan, compact, timeWidth)
+            WidgetTaskLine(context, row, sample, showDualLine, plan, compact, timeWidth, titleSlotPx, metrics.density, measure)
         }
+    }
+}
+
+@Composable
+private fun WidgetEmptyState(
+    reason: WidgetEmptyReason, online: Boolean, offline: ConnectionStatus?,
+    rowHeightDp: Int, compact: Boolean, widgetWidthDp: Float,
+) {
+    val label = when (reason) {
+        WidgetEmptyReason.ALL_IDLE -> if (compact && widgetWidthDp < 310f) "当前空闲" else "当前无活跃对话 · 全部空闲"
+        WidgetEmptyReason.OFFLINE_NO_CACHE ->
+            if (offline?.phase == ConnectionPhase.STOPPED_TIMEOUT) "监控已暂停 · 点击恢复" else reason.label
+        else -> reason.label
+    } ?: return
+    val idleOnline = online && reason == WidgetEmptyReason.ALL_IDLE
+    val haloBoxSize = (if (rowHeightDp >= 30) 34 else 28).coerceAtMost(rowHeightDp)
+    Row(
+        GlanceModifier.fillMaxWidth().height(rowHeightDp.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.Vertical.CenterVertically,
+        horizontalAlignment = Alignment.Horizontal.CenterHorizontally,
+    ) {
+        Image(
+            ImageProvider(widgetSystemIconRes(idleOnline)), contentDescription = null,
+            modifier = GlanceModifier.size(haloBoxSize.dp), contentScale = ContentScale.Fit,
+        )
+        Spacer(GlanceModifier.width(4.dp))
+        Text(label, style = widgetText(if (compact) 11.5f else 12f, R.color.text_secondary), maxLines = 1)
     }
 }
 
@@ -288,22 +232,57 @@ private fun widgetTaskLabel(state: WorkState): String = when (state) {
     else -> DisplayMapper.work(state)
 }
 
-private fun widgetUrgentPrefix(state: WorkState): String? = when (state) {
-    WorkState.APPROVAL_REQUESTED -> "[待批]"
-    WorkState.AWAITING_REPLY -> "[待答]"
-    WorkState.FAILED -> "[失败]"
+private fun String.shortWidgetLabel(maxUnits: Int): String {
+    var units = 0
+    var index = 0
+    while (index < length) {
+        val cp = codePointAt(index)
+        val width = if (cp > 0xFF) 2 else 1
+        if (units + width > maxUnits) {
+            return if (index == 0) substring(0, Character.charCount(cp)) + "…" else substring(0, index) + "…"
+        }
+        units += width
+        index += Character.charCount(cp)
+    }
+    return this
+}
+
+private fun singleLineTrailingLabel(projectName: String, disambiguationTag: String?): String? {
+    val cleanProject = projectName.trim()
+    val cleanTag = disambiguationTag?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        cleanTag == null -> cleanProject.takeIf { it.isNotEmpty() }?.shortWidgetLabel(13)
+        cleanProject.isEmpty() -> cleanTag.shortWidgetLabel(12)
+        visualTitleKey(cleanTag) == visualTitleKey(cleanProject) -> cleanProject.shortWidgetLabel(13)
+        else -> "${cleanProject.shortWidgetLabel(8)} ${cleanTag.shortWidgetLabel(8)}"
+    }
+}
+
+private fun widgetInlineStateTag(state: WorkState): String? = when (state) {
+    WorkState.APPROVAL_REQUESTED -> "▲待批"
+    WorkState.AWAITING_REPLY -> "▲待答"
+    WorkState.FAILED -> "✕失败"
     else -> null
+}
+
+internal fun shouldWeightInlineTitle(titlePx: Int, trailingPx: Int, availableSlotPx: Int): Boolean =
+    trailingPx <= 0 || titlePx + trailingPx > availableSlotPx
+
+@Composable
+private fun WidgetAgentHaloIcon(brand: WidgetAgentBrand, boxSizeDp: Int) {
+    Image(
+        ImageProvider(brand.iconRes),
+        contentDescription = brand.label,
+        modifier = GlanceModifier.size(boxSizeDp.dp),
+        contentScale = ContentScale.Fit,
+    )
 }
 
 @Composable
 private fun WidgetTaskLine(
-    context: Context,
-    row: WidgetDisplayRow,
-    sample: Boolean,
-    secondLine: String?,
-    plan: WidgetLayoutPlan,
-    compact: Boolean,
-    timeWidth: Dp,
+    context: Context, row: WidgetDisplayRow, sample: Boolean, showDualLine: Boolean,
+    plan: WidgetLayoutPlan, compact: Boolean, timeWidth: Dp, titleSlotPx: Int, density: Float,
+    measure: MeasureWidgetText,
 ) {
     val color = when (row.state) {
         WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> R.color.attention
@@ -312,75 +291,82 @@ private fun WidgetTaskLine(
         WorkState.TURN_ENDED, WorkState.COMPLETED -> R.color.ended
         else -> R.color.stale
     }
-    val urgentBackground = when (row.state) {
-        WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> R.color.attention_soft
-        WorkState.FAILED -> R.color.failed_soft
-        else -> null
-    }
+    val urgentBackground = widgetUrgentRowBgColorRes(row.state)
     val route = if (!sample) row.route else when (row.state) {
         WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY, WorkState.FAILED -> MonitorRoute.Attention
         else -> MonitorRoute.Overview
     }
-    val markerColor = when (row.state) {
-        WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> R.color.widget_attention_marker
-        WorkState.FAILED -> R.color.widget_failed_marker
-        WorkState.RUNNING -> R.color.widget_running_marker
-        else -> color
+    // Halo WebP canvas ratio is 64/40 (1.6x): 40dp box -> 25dp visual bare glyph, 32dp -> 20dp.
+    val haloBoxSize = when {
+        !compact && showDualLine -> 40
+        !compact || showDualLine -> 35
+        else -> 32
+    }.coerceAtMost(plan.rowHeightDp)
+    val tightDual = compact && showDualLine && plan.rowHeightDp < 34
+    val titleSize = when {
+        !compact -> 12.5f
+        tightDual -> 11.5f
+        showDualLine -> 12f
+        else -> 11.5f
     }
-    val railHeight = (plan.rowHeightDp - if (compact) 12 else 14).coerceAtLeast(12).dp
+    val subSize = if (tightDual) 10f else 11f
+    val projectText = row.projectName.ifBlank { row.secondLine }
     var rowModifier = GlanceModifier.fillMaxWidth().height(plan.rowHeightDp.dp)
     if (urgentBackground != null) {
-        rowModifier = rowModifier.background(ColorProvider(urgentBackground)).cornerRadius(10.dp)
+        rowModifier = rowModifier.background(ColorProvider(urgentBackground)).cornerRadius(if (compact) 9.dp else 10.dp)
     }
     Row(
-        rowModifier.open(context, route).padding(start = 8.dp, end = 10.dp),
+        rowModifier.open(context, route).padding(start = 1.dp, end = if (compact) 7.dp else 8.dp),
         verticalAlignment = Alignment.Vertical.CenterVertically,
     ) {
-        Spacer(
-            GlanceModifier.width(3.dp).height(railHeight)
-                .background(ColorProvider(markerColor)).cornerRadius(2.dp),
-        )
-        Spacer(GlanceModifier.width(if (compact) 7.dp else 8.dp))
-        if (compact) {
-            Text(
-                DisplayMapper.workSymbol(row.state),
-                style = widgetText(11, color, bold = true),
-                maxLines = 1,
-            )
-            Spacer(GlanceModifier.width(5.dp))
-        }
+        WidgetAgentHaloIcon(row.brand, haloBoxSize)
+        Spacer(GlanceModifier.width(if (compact) 2.dp else 3.dp))
         Column(GlanceModifier.defaultWeight()) {
-            val titleStyle = widgetText(if (compact) 12 else 13, R.color.text_primary, bold = true)
-            val prefix = if (compact) widgetUrgentPrefix(row.state) else null
-            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
-                if (prefix != null) {
-                    Text(prefix, style = widgetText(12, color, bold = true), maxLines = 1)
-                    Spacer(GlanceModifier.width(4.dp))
-                }
-                if (row.disambiguationTag == null) {
-                    Text(row.title, GlanceModifier.defaultWeight(), style = titleStyle, maxLines = 1)
-                } else {
-                    Text(row.title, GlanceModifier.defaultWeight(), style = titleStyle, maxLines = 1)
-                    Text(
-                        " · ${row.disambiguationTag}",
-                        style = widgetText(10, R.color.text_secondary),
-                        maxLines = 1,
-                    )
-                }
-            }
-            if (secondLine != null) {
+            val titleStyle = widgetText(titleSize, R.color.text_primary, bold = true)
+            if (showDualLine) {
                 Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
-                    Text(
-                        "${DisplayMapper.workSymbol(row.state)} ${widgetTaskLabel(row.state)}",
-                        style = widgetText(11, color, bold = true),
-                        maxLines = 1,
-                    )
-                    Text(
-                        " · $secondLine",
-                        GlanceModifier.defaultWeight(),
-                        style = widgetText(11, R.color.text_secondary),
-                        maxLines = 1,
-                    )
+                    val tagText = row.disambiguationTag?.let { " · $it" }
+                    if (tagText == null) {
+                        Text(row.title, GlanceModifier.defaultWeight(), style = titleStyle, maxLines = 1)
+                    } else {
+                        val weightTitle = shouldWeightInlineTitle(
+                            measure(row.title, titleSize, true).width,
+                            measure(tagText, 10f, false).width,
+                            titleSlotPx,
+                        )
+                        Text(row.title, if (weightTitle) GlanceModifier.defaultWeight() else GlanceModifier, style = titleStyle, maxLines = 1)
+                        Text(tagText, style = widgetText(10f, R.color.text_secondary), maxLines = 1)
+                        if (!weightTitle) Spacer(GlanceModifier.defaultWeight())
+                    }
+                }
+                Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
+                    Text("${DisplayMapper.workSymbol(row.state)} ${widgetTaskLabel(row.state)}",
+                        style = widgetText(subSize, color, bold = true), maxLines = 1)
+                    Text(" · $projectText", GlanceModifier.defaultWeight(),
+                        style = widgetText(subSize, R.color.text_secondary), maxLines = 1)
+                }
+            } else {
+                val inlineTag = widgetInlineStateTag(row.state)
+                val trailingText = singleLineTrailingLabel(row.projectName, row.disambiguationTag)?.let { " · $it" }
+                Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
+                    var availSlotPx = titleSlotPx
+                    if (inlineTag != null) {
+                        Text(inlineTag, style = widgetText(11f, color, bold = true), maxLines = 1)
+                        Spacer(GlanceModifier.width(4.dp))
+                        availSlotPx = (availSlotPx - measure(inlineTag, 11f, true).width - (4f * density).toInt()).coerceAtLeast(0)
+                    }
+                    if (trailingText == null) {
+                        Text(row.title, GlanceModifier.defaultWeight(), style = titleStyle, maxLines = 1)
+                    } else {
+                        val weightTitle = shouldWeightInlineTitle(
+                            measure(row.title, titleSize, true).width,
+                            measure(trailingText, 10.5f, false).width,
+                            availSlotPx,
+                        )
+                        Text(row.title, if (weightTitle) GlanceModifier.defaultWeight() else GlanceModifier, style = titleStyle, maxLines = 1)
+                        Text(trailingText, style = widgetText(10.5f, R.color.text_secondary), maxLines = 1)
+                        if (!weightTitle) Spacer(GlanceModifier.defaultWeight())
+                    }
                 }
             }
         }
@@ -389,8 +375,7 @@ private fun WidgetTaskLine(
         Box(GlanceModifier.width(timeWidth), contentAlignment = Alignment.CenterEnd) {
             Text(
                 row.auxiliaryTime,
-                style = widgetText(11, timeColor, bold = urgentBackground != null)
-                    .copy(fontFamily = FontFamily.Monospace),
+                style = widgetText(11f, timeColor, bold = urgentBackground != null).copy(fontFamily = FontFamily.Monospace),
                 maxLines = 1,
             )
         }

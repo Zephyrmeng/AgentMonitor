@@ -20,18 +20,21 @@ internal open class LenientEnumSerializer<E : Enum<E>>(
     values: Array<E>,
     private val fallback: E,
     private val wireName: (E) -> String,
+    private val aliases: Map<String, E> = emptyMap(),
 ) : KSerializer<E> {
     private val byWire = values.associateBy(wireName)
     override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor(serialName, PrimitiveKind.STRING)
     override fun serialize(encoder: Encoder, value: E) = encoder.encodeString(wireName(value))
     override fun deserialize(decoder: Decoder): E {
-        if (decoder is JsonDecoder) {
+        val raw = if (decoder is JsonDecoder) {
             val primitive = decoder.decodeJsonElement() as? JsonPrimitive
                 ?: throw IllegalArgumentException("Expected string enum for $descriptor")
             require(primitive.isString) { "Expected string enum for $descriptor" }
-            return byWire[primitive.content] ?: fallback
+            primitive.content
+        } else {
+            decoder.decodeString()
         }
-        return byWire[decoder.decodeString()] ?: fallback
+        return byWire[raw] ?: aliases[raw] ?: fallback
     }
 }
 
@@ -80,11 +83,25 @@ enum class Source(internal val wireName: String) {
     @SerialName("codex_desktop") CODEX_DESKTOP("codex_desktop"),
     @SerialName("antigravity") ANTIGRAVITY("antigravity"),
     @SerialName("claude_code") CLAUDE_CODE("claude_code"),
+    @SerialName("workbuddy") WORKBUDDY("workbuddy"),
+    @SerialName("kimi_code") KIMI_CODE("kimi_code"),
+    @SerialName("zcode") ZCODE("zcode"),
+    @SerialName("qwen_code") QWEN_CODE("qwen_code"),
+    @SerialName("qoder") QODER("qoder"),
     @SerialName("unknown") UNKNOWN("unknown"),
 }
 
 internal object SourceSerializer : LenientEnumSerializer<Source>(
-    "dev.agentmonitor.Source", Source.entries.toTypedArray(), Source.UNKNOWN, Source::wireName,
+    "dev.agentmonitor.Source",
+    Source.entries.toTypedArray(),
+    Source.UNKNOWN,
+    Source::wireName,
+    aliases = mapOf(
+        "qcode" to Source.QWEN_CODE,
+        "qwen" to Source.QWEN_CODE,
+        "qoder_cli" to Source.QODER,
+        "qoder-cn" to Source.QODER,
+    ),
 )
 
 @Serializable(with = ToolErrorCodeSerializer::class)

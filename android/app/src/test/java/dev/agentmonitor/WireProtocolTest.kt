@@ -96,4 +96,33 @@ class WireProtocolTest {
             assertThrows(InitialEnvelopeMismatch::class.java) { WireProtocol.frame(mismatch) }
         }
     }
+
+    @Test
+    fun sourceSerializerDecodesNewFiveAgentsAndAliases() {
+        val cases = listOf(
+            "workbuddy" to Source.WORKBUDDY,
+            "kimi_code" to Source.KIMI_CODE,
+            "zcode" to Source.ZCODE,
+            "qwen_code" to Source.QWEN_CODE,
+            "qcode" to Source.QWEN_CODE,
+            "qwen" to Source.QWEN_CODE,
+            "qoder" to Source.QODER,
+            "qoder_cli" to Source.QODER,
+            "qoder-cn" to Source.QODER,
+            "future_unknown_agent" to Source.UNKNOWN,
+        )
+        for ((wire, expected) in cases) {
+            val raw = Raw.snapshot(1, 1).replace("\"source\":\"codex_cli\"", "\"source\":\"$wire\"")
+            val parsed = WireProtocol.snapshot(raw)
+            assertEquals("wire=$wire", expected, parsed.runs.single().source)
+        }
+        val encodedQwen = WireProtocol.encodeSnapshot(
+            WireProtocol.snapshot(Raw.snapshot(1, 1).replace("\"source\":\"codex_cli\"", "\"source\":\"qcode\"")),
+        )
+        assertEquals(true, encodedQwen.contains("\"source\":\"qwen_code\""))
+        val encodedQoder = WireProtocol.encodeSnapshot(
+            WireProtocol.snapshot(Raw.snapshot(1, 1).replace("\"source\":\"codex_cli\"", "\"source\":\"qoder_cli\"")),
+        )
+        assertEquals(true, encodedQoder.contains("\"source\":\"qoder\""))
+    }
 }

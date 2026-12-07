@@ -32,7 +32,7 @@ enum class EffectMode(val storageKey: String, val label: String) {
 }
 
 enum class WidgetBackdropStyle(val storageKey: String, val label: String) {
-    TRANSLUCENT("translucent", "通透"), CLEAR("clear", "清晰"),
+    PURE_WHITE("pure_white", "纯净实底"),
 }
 
 enum class OutcomeAlertLevel(val storageKey: String, val label: String) {
@@ -111,7 +111,7 @@ internal data class WidgetSystemSignals(
 )
 
 internal enum class WidgetSurfaceStyle(val backgroundRes: Int) {
-    SOFT_GLASS_STATIC(R.drawable.widget_translucent_bg),
+    SOFT_GLASS_STATIC(R.drawable.widget_pure_white_bg),
     LOW_EFFECT(R.drawable.widget_low_fx_bg),
 }
 
@@ -223,7 +223,7 @@ internal class AppearancePreferences(private val storage: AppearanceKeyValueStor
 
     var widgetBackdropStyle: WidgetBackdropStyle
         get() = storage.read("widget_backdrop_style").let { key ->
-            WidgetBackdropStyle.entries.firstOrNull { it.storageKey == key } ?: WidgetBackdropStyle.TRANSLUCENT
+            WidgetBackdropStyle.entries.firstOrNull { it.storageKey == key } ?: WidgetBackdropStyle.PURE_WHITE
         }
         set(value) = storage.write("widget_backdrop_style", value.storageKey)
 

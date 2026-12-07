@@ -451,24 +451,23 @@ class LiveUpdateTest {
             override fun read(key: String) = values[key]
             override fun write(key: String, value: String) { values[key] = value }
         }
-        var widgets = 0
-        var statuses = 0
+        var widgets = 0; var statuses = 0
         fun start() = AppearanceController(AppearancePreferences(store), { widgets++ }, {}, { statuses++ })
+        listOf("translucent", "clear", "unknown").forEach { key ->
+            values["widget_backdrop_style"] = key; assertEquals(WidgetBackdropStyle.PURE_WHITE, start().widgetBackdropStyle.value)
+        }
         val controller = start()
-        assertEquals(WidgetBackdropStyle.TRANSLUCENT, controller.widgetBackdropStyle.value)
-        assertTrue(controller.widgetShowCounts.value)
+        assertEquals(WidgetBackdropStyle.PURE_WHITE, controller.widgetBackdropStyle.value); assertTrue(controller.widgetShowCounts.value)
         assertEquals(OutcomeAlertLevel.SILENT, controller.turnEndedAlertLevel.value)
         assertEquals(OutcomeAlertLevel.SILENT, controller.taskCompletedAlertLevel.value)
         assertEquals(LiveUpdateTrigger.ALWAYS, controller.liveUpdateTrigger.value)
         assertEquals(LiveUpdateTextMode.ROTATE_SUMMARY, controller.liveUpdateTextMode.value)
         assertEquals(LiveUpdateRotateInterval.FIVE_SECONDS, controller.liveUpdateRotateInterval.value)
         assertEquals(LiveUpdateRotateInterval.FIVE_SECONDS, LiveUpdateRotateInterval.fromPref("unknown"))
-        for (interval in LiveUpdateRotateInterval.entries) {
-            assertEquals(interval, LiveUpdateRotateInterval.fromPref(interval.prefValue))
-        }
+        LiveUpdateRotateInterval.entries.forEach { assertEquals(it, LiveUpdateRotateInterval.fromPref(it.prefValue)) }
         controller.setSampleScenario(SampleScenario.RUNNING_ONLY)
         val before = widgets
-        controller.setWidgetBackdropStyle(WidgetBackdropStyle.CLEAR)
+        controller.setWidgetBackdropStyle(WidgetBackdropStyle.PURE_WHITE)
         controller.setWidgetShowCounts(false)
         controller.setTurnEndedAlertLevel(OutcomeAlertLevel.HIGH)
         controller.setTaskCompletedAlertLevel(OutcomeAlertLevel.OFF)
@@ -477,7 +476,7 @@ class LiveUpdateTest {
         controller.setLiveUpdateRotateInterval(LiveUpdateRotateInterval.THREE_SECONDS)
         assertEquals(before + 2, widgets)
         assertEquals(3, statuses)
-        val saved = mapOf("widget_backdrop_style" to "clear", "widget_show_counts" to "false",
+        val saved = mapOf("widget_backdrop_style" to "pure_white", "widget_show_counts" to "false",
             "alert_turn_ended" to "high", "alert_task_completed" to "off",
             "live_update_trigger" to "attention", "live_update_text_mode" to "focus",
             "live_update_rotate_interval" to "3s")
@@ -488,7 +487,7 @@ class LiveUpdateTest {
         assertEquals(saved, values)
         for (state in listOf(controller, start())) {
             assertNull(state.sampleBundle.value)
-            assertEquals(WidgetBackdropStyle.CLEAR, state.widgetBackdropStyle.value)
+            assertEquals(WidgetBackdropStyle.PURE_WHITE, state.widgetBackdropStyle.value)
             assertFalse(state.widgetShowCounts.value)
             assertEquals(OutcomeAlertLevel.HIGH, state.turnEndedAlertLevel.value)
             assertEquals(OutcomeAlertLevel.OFF, state.taskCompletedAlertLevel.value)

@@ -26,13 +26,16 @@ class OverviewV3Test {
         projectId: String = "p",
         projectName: String? = "AgentMonitor",
         parent: String? = null,
+        source: Source = Source.ANTIGRAVITY,
+        atSec: Long = 0,
     ) = base.runs.first().copy(
         runId = id,
+        source = source,
         projectId = projectId,
         projectName = projectName,
         parentRunId = parent,
         workState = state,
-        stateObservedAt = time(0),
+        stateObservedAt = time(atSec),
     )
 
     private fun pending(run: MonitorRun, state: WorkState, offsetSec: Long = -42) = PendingItem(
@@ -298,5 +301,136 @@ class OverviewV3Test {
             LiveUpdateNoticeKind.DISMISSED_SESSION,
             resolveOverviewLiveUpdateNotice(true, SampleScenario.NONE, LiveUpdateTrigger.ALWAYS, unsupported, dismissedSession),
         )
+    }
+
+    @Test
+    fun resolveProjectBrandsDeduplicatesCodexVariantsAndHandlesEmptyInput() {
+        assertEquals(emptyList<WidgetAgentBrand>(), resolveProjectBrands(emptyList()))
+        val members = listOf(
+            run("c1", WorkState.RUNNING, source = Source.CODEX_CLI, atSec = -20),
+            run("c2", WorkState.RUNNING, source = Source.CODEX_DESKTOP, atSec = -5),
+        )
+        assertEquals(listOf(WidgetAgentBrand.CODEX), resolveProjectBrands(members))
+    }
+
+    @Test
+    fun resolveProjectBrandsPrefersActiveRunsOverEndedHistory() {
+        val members = listOf(
+            run("codex-old", WorkState.COMPLETED, source = Source.CODEX_CLI, atSec = -2),
+            run("claude-old", WorkState.TURN_ENDED, source = Source.CLAUDE_CODE, atSec = -1),
+            run("ag-live", WorkState.RUNNING, source = Source.ANTIGRAVITY, atSec = -60),
+        )
+        assertEquals(listOf(WidgetAgentBrand.ANTIGRAVITY), resolveProjectBrands(members))
+    }
+
+    @Test
+    fun resolveProjectBrandsOrdersActiveBrandsByUrgencyThenObservedTimeWithKnownFirst() {
+        val urgent = listOf(
+            run("ag-run", WorkState.RUNNING, source = Source.ANTIGRAVITY, atSec = -1),
+            run("codex-wait", WorkState.APPROVAL_REQUESTED, source = Source.CODEX_CLI, atSec = -50),
+        )
+        assertEquals(listOf(WidgetAgentBrand.CODEX, WidgetAgentBrand.ANTIGRAVITY), resolveProjectBrands(urgent))
+
+        val fullPriority = listOf(
+            run("ag-run", WorkState.RUNNING, source = Source.ANTIGRAVITY, atSec = -1),
+            run("claude-fail", WorkState.FAILED, source = Source.CLAUDE_CODE, atSec = -10),
+            run("codex-reply", WorkState.AWAITING_REPLY, source = Source.CODEX_DESKTOP, atSec = -20),
+            run("unknown-approve", WorkState.APPROVAL_REQUESTED, source = Source.UNKNOWN, atSec = -30),
+        )
+        assertEquals(
+            listOf(WidgetAgentBrand.CODEX, WidgetAgentBrand.CLAUDE, WidgetAgentBrand.ANTIGRAVITY, WidgetAgentBrand.UNKNOWN),
+            resolveProjectBrands(fullPriority),
+        )
+
+        val sameTierByRecency = listOf(
+            run("ag-earlier", WorkState.RUNNING, source = Source.ANTIGRAVITY, atSec = -40),
+            run("claude-latest", WorkState.RUNNING, source = Source.CLAUDE_CODE, atSec = -5),
+            run("codex-mid", WorkState.RUNNING, source = Source.CODEX_CLI, atSec = -15),
+        )
+        assertEquals(
+            listOf(WidgetAgentBrand.CLAUDE, WidgetAgentBrand.CODEX, WidgetAgentBrand.ANTIGRAVITY),
+            resolveProjectBrands(sameTierByRecency),
+        )
+        assertEquals(
+            listOf(WidgetAgentBrand.UNKNOWN),
+            resolveProjectBrands(listOf(run("u1", WorkState.RUNNING, source = Source.UNKNOWN, atSec = -10))),
+        )
+    }
+
+    @Test
+    fun resolveProjectBrandsFallsBackToMostRecentEndedAndPopulatesTreeAndRunCardBrand() {
+        val endedMembers = listOf(
+            run("ag-oldest", WorkState.COMPLETED, source = Source.ANTIGRAVITY, atSec = -120),
+            run("codex-mid", WorkState.TURN_ENDED, source = Source.CODEX_CLI, atSec = -40),
+            run("codex-dup", WorkState.CANCELLED, source = Source.CODEX_DESKTOP, atSec = -10),
+            run("claude-mid", WorkState.COMPLETED, source = Source.CLAUDE_CODE, atSec = -25),
+            run("unknown-newest", WorkState.COMPLETED, source = Source.UNKNOWN, atSec = -1),
+        )
+        assertEquals(
+            listOf(WidgetAgentBrand.CODEX, WidgetAgentBrand.CLAUDE, WidgetAgentBrand.ANTIGRAVITY, WidgetAgentBrand.UNKNOWN),
+            resolveProjectBrands(endedMembers),
+        )
+
+        val project = MonitorProject("p", emptyList(), listOf(SessionGroup("s", endedMembers.map { it.runId })), "AgentMonitor")
+        val runsMap = endedMembers.associateBy { it.runId }
+        val tree = buildProjectTree(listOf(project), runsMap, emptySet())
+        val header = tree.first() as ProjectTreeRow.ProjectHeader
+        assertEquals(
+            listOf(WidgetAgentBrand.CODEX, WidgetAgentBrand.CLAUDE, WidgetAgentBrand.ANTIGRAVITY, WidgetAgentBrand.UNKNOWN),
+            header.brands,
+        )
+
+        val runRow = tree.filterIsInstance<ProjectTreeRow.RunItem>().first { it.run.runId == "codex-mid" }
+        val uiModel = buildOverviewRunUiModel(
+            row = runRow,
+            pending = null,
+            dataAsOf = time(0),
+            childCount = 0,
+            titles = SnapshotTitles(endedMembers, listOf(project)),
+            highlight = null,
+            today = today,
+            zoneId = local,
+        )
+        assertEquals(WidgetAgentBrand.CODEX, uiModel.brand)
+    }
+
+    @Test
+    fun newFiveAgentSourcesMapToDisplayNamesProjectBrandsAndRunUiModel() {
+        val newMembers = listOf(
+            run("wb", WorkState.APPROVAL_REQUESTED, source = Source.WORKBUDDY, atSec = -50),
+            run("km", WorkState.FAILED, source = Source.KIMI_CODE, atSec = -40),
+            run("zc", WorkState.RUNNING, source = Source.ZCODE, atSec = -30),
+            run("qw", WorkState.RUNNING, source = Source.QWEN_CODE, atSec = -20),
+            run("qd", WorkState.RUNNING, source = Source.QODER, atSec = -10),
+        )
+        assertEquals("WorkBuddy", DisplayMapper.source(Source.WORKBUDDY))
+        assertEquals("Kimi Code", DisplayMapper.source(Source.KIMI_CODE))
+        assertEquals("ZCode", DisplayMapper.source(Source.ZCODE))
+        assertEquals("Qwen Code", DisplayMapper.source(Source.QWEN_CODE))
+        assertEquals("Qoder", DisplayMapper.source(Source.QODER))
+        assertEquals(
+            listOf(
+                WidgetAgentBrand.WORKBUDDY, WidgetAgentBrand.KIMI_CODE,
+                WidgetAgentBrand.QODER, WidgetAgentBrand.QWEN_CODE, WidgetAgentBrand.ZCODE,
+            ),
+            resolveProjectBrands(newMembers),
+        )
+        val project = MonitorProject("p", emptyList(), listOf(SessionGroup("s", newMembers.map { it.runId })), "AgentMonitor")
+        val tree = buildProjectTree(listOf(project), newMembers.associateBy { it.runId }, emptySet())
+        val qwenItem = tree.filterIsInstance<ProjectTreeRow.RunItem>().first { it.run.runId == "qw" }
+        val qwenModel = buildOverviewRunUiModel(
+            row = qwenItem, pending = null, dataAsOf = time(0), childCount = 0,
+            titles = SnapshotTitles(newMembers, listOf(project)), highlight = null, today = today, zoneId = local,
+        )
+        assertEquals("Qwen Code", qwenModel.sourceLabel)
+        assertEquals(WidgetAgentBrand.QWEN_CODE, qwenModel.brand)
+        val qoderItem = tree.filterIsInstance<ProjectTreeRow.RunItem>().first { it.run.runId == "qd" }
+        val qoderModel = buildOverviewRunUiModel(
+            row = qoderItem, pending = null, dataAsOf = time(0), childCount = 0,
+            titles = SnapshotTitles(newMembers, listOf(project)), highlight = null, today = today, zoneId = local,
+        )
+        assertEquals("Qoder", qoderModel.sourceLabel)
+        assertEquals(WidgetAgentBrand.QODER, qoderModel.brand)
+        assertEquals(WidgetAgentBrand.entries.size, WidgetAgentBrand.entries.map { it.iconRes }.distinct().size)
     }
 }

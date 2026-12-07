@@ -63,5 +63,73 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/agent_compact_widget_info" />
         </receiver>
+        <receiver
+            android:name=".AgentMiniWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_mini_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agent_mini_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".AgentStripWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_strip_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agent_strip_widget_info" />
+        </receiver>
+
+        <!-- Fixed Pure White comparison widgets for side-by-side home screen evaluation. -->
+        <receiver
+            android:name=".AgentStatusWhiteWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_status_white_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agent_status_white_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".AgentCompactWhiteWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_compact_white_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agent_compact_white_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".AgentMiniWhiteWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_mini_white_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agent_mini_white_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".AgentStripWhiteWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_strip_white_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agent_strip_white_widget_info" />
+        </receiver>
     </application>
 </manifest>

@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Process
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -18,10 +17,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class MonitorRuntime(private val app: Application) {
@@ -464,18 +462,10 @@ internal class MonitorRuntime(private val app: Application) {
 
     fun record(message: String) = diagnostics.record(message)
 
-    suspend fun refreshWidget(): Boolean = withContext(Dispatchers.Default) {
-        widgetRefresh.withLock {
-            val widgets = listOf(AgentStatusGlanceWidget(), AgentCompactGlanceWidget())
-            val updated = refreshInstalledWidgets(
-                widgets,
-                ids = { GlanceAppWidgetManager(app).getGlanceIds(it.javaClass) },
-                update = { widget, id -> widget.update(app, id) },
-                onFailure = { record("Widget ${it.javaClass.simpleName} 更新请求失败") },
-            )
-            if (updated) widgetRefreshCount.value++
-            updated
-        }
+    suspend fun refreshWidget(): Boolean {
+        val updated = refreshAllMonitorWidgets(app, widgetRefresh, onFailure = ::record)
+        if (updated) widgetRefreshCount.update { it + 1 }
+        return updated
     }
 
     fun completeServiceStop(job: Job?) {

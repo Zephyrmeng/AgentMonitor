@@ -28,7 +28,7 @@ internal data class WidgetMetrics(
 ) {
     fun px(dp: Int) = (dp * density).roundToInt()
     fun horizontal(format: WidgetFormat) = if (format == WidgetFormat.BOARD) 15 else 14
-    fun vertical(format: WidgetFormat) = if (format == WidgetFormat.BOARD) 14 else 10
+    fun vertical(format: WidgetFormat) = if (format == WidgetFormat.BOARD) 11 else 9
     fun innerWidthPx(format: WidgetFormat) = floor(widthDp * density).toInt() - 2 * px(horizontal(format))
     fun innerHeightPx(format: WidgetFormat) = floor(heightDp * density).toInt() - 2 * px(vertical(format))
 }
@@ -48,13 +48,13 @@ internal object WidgetLayoutPolicy {
     fun plan(metrics: WidgetMetrics, format: WidgetFormat, header: WidgetHeaderPlan): WidgetLayoutPlan {
         val board = format == WidgetFormat.BOARD
         val limit = if (board) 4 else 3
-        val gap = if (board) 7 else 6
-        val rowGap = 1
-        val listInset = if (board) 3 else 3
-        val reserve = if (board) 6 else 4
+        val gap = if (board) 6 else 5
+        val rowGap = 2
+        val listInset = 2
+        val reserve = 2
         fun line(dp: Int) = ceil(dp * metrics.fontScale).toInt()
-        val single = maxOf(if (board) 28 else 24, line(if (board) 18 else 17))
-        val double = maxOf(38, line(18) + line(16))
+        val single = maxOf(if (board) 26 else 23, line(if (board) 18 else 17))
+        val double = maxOf(36, line(17) + line(15))
         val maxSingle = maxOf(single, if (board) 36 else 40)
         val maxDouble = maxOf(double, 48)
         val available = metrics.innerHeightPx(format) - header.heightPx - metrics.px(reserve)
@@ -62,8 +62,8 @@ internal object WidgetLayoutPolicy {
         fun layout(mode: OverviewMode, secondLine: Boolean): WidgetLayoutPlan {
             val overview = when (mode) {
                 OverviewMode.NONE -> 0
-                OverviewMode.SEGMENTED_DECK -> maxOf(34, line(22))
-                OverviewMode.INLINE_SUMMARY -> maxOf(24, line(17))
+                OverviewMode.SEGMENTED_DECK -> maxOf(30, line(21))
+                OverviewMode.INLINE_SUMMARY -> maxOf(22, line(16))
             }
             val baseRow = if (secondLine) double else single
             val maxRow = if (secondLine) maxDouble else maxSingle
@@ -96,13 +96,13 @@ internal object WidgetLayoutPolicy {
             board -> OverviewMode.SEGMENTED_DECK
             else -> OverviewMode.INLINE_SUMMARY
         }
-        if (board) {
-            val rich = layout(preferred, true)
-            if (rich.maxRows == limit) return rich
-        }
+        val rich = if (board) layout(preferred, true) else null
+        if (rich != null && rich.maxRows == limit) return rich
         val simple = layout(preferred, false)
         if (simple.maxRows == limit) return simple
         val inline = if (preferred == OverviewMode.SEGMENTED_DECK) layout(OverviewMode.INLINE_SUMMARY, false) else simple
+        if (inline.maxRows == limit) return inline
+        if (rich != null && rich.maxRows >= 2) return rich
         if (inline.maxRows > 0 || preferred == OverviewMode.NONE) return inline
         val tasksOnly = layout(OverviewMode.NONE, false)
         if (tasksOnly.maxRows == 0 && metrics.px(inline.overviewHeightDp) + metrics.px(gap) <= available) return inline
@@ -110,9 +110,9 @@ internal object WidgetLayoutPolicy {
     }
 }
 
-// Left/right row padding (8+10dp), 3dp rail, 8dp rail gap, 6dp trailing gap, plus optional compact symbol (14dp).
-private const val BOARD_ROW_CHROME_DP = 35f
-private const val COMPACT_ROW_CHROME_DP = 49f
+// List inset (4+4dp), row padding (1+8 / 1+7dp), halo icon box (40 / 32dp), icon gap (3 / 2dp), trailing gap (6dp).
+internal const val BOARD_ROW_CHROME_DP = 66f
+internal const val COMPACT_ROW_CHROME_DP = 56f
 private const val MIN_TITLE_DP = 72f
 
 internal fun widgetTimeColumnWidthDp(
@@ -159,6 +159,8 @@ internal data class WidgetDisplayRow(
     val state: WorkState,
     val secondLine: String,
     val auxiliaryTime: String,
+    val brand: WidgetAgentBrand = WidgetAgentBrand.UNKNOWN,
+    val projectName: String = "",
 )
 
 @Immutable
@@ -202,18 +204,38 @@ internal fun planWidgetTasks(
     val pending = DisplayMapper.pending(snapshot.pendingItems)
     return WidgetTaskSection(selected.map { row ->
         val since = pending.firstOrNull { it.runId == row.run.runId && it.workState == row.state }?.waitingSince
+        val projectName = titles.projectFor(row.run)
         WidgetDisplayRow(
             MonitorRoute.RunDetail(row.run.runId), runPrimaryTitle(row.run), titles.compactTags[row.run.runId], row.state,
-            "${DisplayMapper.source(row.run.source)} · ${titles.projectFor(row.run)}",
+            "${DisplayMapper.source(row.run.source)} · $projectName",
             widgetAuxiliaryTime(row, since, snapshot.dataAsOf, link, zone),
+            WidgetAgentBrand.from(row.run.source),
+            projectName,
         )
     }, null)
 }
 
 private val widgetProjectionPlan = WidgetLayoutPlan(
-    horizontalPaddingDp = 15, verticalPaddingDp = 14, sectionGapDp = 7,
-    overviewMode = OverviewMode.SEGMENTED_DECK, overviewHeightDp = 34, maxRows = 4,
-    rowHeightDp = 38, rowGapDp = 1, listVerticalInsetDp = 3, showSecondLine = true,
+    horizontalPaddingDp = 15, verticalPaddingDp = 11, sectionGapDp = 6,
+    overviewMode = OverviewMode.SEGMENTED_DECK, overviewHeightDp = 30, maxRows = 4,
+    rowHeightDp = 36, rowGapDp = 2, listVerticalInsetDp = 2, showSecondLine = true,
+)
+
+private const val SINGLE_ROW_PROJECTION_LIMIT = 8
+
+@Immutable
+internal data class WidgetProjectGroupProjection(
+    val projectKey: String,
+    val brand: WidgetAgentBrand,
+    val projectName: String,
+    val totalCount: Int,
+    val approvalCount: Int,
+    val replyCount: Int,
+    val failedCount: Int,
+    val runningCount: Int,
+    val highestState: WorkState,
+    val focusRunId: String,
+    val focusTitle: String,
 )
 
 @Immutable
@@ -227,6 +249,7 @@ internal data class WidgetDisplayProjection(
     val failedCount: Int,
     val urgentPendingKeys: Set<String>,
     val failedRunIds: Set<String>,
+    val singleRowGroups: List<WidgetProjectGroupProjection> = emptyList(),
 )
 
 internal fun buildWidgetProjection(
@@ -242,6 +265,15 @@ internal fun buildWidgetProjection(
         ?.mapTo(mutableSetOf()) { it.runId }
         .orEmpty()
     val pendingKeys = counts?.pendingItems?.mapTo(mutableSetOf()) { it.listKey() }.orEmpty()
+    val singleRowGroups = snapshot?.let { current ->
+        buildWidgetProjectGroups(current).take(SINGLE_ROW_PROJECTION_LIMIT).map { group ->
+            WidgetProjectGroupProjection(
+                group.projectKey, group.brand, group.projectName, group.totalCount,
+                group.approvalCount, group.replyCount, group.failedCount, group.runningCount,
+                group.highestState, group.focusRun.runId, group.focusTitle,
+            )
+        }
+    }.orEmpty()
     return WidgetDisplayProjection(
         link = link,
         times = widgetTimes(snapshot, zone, today),
@@ -252,6 +284,7 @@ internal fun buildWidgetProjection(
         failedCount = counts?.failed ?: 0,
         urgentPendingKeys = pendingKeys,
         failedRunIds = failedIds,
+        singleRowGroups = singleRowGroups,
     )
 }
 

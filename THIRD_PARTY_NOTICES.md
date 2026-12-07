@@ -50,6 +50,21 @@ Binary distributions (Android APKs, desktop bundles, Python wheels, and containe
 | pytest | Python test suite (`dev`) | MIT |
 | jsonschema | Python schema validation tests (`dev`) | MIT |
 
+## Third-Party Brand Marks & Vector Icon References
+
+Android desktop widgets and overview lists render monochrome or brand-colored vector badges strictly for nominative, read-only identification of monitored coding-agent sources. Agent Monitor is an independent project and is not affiliated with, sponsored by, or endorsed by OpenAI, Anthropic, Google, Tencent, Moonshot AI, Z.ai (Zhipu AI), or Alibaba Cloud / Alibaba Group; all trademarks and brand marks remain the property of their respective owners.
+
+| Asset | Brand / Rights Holder | Reference / Notes |
+| --- | --- | --- |
+| `android/app/src/main/res/drawable/ic_agent_codex.xml` | OpenAI (Codex CLI / Desktop) | Nominative brand mark of OpenAI, Inc. Vector outline referenced from open-source community icon registries (Simple Icons / Iconify, CC0-1.0 / MIT). |
+| `android/app/src/main/res/drawable/ic_agent_claude.xml` | Anthropic (Claude Code) | Nominative brand mark of Anthropic, PBC. Vector outline referenced from open-source community icon registries (Simple Icons / Iconify, CC0-1.0 / MIT). |
+| `android/app/src/main/res/drawable/ic_agent_antigravity.xml` | Google (Antigravity) | Nominative brand mark of Google LLC, recreated as an Android `VectorDrawable` for read-only session source identification. |
+| `android/app/src/main/res/drawable/ic_agent_workbuddy.xml` | Tencent (WorkBuddy) | Nominative brand mark of Tencent Technology (Shenzhen) Company Limited, independently recreated as a simplified Android `VectorDrawable` strictly for read-only session source identification. |
+| `android/app/src/main/res/drawable/ic_agent_kimi.xml` | Moonshot AI (Kimi Code) | Nominative brand mark of Moonshot AI, independently recreated as a simplified Android `VectorDrawable` strictly for read-only session source identification. |
+| `android/app/src/main/res/drawable/ic_agent_zcode.xml` | Z.ai / Zhipu AI (ZCode) | Nominative brand mark of Beijing Zhipu Huazhang Technology Co., Ltd. (Z.ai), independently recreated as a simplified Android `VectorDrawable` strictly for read-only session source identification. |
+| `android/app/src/main/res/drawable/ic_agent_qwen.xml` | Alibaba Cloud / Alibaba Group (Qwen Code) | Nominative brand mark of Alibaba Group / Alibaba Cloud, independently recreated as a simplified Android `VectorDrawable` strictly for read-only session source identification. |
+| `android/app/src/main/res/drawable/ic_agent_qoder.xml` | Alibaba Cloud / Alibaba Group (Qoder) | Nominative brand mark of Alibaba Group / Alibaba Cloud (Qoder), independently recreated as a simplified Android `VectorDrawable` strictly for read-only session source identification. |
+
 ## Attribution & Clean-Room Note
 
-Architectural ideas for read-only liveness probing, sanitized activity categories, quota summaries, and terminal QR pairing were independently designed and implemented from scratch in this repository without copying external GPL/LGPL source code, icons, or assets.
+Architectural ideas for read-only liveness probing, sanitized activity categories, quota summaries, and terminal QR pairing were independently designed and implemented from scratch in this repository without copying external GPL/LGPL source code. Apart from the nominative third-party brand marks listed above, Agent Monitor's own application icon, fallback terminal icon, and system pulse marks are original to this project.
