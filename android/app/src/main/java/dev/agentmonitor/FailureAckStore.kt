@@ -69,8 +69,8 @@ internal fun isFailureAcknowledged(
 
 /**
  * Pure read-only client projection: suppresses user-acknowledged failures from active alert surfaces
- * without mutating the authoritative cached snapshot, and decrements summary.failedCount by the exact
- * acknowledged count so AttentionQueue.unresolvedCount stays accurate.
+ * without mutating the authoritative cached snapshot or faking a green TURN_ENDED state, while
+ * decrementing summary.failedCount by the exact acknowledged count so AttentionQueue.unresolvedCount stays accurate.
  */
 internal fun applyFailureAcksToSnapshot(
     snapshot: MonitorSnapshot,
@@ -81,7 +81,7 @@ internal fun applyFailureAcksToSnapshot(
     val projectedRuns = snapshot.runs.map { run ->
         if (isFailureAcknowledged(run, acks)) {
             acknowledgedCount++
-            run.copy(workState = WorkState.TURN_ENDED)
+            run.copy(failureAcknowledged = true)
         } else {
             run
         }
@@ -97,13 +97,13 @@ internal fun applyFailureAcksToSnapshot(
 
 /**
  * Decision 3A helper: returns the sole unread failed runId when there are zero pending items,
- * zero unpaired waiting runs, and exactly one visible & accounted failure.
+ * zero unpaired waiting runs, and exactly one visible & accounted unread failure.
  */
 internal fun resolveSingleUnreadFailureRunId(snapshot: MonitorSnapshot?): String? {
     if (snapshot == null) return null
     val counts = effectiveSnapshotCounts(snapshot)
     if (counts.pending > 0 || snapshot.hasUnpairedWaitingRuns() || counts.failed != 1) return null
-    val failedRuns = snapshot.runs.filter { it.workState == WorkState.FAILED }
+    val failedRuns = snapshot.runs.filter { it.isUnreadFailed }
     if (failedRuns.size != 1) return null
     return failedRuns.first().runId.takeIf { SnapshotValidator.id.matches(it) }
 }

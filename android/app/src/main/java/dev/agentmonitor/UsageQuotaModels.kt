@@ -475,3 +475,24 @@ internal fun buildOverviewQuotaDockUiModel(
         overflowCount = (sorted.size - QUOTA_VISIBLE_CHIP_TARGET).coerceAtLeast(0),
     )
 }
+
+internal fun fitQuotaChipCount(
+    chipWidthsPx: IntArray,
+    availableWidthPx: Int,
+    gapPx: Int,
+    overflowBadgeWidthPx: (Int) -> Int,
+): Int {
+    val total = chipWidthsPx.size
+    if (total == 0) return 0
+    if (availableWidthPx <= 0) return 1
+    val fullWidth = chipWidthsPx.sum() + gapPx * (total - 1)
+    if (fullWidth <= availableWidthPx) return total
+    var used = 0
+    var best = 1
+    for (count in 1 until total) {
+        val chipW = chipWidthsPx[count - 1]
+        used = if (count == 1) chipW else used + gapPx + chipW
+        if (used + gapPx + overflowBadgeWidthPx(total - count) <= availableWidthPx) best = count else break
+    }
+    return best
+}

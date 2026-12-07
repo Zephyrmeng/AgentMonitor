@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
@@ -237,6 +238,15 @@ internal fun SettingsScreen(
         item("appearance", contentType = "appearance-card") { SettingsAppearanceCard(appearance, sampleActive) }
         item("material", contentType = "system-material") {
             SystemMaterialSettings(signals, materialExpanded, { materialExpanded = !materialExpanded }, onOpenPreview)
+        }
+        item("version-footer", contentType = "version-footer") {
+            Text(
+                text = "AgentMonitor v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · V1 严格只读",
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
+                color = LocalSoftGlassColors.current.textTertiary,
+                style = tabularStyle(MaterialTheme.typography.labelMedium),
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

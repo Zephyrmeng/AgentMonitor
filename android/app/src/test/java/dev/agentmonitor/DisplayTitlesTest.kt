@@ -78,13 +78,14 @@ class DisplayTitlesTest {
         assertEquals("项目汇总", projectHeaderTitle(project.copy(projectName = "项目汇总"), members))
         assertEquals("观察到的项目", projectHeaderTitle(project.copy(projectName = null), members))
         assertEquals("opaque-42", projectHeaderTitle(project.copy(projectId = "opaque-42", projectName = null), members))
-        assertEquals("确认任务 · 柔光玻璃与状态监控优化", taskGroupLabel(task))
-        assertEquals("确认任务 task-ui-soft-glass", taskGroupLabel(task.copy(taskTitle = null)))
-        assertEquals("确认任务" to task.taskTitle, detailTaskLabel(run.copy(taskTitle = null), project))
-        assertEquals("确认任务" to run.taskId, detailTaskContext(run))
+        assertEquals("任务 · 柔光玻璃与状态监控优化", taskGroupLabel(task))
+        assertEquals("任务 task-ui-soft-glass", taskGroupLabel(task.copy(taskTitle = null)))
+        assertEquals("所属任务" to task.taskTitle, detailTaskLabel(run.copy(taskTitle = null), project))
+        assertEquals("所属任务" to run.taskId, detailTaskContext(run))
         val independent = snapshot.runs.single { it.runId == "run-ops-done" }
         assertEquals("会话" to independent.sessionId, detailTaskLabel(independent, project))
-        assertEquals("run-ops-done", runPrimaryTitle(independent))
+        assertEquals("归档构建产物与校验清单", runPrimaryTitle(independent))
+        assertEquals("run-ops-done", runPrimaryTitle(independent.copy(runTitle = null, taskTitle = null)))
     }
 
     @Test fun unmappedHeaderStaysNeutralWhileEachRunKeepsItsDirectory() {
@@ -233,7 +234,7 @@ class DisplayTitlesTest {
         val mixedTree = buildProjectTree(listOf(mixedProject), listOf(tRun, sChild, sRoot).associateBy { it.runId }, emptySet())
         val headers = mixedTree.filterIsInstance<ProjectTreeRow.GroupHeader>()
         assertEquals(listOf(0, 1, 0), headers.map { it.depth })
-        assertEquals(listOf("确认任务 T", "独立会话", "独立会话"), headers.map { it.label })
+        assertEquals(listOf("任务 T", "独立会话", "独立会话"), headers.map { it.label })
 
         // Anchored list with a prepended independent session does not falsely flag reordered.
         val ctx = ReadingContext("auth", SampleScenario.NONE, RunFilter.ALL, emptySet())
@@ -308,7 +309,7 @@ class DisplayTitlesTest {
         fun tags(second: MonitorRun): Map<String, String> =
             disambiguateRuns(listOf(first, second, separate, first), snapshot.projects)
         val second = first.copy(runId = "second")
-        assertEquals(mapOf("first" to "Agent Monitor", "second" to "发布前巡检"),
+        assertEquals(mapOf("first" to "AgentMonitor", "second" to "发布前巡检"),
             tags(second.copy(projectId = "proj-ops-check", projectName = null, source = Source.CODEX_CLI)))
         assertEquals(mapOf("first" to "Antigravity", "second" to "Codex CLI"),
             tags(second.copy(source = Source.CODEX_CLI, worktreeId = "wt-B")))
@@ -331,7 +332,7 @@ class DisplayTitlesTest {
         val ops = snapshot.runs.single { it.runId == "run-ops-check" }
         val runs = listOf(run.copy(runTitle = ops.runTitle), ops, ops.copy(runId = "other", source = Source.CODEX_DESKTOP))
         val titles = SnapshotTitles(runs, snapshot.projects)
-        assertEquals("Agent Monitor", titles.tags[run.runId])
+        assertEquals("AgentMonitor", titles.tags[run.runId])
         assertEquals("发布前巡检 · Codex CLI", titles.tags[ops.runId])
         assertEquals("发布前巡检 · Codex 桌面", titles.tags["other"])
         assertEquals(3, titles.compactTags.values.distinct().size)
@@ -378,7 +379,7 @@ class DisplayTitlesTest {
         val prefix = "测".repeat(17) + "🧪"
         for ((title, expected) in listOf(prefix to prefix, prefix + "续" to "$prefix…")) {
             val data = withRun(focused.copy(runTitle = title))
-            assertEquals("▲ 待审批（等 20 秒）· $expected · Agent Monitor", buildStatusNotificationContent(data, TransportState.CONNECTED).focusLine.text)
+            assertEquals("▲ 待审批（等 20 秒）· $expected · AgentMonitor", buildStatusNotificationContent(data, TransportState.CONNECTED).focusLine.text)
         }
     }
 

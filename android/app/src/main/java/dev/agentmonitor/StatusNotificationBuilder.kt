@@ -67,7 +67,7 @@ internal fun compactIslandWait(waitingSince: String?, dataAsOf: String?): String
 
 private fun recentIslandRuns(runs: List<MonitorRun>, state: WorkState): List<IslandFocus> =
     runs.asSequence()
-        .filter { it.workState == state }
+        .filter { if (state == WorkState.FAILED) it.isUnreadFailed else it.workState == state }
         .sortedWith(
             compareByDescending<MonitorRun> { DisplayMapper.instant(it.stateObservedAt) ?: Instant.MIN }
                 .thenBy { it.runId },
@@ -78,7 +78,7 @@ private fun recentIslandRuns(runs: List<MonitorRun>, state: WorkState): List<Isl
 private fun collectIslandFocus(snapshot: MonitorSnapshot, counts: EffectiveSnapshotCounts): List<IslandFocus> {
     val topCategoryMissing = when {
         counts.pending > 0 -> counts.pendingItems.isEmpty()
-        counts.failed > 0 -> snapshot.runs.none { it.workState == WorkState.FAILED }
+        counts.failed > 0 -> snapshot.runs.none { it.isUnreadFailed }
         counts.running > 0 -> snapshot.runs.none { it.workState == WorkState.RUNNING }
         else -> false
     }
@@ -153,7 +153,7 @@ private fun buildIslandMetric(
     }
     counts.failed > 0 -> {
         val newestFailed = focused.firstOrNull { it.state == WorkState.FAILED }?.let { runsById[it.runId] }
-            ?: snapshot.runs.filter { it.workState == WorkState.FAILED }
+            ?: snapshot.runs.filter { it.isUnreadFailed }
                 .maxByOrNull { DisplayMapper.instant(it.stateObservedAt) ?: Instant.MIN }
         if (counts.running > 0) {
             IslandMetricSpec("失败", counts.failed, "项", "并行运行", secondaryStaticText = "${counts.running} 项")
@@ -216,7 +216,9 @@ internal fun buildSuperIslandContent(
         snapshot.projects.any { it.projectName != null } || snapshot.runs.any { it.projectName != null }
     )
     val pendingRunIds = counts?.pendingItems?.mapTo(linkedSetOf()) { it.runId }.orEmpty()
-    val activeRuns = snapshot?.runs?.filter { it.runId in pendingRunIds || it.workState in islandActiveStates }.orEmpty()
+    val activeRuns = snapshot?.runs
+        ?.filter { it.runId in pendingRunIds || (it.workState in islandActiveStates && !it.isAcknowledgedFailed) }
+        .orEmpty()
     val activeProjects = if (showProjectNames && snapshotTitles != null) {
         activeRuns.mapNotNull { run ->
             snapshotTitles.projectFor(run).takeIf { it.isNotBlank() && it != "未映射项目" }

@@ -55,7 +55,7 @@ internal fun effectiveSnapshotCounts(snapshot: MonitorSnapshot): EffectiveSnapsh
     }.distinctBy { it.listKey() }
     return EffectiveSnapshotCounts(
         pending = maxOf(snapshot.summary.pendingAttentionCount, pendingItems.size),
-        failed = maxOf(snapshot.summary.failedCount, snapshot.runs.count { it.workState == WorkState.FAILED }),
+        failed = maxOf(snapshot.summary.failedCount, snapshot.runs.count { it.isUnreadFailed }),
         running = maxOf(snapshot.summary.runningCount, snapshot.runs.count { it.workState == WorkState.RUNNING }),
         pendingItems = pendingItems,
     )
@@ -131,7 +131,7 @@ internal fun compactActivityChipWord(activity: ActivityKind?): String? = when (a
 private fun focusLabel(snapshot: MonitorSnapshot, items: List<PendingItem>): String? {
     val (pending, running, failed) = snapshot.summary
     if (snapshot.runs.count { it.workState == WorkState.RUNNING } != running ||
-        snapshot.runs.count { it.workState == WorkState.FAILED } != failed
+        snapshot.runs.count { it.isUnreadFailed } != failed
     ) return null
     val (run, label) = when {
         running == 1 && pending == 0 && failed == 0 && items.isEmpty() -> {
@@ -139,7 +139,7 @@ private fun focusLabel(snapshot: MonitorSnapshot, items: List<PendingItem>): Str
             single to (compactActivityChipWord(single?.activity) ?: "运行")
         }
         running == 0 && pending == 0 && failed == 1 && items.isEmpty() ->
-            snapshot.runs.singleOrNull { it.workState == WorkState.FAILED } to "失败"
+            snapshot.runs.singleOrNull { it.isUnreadFailed } to "失败"
         running == 0 && pending == 1 && failed == 0 && items.size == 1 -> {
             val item = items.single()
             val label = when (item.workState) {

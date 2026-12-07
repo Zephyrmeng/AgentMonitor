@@ -264,7 +264,15 @@ data class MonitorRun(
     @SerialName("failure_reason")
     @Serializable(with = NullableFailureReasonSerializer::class)
     val failureReason: FailureReason? = null,
+    @Transient
+    val failureAcknowledged: Boolean = false,
 )
+
+internal val MonitorRun.isUnreadFailed: Boolean
+    get() = workState == WorkState.FAILED && !failureAcknowledged
+
+internal val MonitorRun.isAcknowledgedFailed: Boolean
+    get() = workState == WorkState.FAILED && failureAcknowledged
 
 @Immutable
 @Serializable

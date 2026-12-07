@@ -168,6 +168,7 @@ internal fun DiagnosticsScreen(
     val keyedLogs = remember(logs) { logTracker.update(logs) }
     val connectionFields = remember(connection, link, retries, activeSummary) {
         listOf(
+            DiagnosticField("应用版本", "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"),
             DiagnosticField("当前电脑", activeSummary.computerName),
             DiagnosticField("连接模式", activeSummary.modeLabel),
             DiagnosticField("连接地址", activeSummary.endpointLabel),

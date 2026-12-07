@@ -71,7 +71,7 @@ class StatusNotificationContentTest {
         assertEquals("▲ 待审批（等 4 分）· older", content.focusLine.text)
         assertEquals(2..4, content.focusLine.boldRange)
         assertEquals(0..0, content.focusLine.symbolRange)
-        assertEquals("▲ 待审批（等 5 秒）· 核验首页主结论与暗色对比度 · Agent Monitor", content.secondaryLine?.text)
+        assertEquals("▲ 待审批（等 5 秒）· 核验首页主结论与暗色对比度 · AgentMonitor", content.secondaryLine?.text)
         assertEquals("其余：待答复 1 · 待办 1 · 失败 1 · 运行 1 · 最近结束 ${mixed.summary.recentEndedCount}", content.otherWork)
     }
 
@@ -82,7 +82,7 @@ class StatusNotificationContentTest {
             dataAsOf = end.toString(),
             pendingItems = listOf(approval.copy(waitingSince = end.minusSeconds(120).toString()), approval.copy(requestId = "second")),
         ))
-        assertEquals("▲ 待审批（等 2 分）· 核验首页主结论与暗色对比度 · Agent Monitor", content.focusLine.text)
+        assertEquals("▲ 待审批（等 2 分）· 核验首页主结论与暗色对比度 · AgentMonitor", content.focusLine.text)
         assertEquals("✕ 失败 · 核验发布前回归测试基线 #check · 发布前巡检", content.secondaryLine?.text)
         assertEquals("其余：待审批 1 · 运行 1 · 最近结束 ${mixed.summary.recentEndedCount}", content.otherWork)
     }
@@ -287,7 +287,7 @@ class StatusNotificationContentTest {
                 }
                 val content = card(snapshot, transport)
                 assertEquals("1 项待处理", content.title)
-                assertEquals("▲ 待审批 · ${run.runTitle} · Agent Monitor", content.focusLine.text)
+                assertEquals("▲ 待审批 · ${run.runTitle} · AgentMonitor", content.focusLine.text)
                 assertNull(content.secondaryLine)
                 assertNull(content.otherWork)
                 assertEquals(WidgetBadge("待处理 1", R.color.attention, MonitorRoute.Attention),
@@ -334,7 +334,7 @@ class StatusNotificationContentTest {
             val content = card(snapshot)
             assertEquals("1 项失败", content.title)
             assertEquals("✕ 失败 · ${failed.runTitle} · 发布前巡检", content.focusLine.text)
-            assertEquals("● 运行中 · ${running.runTitle} · Agent Monitor", content.secondaryLine?.text)
+            assertEquals("● 运行中 · ${running.runTitle} · AgentMonitor", content.secondaryLine?.text)
             assertNull(content.otherWork)
             assertEquals(WidgetBadge("失败 1", R.color.failed, MonitorRoute.Attention),
                 resolveWidgetBadge(snapshot, LinkHealth.ONLINE))

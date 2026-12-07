@@ -20,7 +20,7 @@ enum class EventType(val label: String, val critical: Boolean = false, internal 
     @SerialName("run.idle") RUN_IDLE("实例空闲", wireName = "run.idle"),
     @SerialName("approval.requested") APPROVAL_REQUESTED("需要审批", true, "approval.requested"),
     @SerialName("approval.resolved") APPROVAL_RESOLVED("审批已处理", wireName = "approval.resolved"),
-    @SerialName("reply.requested") REPLY_REQUESTED("等待答复", true, "reply.requested"),
+    @SerialName("reply.requested") REPLY_REQUESTED("待答复", true, "reply.requested"),
     @SerialName("reply.received") REPLY_RECEIVED("收到答复", wireName = "reply.received"),
     @SerialName("activity.confirmed") ACTIVITY_CONFIRMED("确认继续执行", wireName = "activity.confirmed"),
     @SerialName("turn.ended") TURN_ENDED("本轮已结束", true, "turn.ended"),

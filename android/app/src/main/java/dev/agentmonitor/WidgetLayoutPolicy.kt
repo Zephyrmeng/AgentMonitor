@@ -161,6 +161,7 @@ internal data class WidgetDisplayRow(
     val auxiliaryTime: String,
     val brand: WidgetAgentBrand = WidgetAgentBrand.UNKNOWN,
     val projectName: String = "",
+    val failureAcknowledged: Boolean = false,
 )
 
 @Immutable
@@ -211,6 +212,7 @@ internal fun planWidgetTasks(
             widgetAuxiliaryTime(row, since, snapshot.dataAsOf, link, zone),
             WidgetAgentBrand.from(row.run.source),
             projectName,
+            failureAcknowledged = row.state == WorkState.FAILED && row.run.failureAcknowledged,
         )
     }, null)
 }
@@ -261,7 +263,7 @@ internal fun buildWidgetProjection(
     val link = DisplayMapper.link(transport, snapshot)
     val counts = snapshot?.let(::effectiveSnapshotCounts)
     val failedIds = snapshot?.runs?.asSequence()
-        ?.filter { it.workState == WorkState.FAILED }
+        ?.filter { it.isUnreadFailed }
         ?.mapTo(mutableSetOf()) { it.runId }
         .orEmpty()
     val pendingKeys = counts?.pendingItems?.mapTo(mutableSetOf()) { it.listKey() }.orEmpty()

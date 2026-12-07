@@ -53,10 +53,11 @@ internal fun RunHeroCard(
     link: LinkHealth,
     sample: SampleScenario?,
     modifier: Modifier,
+    timeline: List<TimelineEntry> = emptyList(),
 ) {
     val colors = LocalSoftGlassColors.current
-    val explanation = remember(run, pending, link, currentTurnPaired) {
-        detailExplanation(run, pending, link, currentTurnPaired = currentTurnPaired)
+    val explanation = remember(run, pending, link, currentTurnPaired, timeline) {
+        detailExplanation(run, pending, link, currentTurnPaired = currentTurnPaired, timeline = timeline)
     }
     val heroTime = remember(run, pending, dataAsOf) { detailHeroTimeLabel(run, pending, dataAsOf) }
     val timeColor = when (heroTime.tone) {
@@ -85,7 +86,11 @@ internal fun RunHeroCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                V3StatusChip(run.workState, prominent = true)
+                if (run.isAcknowledgedFailed) {
+                    V3ToneChip("✕ 失败 · 已读", V3Tone.MUTED, prominent = true)
+                } else {
+                    V3StatusChip(run.workState, prominent = true)
+                }
                 Text(
                     heroTime.label,
                     color = timeColor,
@@ -156,7 +161,7 @@ internal fun RunMetadataGrid(
     val copySession: () -> Unit = {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Agent Monitor 会话别名", run.sessionId))
+            clipboard.setPrimaryClip(ClipData.newPlainText("AgentMonitor 会话别名", run.sessionId))
             copyGeneration++
         }
     }
@@ -437,7 +442,9 @@ internal fun TimelineEventRow(record: TimelineEntry, first: Boolean, last: Boole
     val colors = LocalSoftGlassColors.current
     val event = record.event
     val dotColor = v3ToneColors(timelineEventTone(event.eventType)).first
-    val subtitle = remember(event, record.isReplay) { timelineEventSubtitle(event, record.isReplay) }
+    val failureLine = remember(event) { timelineEventFailureLine(event) }
+    val activityLine = remember(event) { timelineEventActivityLine(event) }
+    val metaLine = remember(event, record.isReplay) { timelineEventContextMeta(event, record.isReplay) }
     val observedTime = remember(event.observedAt) { compactObservedTime(event.observedAt) }
     V3TimelineSegment(dotColor = dotColor, first = first, last = last) {
         Row(
@@ -446,29 +453,31 @@ internal fun TimelineEventRow(record: TimelineEntry, first: Boolean, last: Boole
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                event.eventType.label,
-                Modifier.weight(1f),
-                color = colors.textPrimary,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                event.eventType.label, Modifier.weight(1f), color = colors.textPrimary,
+                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                observedTime,
-                color = colors.textTertiary,
-                style = tabularStyle(MaterialTheme.typography.labelSmall),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                observedTime, color = colors.textTertiary, fontWeight = FontWeight.SemiBold,
+                style = tabularStyle(MaterialTheme.typography.labelSmall), maxLines = 1,
             )
         }
-        if (subtitle != null) {
+        if (failureLine != null) {
             Text(
-                subtitle,
-                color = colors.textTertiary,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                failureLine, color = colors.failed, fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (activityLine != null) {
+            Text(
+                activityLine, color = colors.textSecondary, fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (metaLine != null) {
+            Text(
+                metaLine, color = colors.textTertiary, style = MaterialTheme.typography.labelSmall,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
     }

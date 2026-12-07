@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,16 +149,22 @@ internal fun OverviewScreen(
 ) {
     val snapshot = received?.snapshot
     val displaySnapshot = effectiveSnapshot ?: snapshot
-    val treeSnapshot = if (filter == RunFilter.FAILED) snapshot else displaySnapshot
+    val treeSnapshot = displaySnapshot
     val reduceMotion = LocalResolvedEffect.current.reduceMotion
     val collapsedProjectIdsState = rememberSaveable(sampleScenario, stateSaver = collapsedProjectsSaver) {
         mutableStateOf(emptySet<String>())
     }
     val collapsedProjectIds = collapsedProjectIdsState.value
     val titles = remember(treeSnapshot) { SnapshotTitles(treeSnapshot?.runs.orEmpty(), treeSnapshot?.projects.orEmpty()) }
-    val visibleRuns = remember(treeSnapshot, filter) { filter.visibleRuns(treeSnapshot) }
-    val projectItems = remember(titles, visibleRuns, collapsedProjectIds) {
-        buildProjectTree(treeSnapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, titles = titles)
+    val allMatchingRuns = remember(treeSnapshot, filter) { filter.visibleRuns(treeSnapshot) }
+    val primaryVisibleRuns = remember(allMatchingRuns, filter) {
+        if (filter == RunFilter.FAILED) allMatchingRuns.filterValues { !it.failureAcknowledged } else allMatchingRuns
+    }
+    val ackedFailedRuns = remember(allMatchingRuns, filter) {
+        if (filter == RunFilter.FAILED) allMatchingRuns.filterValues { it.failureAcknowledged } else emptyMap()
+    }
+    val projectItems = remember(titles, primaryVisibleRuns, collapsedProjectIds) {
+        buildProjectTree(treeSnapshot?.projects.orEmpty(), primaryVisibleRuns, collapsedProjectIds, titles = titles)
     }
     val childCounts = remember(treeSnapshot?.runs) {
         treeSnapshot?.runs.orEmpty().mapNotNull { run -> run.parentRunId?.takeIf { it != run.runId } }
@@ -175,7 +182,7 @@ internal fun OverviewScreen(
     ReadingAnchorList(
         projectItems, ReadingContext(treeSnapshot?.authorityId, sampleScenario, filter, collapsedProjectIds),
         contentPadding, ProjectTreeRow::key,
-        retainOrder = { order -> buildProjectTree(treeSnapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, order, titles) },
+        retainOrder = { order -> buildProjectTree(treeSnapshot?.projects.orEmpty(), primaryVisibleRuns, collapsedProjectIds, order, titles) },
         countInsertion = { it is ProjectTreeRow.RunItem || it is ProjectTreeRow.ProjectHeader && it.collapsed },
     ) { listState, presented ->
         ReportScrollCompact(
@@ -196,7 +203,25 @@ internal fun OverviewScreen(
                 highlights = highlights,
             )
         }
-        val projectSegments = remember(uiSections) { flattenOverviewProjectSegments(uiSections) }
+        val ackedSegments = remember(
+            ackedFailedRuns, treeSnapshot?.projects, collapsedProjectIds,
+            queue.pendingByRunId, treeSnapshot?.dataAsOf, childCounts, titles, highlights,
+        ) {
+            buildAcknowledgedFailedSegments(
+                projects = treeSnapshot?.projects.orEmpty(),
+                ackedRuns = ackedFailedRuns,
+                collapsedProjectIds = collapsedProjectIds,
+                pendingByRunId = queue.pendingByRunId,
+                dataAsOf = treeSnapshot?.dataAsOf,
+                childCounts = childCounts,
+                titles = titles,
+                highlights = highlights,
+            )
+        }
+        val projectSegments = remember(uiSections, ackedSegments) {
+            val primary = flattenOverviewProjectSegments(uiSections)
+            if (ackedSegments.isEmpty()) primary else primary + ackedSegments
+        }
         val showConnectionCard = shouldShowOverviewConnectionCard(sampleScenario, profile, phase)
         val showSummaryDeck = profile != null || sampleScenario != SampleScenario.NONE
         val usageSnapshot = displaySnapshot ?: snapshot
@@ -212,47 +237,55 @@ internal fun OverviewScreen(
             usage != null && buildOverviewQuotaDockUiModel(usage, quotaReferenceNow).items.isNotEmpty()
         }
         var quotaExpanded by rememberSaveable(sampleScenario) { mutableStateOf(false) }
+        LaunchedEffect(filter) { quotaExpanded = false }
         val sectionGap = Modifier.padding(bottom = SoftGlassSpacing.sectionGap)
+        val showTopDeck = shouldShowOverviewTopDeckItem(sampleScenario, showConnectionCard, showSummaryDeck)
         LazyColumn(
             modifier = Modifier.fillMaxSize().statusBarScrollScrim(listState),
             state = listState,
             contentPadding = contentPadding,
         ) {
-            if (sampleScenario != SampleScenario.NONE) item("sample", contentType = "sample-banner") {
-                Column(sectionGap) { SampleModeBanner(sampleScenario, onOpenPreview, onExitSample) }
-            }
-            if (showConnectionCard) item("connection", contentType = "connection") {
-                Column(sectionGap) {
-                    OverviewConnectionCard(
-                        profile = profile,
-                        status = ConnectionStatus(phase, received?.receivedAt),
-                        active = active,
-                        canSwitchToRemote = canSwitchToRemote,
-                        switchingRemote = switchingRemote,
-                        switchError = switchError,
-                        onConnect = onConnect,
-                        onRetry = onRetry,
-                        onSwitchRemote = onSwitchRemote,
-                        onConfigureRemote = onConfigureRemote,
-                        onLoadSample = onLoadSample,
-                    )
-                }
-            }
-            if (showSummaryDeck) {
-                item("summary", contentType = "summary-deck") {
-                    OverviewSummary(
-                        snapshot = displaySnapshot,
-                        transport = transport,
-                        queue = queue,
-                        filter = filter,
-                        onFilter = onFilter,
-                        onOpenAttention = onOpenAttention,
-                        onOpenDiagnostics = onOpenDiagnostics,
-                        activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
-                        onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
-                        hasAttachedQuotaDock = showUsageDock,
-                        modifier = if (showUsageDock) Modifier else sectionGap,
-                    )
+            if (showTopDeck) item(OVERVIEW_TOP_DECK_ITEM_KEY, contentType = "top-deck") {
+                Column(Modifier.fillMaxWidth()) {
+                    if (sampleScenario != SampleScenario.NONE) {
+                        Column(sectionGap) { SampleModeBanner(sampleScenario, onOpenPreview, onExitSample) }
+                    }
+                    if (showConnectionCard) {
+                        Column(sectionGap) {
+                            OverviewConnectionCard(
+                                profile = profile,
+                                status = ConnectionStatus(phase, resolveConnectionSnapshotInstant(received)),
+                                snapshot = displaySnapshot,
+                                active = active,
+                                canSwitchToRemote = canSwitchToRemote,
+                                switchingRemote = switchingRemote,
+                                switchError = switchError,
+                                onConnect = onConnect,
+                                onRetry = onRetry,
+                                onSwitchRemote = onSwitchRemote,
+                                onConfigureRemote = onConfigureRemote,
+                                onLoadSample = onLoadSample,
+                            )
+                        }
+                    }
+                    if (showSummaryDeck) {
+                        OverviewSummary(
+                            snapshot = displaySnapshot,
+                            transport = transport,
+                            queue = queue,
+                            filter = filter,
+                            onFilter = { nextFilter ->
+                                quotaExpanded = false
+                                onFilter(nextFilter)
+                            },
+                            onOpenAttention = onOpenAttention,
+                            onOpenDiagnostics = onOpenDiagnostics,
+                            activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
+                            onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
+                            hasAttachedQuotaDock = showUsageDock,
+                            modifier = if (showUsageDock) Modifier else sectionGap,
+                        )
+                    }
                 }
             }
             if (showUsageDock) {
@@ -289,7 +322,7 @@ internal fun OverviewScreen(
                     onRun = stableOnRun,
                 )
             }
-            if (treeSnapshot != null && projectItems.isEmpty()) item("empty-filter", contentType = "empty-filter") {
+            if (treeSnapshot != null && projectSegments.isEmpty()) item("empty-filter", contentType = "empty-filter") {
                 OverviewFilterEmptyCard(
                     message = filter.emptyMessage(treeSnapshot),
                     canResetFilter = filter != RunFilter.ALL,
@@ -384,6 +417,7 @@ private fun OverviewLiveUpdateNoticeStrip(
 private fun OverviewConnectionCard(
     profile: ConnectionProfile?,
     status: ConnectionStatus,
+    snapshot: MonitorSnapshot?,
     active: Boolean,
     canSwitchToRemote: Boolean,
     switchingRemote: Boolean,
@@ -406,7 +440,7 @@ private fun OverviewConnectionCard(
     } else if (status.phase != ConnectionPhase.CONNECTED) {
         MonitorSection("${profile.displayName} · ${profile.mode.label}") {
             Text(status.phase.label)
-            Text(listOfNotNull("数据已过期".takeIf { status.stale }, status.lastUpdateLabel()).joinToString(" · "))
+            Text(listOfNotNull("数据已过期".takeIf { status.stale }, status.snapshotAlignedUpdateLabel(snapshot)).joinToString(" · "))
             if (canSwitchToRemote) {
                 MonitorActionButton(
                     if (switchingRemote) "正在切换…" else "切换到远程中继",

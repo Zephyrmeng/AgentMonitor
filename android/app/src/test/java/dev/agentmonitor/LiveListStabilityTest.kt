@@ -319,7 +319,7 @@ class LiveListStabilityTest {
 
         val released = held.refresh(latest, anchored = false)
         assertEquals(listOf(AttentionRow.Header(WorkState.APPROVAL_REQUESTED, "待审批"), AttentionRow.Entry(second),
-            AttentionRow.Header(WorkState.AWAITING_REPLY, "等待答复"), AttentionRow.Entry(changed)), released.items)
+            AttentionRow.Header(WorkState.AWAITING_REPLY, "待答复"), AttentionRow.Entry(changed)), released.items)
         assertNull(released.pending)
     }
 

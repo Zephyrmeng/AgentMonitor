@@ -315,7 +315,7 @@
                     android:orientation="vertical">
 
                     <LinearLayout
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
@@ -334,8 +334,9 @@
 
                         <TextView
                             android:id="@+id/widget_task_title_0"
-                            android:layout_width="wrap_content"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_weight="1"
                             android:ellipsize="end"
                             android:includeFontPadding="false"
                             android:maxLines="1"
@@ -387,13 +388,14 @@
 
                 <TextView
                     android:id="@+id/widget_task_time_0"
-                    android:layout_width="55dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:fontFamily="monospace"
                     android:gravity="end|center_vertical"
                     android:includeFontPadding="false"
                     android:maxLines="1"
+                    android:minWidth="40dp"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -438,7 +440,7 @@
                     android:orientation="vertical">
 
                     <LinearLayout
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
@@ -457,8 +459,9 @@
 
                         <TextView
                             android:id="@+id/widget_task_title_1"
-                            android:layout_width="wrap_content"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_weight="1"
                             android:ellipsize="end"
                             android:includeFontPadding="false"
                             android:maxLines="1"
@@ -510,13 +513,14 @@
 
                 <TextView
                     android:id="@+id/widget_task_time_1"
-                    android:layout_width="55dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:fontFamily="monospace"
                     android:gravity="end|center_vertical"
                     android:includeFontPadding="false"
                     android:maxLines="1"
+                    android:minWidth="40dp"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -561,7 +565,7 @@
                     android:orientation="vertical">
 
                     <LinearLayout
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
@@ -580,8 +584,9 @@
 
                         <TextView
                             android:id="@+id/widget_task_title_2"
-                            android:layout_width="wrap_content"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_weight="1"
                             android:ellipsize="end"
                             android:includeFontPadding="false"
                             android:maxLines="1"
@@ -633,13 +638,14 @@
 
                 <TextView
                     android:id="@+id/widget_task_time_2"
-                    android:layout_width="55dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:fontFamily="monospace"
                     android:gravity="end|center_vertical"
                     android:includeFontPadding="false"
                     android:maxLines="1"
+                    android:minWidth="40dp"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -684,7 +690,7 @@
                     android:orientation="vertical">
 
                     <LinearLayout
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
@@ -703,8 +709,9 @@
 
                         <TextView
                             android:id="@+id/widget_task_title_3"
-                            android:layout_width="wrap_content"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_weight="1"
                             android:ellipsize="end"
                             android:includeFontPadding="false"
                             android:maxLines="1"
@@ -756,13 +763,14 @@
 
                 <TextView
                     android:id="@+id/widget_task_time_3"
-                    android:layout_width="55dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:fontFamily="monospace"
                     android:gravity="end|center_vertical"
                     android:includeFontPadding="false"
                     android:maxLines="1"
+                    android:minWidth="40dp"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>

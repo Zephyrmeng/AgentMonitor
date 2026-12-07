@@ -34,9 +34,9 @@ class SystemBarAndShellTest {
         assertEquals(0f, scrolled.top, 0f)
         assertEquals(146.25f, scrolled.bottom, 0f)
         assertEquals(1f, scrolled.progress, 0f)
-        assertEquals(0.72f, scrolled.topAlpha, 0.0001f)
-        assertEquals(0.68f, scrolled.midStop, 0.0001f)
-        assertEquals(0.50f, scrolled.midAlpha, 0.0001f)
+        assertEquals(STATUS_BAR_SCRIM_TOP_ALPHA, scrolled.topAlpha, 0.0001f)
+        assertEquals(STATUS_BAR_SCRIM_MID_STOP, scrolled.midStop, 0.0001f)
+        assertEquals(STATUS_BAR_SCRIM_MID_ALPHA, scrolled.midAlpha, 0.0001f)
         assertEquals(0f, scrolled.bottomAlpha, 0f)
     }
 

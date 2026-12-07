@@ -158,7 +158,7 @@ internal fun formatWaitDuration(waitingSince: String?, dataAsOf: String?): Strin
 
 private fun recentFirstRuns(runs: List<MonitorRun>, state: WorkState): List<StatusFocus> =
     runs.asSequence()
-        .filter { it.workState == state }
+        .filter { if (state == WorkState.FAILED) it.isUnreadFailed else it.workState == state }
         .sortedWith(
             compareByDescending<MonitorRun> { DisplayMapper.instant(it.stateObservedAt) ?: Instant.MIN }
                 .thenBy { it.runId },
@@ -170,7 +170,7 @@ private fun collectFocusInstances(snapshot: MonitorSnapshot, counts: EffectiveSn
     // Do not promote lower-priority runs when a higher-priority summary count lacks detail items.
     val topCategoryMissing = when {
         counts.pending > 0 -> counts.pendingItems.isEmpty()
-        counts.failed > 0 -> snapshot.runs.none { it.workState == WorkState.FAILED }
+        counts.failed > 0 -> snapshot.runs.none { it.isUnreadFailed }
         counts.running > 0 -> snapshot.runs.none { it.workState == WorkState.RUNNING }
         else -> false
     }
@@ -202,7 +202,7 @@ private fun buildCompactFocusTitles(snapshot: MonitorSnapshot, shownIds: Set<Str
     }
     val runs = snapshot.runs.associateBy { it.runId }
     val candidates = snapshot.pendingItems.mapTo(mutableSetOf()) { it.runId }
-    snapshot.runs.filter { it.workState in focusStates }.mapTo(candidates) { it.runId }
+    snapshot.runs.filter { it.workState in focusStates && !it.isAcknowledgedFailed }.mapTo(candidates) { it.runId }
     candidates.addAll(shownIds)
     val titles = candidates.associateWith { id -> runs[id]?.let(::runPrimaryTitle) ?: DisplayMapper.alias(id) }
     val labels = titles.mapValuesTo(mutableMapOf()) { it.value.focusPrefix() }

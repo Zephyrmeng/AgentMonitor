@@ -40,7 +40,7 @@ object SampleScenarios {
                     parentRelation = if (taskId == null) Coverage.UNKNOWN else Coverage.SUPPORTED,
                 ),
                 lastToolError = error, stateObservedAt = observed.toString(),
-                projectName = if (taskId == null) "发布前巡检" else "Agent Monitor",
+                projectName = if (taskId == null) "发布前巡检" else "AgentMonitor",
                 taskTitle = if (taskId == uiTask) "柔光玻璃与状态监控优化" else null,
                 runTitle = title,
             )
@@ -59,7 +59,7 @@ object SampleScenarios {
                 add(run("ops-check", Source.CODEX_CLI, WorkState.FAILED, 60, "核验发布前回归测试基线"))
             }
             if (scenario == SampleScenario.RUNNING_AND_PENDING) {
-                add(run("ops-done", Source.CODEX_CLI, WorkState.COMPLETED, 90, null, session = "ops-history"))
+                add(run("ops-done", Source.CODEX_CLI, WorkState.COMPLETED, 90, "归档构建产物与校验清单", session = "ops-history"))
             }
         }
         val pending = runs.filter {
@@ -187,6 +187,7 @@ object SampleScenarios {
                     run.source, run.projectId, run.worktreeId, run.taskId, run.taskIdConfirmed, run.runId,
                     run.parentRunId, run.sessionId, run.turnId, requestId(run), run.capabilities, errorCode = code,
                     projectName = run.projectName, taskTitle = run.taskTitle, runTitle = run.runTitle,
+                    activity = run.activity, activityDetail = run.activityDetail, failureReason = run.failureReason,
                 ),
             )
         val events = buildList {

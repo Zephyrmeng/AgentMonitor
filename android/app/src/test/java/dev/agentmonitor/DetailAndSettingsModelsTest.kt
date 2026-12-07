@@ -36,7 +36,7 @@ class DetailAndSettingsModelsTest {
 
     @Test fun explainsUnpairedReplyAsUnconfirmedAndKeepsPairedReplyHonest() {
         val reply = "等待你在电脑端回复 · 当前协议未上报具体提问内容"
-        assertEquals(DetailExplanation("快照标记为等待答复，但缺少对应待办明细，当前状态尚未确认", null),
+        assertEquals(DetailExplanation("快照标记为待答复，但缺少对应待办明细，当前状态尚未确认", null),
             detailExplanation(run.copy(workState = WorkState.AWAITING_REPLY), null))
         assertEquals(DetailExplanation(reply, null),
             detailExplanation(run.copy(workState = WorkState.AWAITING_REPLY), pending(WorkState.AWAITING_REPLY)))
@@ -139,7 +139,7 @@ class DetailAndSettingsModelsTest {
     }
 
     @Test fun usesConfirmedTaskOrFallsBackToSession() {
-        assertEquals("确认任务" to run.taskId, detailTaskContext(run))
+        assertEquals("所属任务" to run.taskId, detailTaskContext(run))
         assertEquals("会话" to run.sessionId, detailTaskContext(run.copy(taskId = null, taskIdConfirmed = false)))
     }
 
@@ -300,7 +300,7 @@ class DetailAndSettingsModelsTest {
         val tilesWithTask = detailOptionalContextTiles(run.copy(taskId = "task-1", taskIdConfirmed = true, taskTitle = "修复中继", turnId = "turn-7"), project)
         assertEquals(
             listOf(
-                DetailMetaTile("确认任务", "修复中继", monospace = false),
+                DetailMetaTile("所属任务", "修复中继", monospace = false),
                 DetailMetaTile("当前回合", "turn-7", monospace = true),
             ),
             tilesWithTask,
@@ -345,7 +345,7 @@ class DetailAndSettingsModelsTest {
             ),
         )
         assertEquals(
-            "错误码：超时 · Codex CLI · 工作树 wt-main · 回合 turn-2 · 历史补洞",
+            "错误码：超时 · Codex CLI · 工作树 wt-main · 回合 turn-2 · 历史同步",
             timelineEventSubtitle(event, isReplay = true),
         )
     }

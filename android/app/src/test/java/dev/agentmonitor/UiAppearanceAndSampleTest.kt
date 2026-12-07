@@ -93,7 +93,7 @@ class UiAppearanceAndSampleTest {
             assertEquals(widgetLine.split(" · "), listOf(times.dataLabel(false), times.macLabel(false)))
             val card = buildStatusNotificationContent(snapshot, TransportState.DISCONNECTED, zone = zone, today = day)
             assertEquals(widgetLine, card.subText)
-            assertEquals("○ 上次运行中 · 主控编排与接口契约核对 · Agent Monitor", card.focusLine.text)
+            assertEquals("○ 上次运行中 · 主控编排与接口契约核对 · AgentMonitor", card.focusLine.text)
             assertEquals(2..6, card.focusLine.boldRange)
         }
     }
@@ -362,7 +362,7 @@ class UiAppearanceAndSampleTest {
             assertEquals((if (online) "电脑在线 · " else "") + "18:00 同步", content.subText)
             val state = if (online) "待审批" else "上次待审批"
             val symbol = if (online) "▲" else "○"
-            assertEquals("$symbol $state · 核验首页主结论与暗色对比度 · Agent Monitor", content.focusLine.text)
+            assertEquals("$symbol $state · 核验首页主结论与暗色对比度 · AgentMonitor", content.focusLine.text)
             assertEquals(2 until 2 + state.length, content.focusLine.boldRange)
             val secondState = if (online) "待答复" else "上次待答复"
             assertEquals("$symbol $secondState · 确认预发环境配置变更范围 · 发布前巡检", content.secondaryLine?.text)
@@ -378,7 +378,7 @@ class UiAppearanceAndSampleTest {
             summary = mixed.summary.copy(pendingAttentionCount = 3))
         val content = buildStatusNotificationContent(snapshot, TransportState.CONNECTED)
         assertEquals("3 项待处理 · 1 项失败", content.title)
-        assertEquals("▲ 待审批（等 20 秒）· 核验首页主结论与暗色对比度 · Agent Monitor", content.focusLine.text)
+        assertEquals("▲ 待审批（等 20 秒）· 核验首页主结论与暗色对比度 · AgentMonitor", content.focusLine.text)
         assertEquals("▲ 待答复（等 40 秒）· 确认预发环境配置变更范围 · 发布前巡检", content.secondaryLine?.text)
         assertEquals("其余：待答复 1 · 失败 1 · 运行 1 · 最近结束 ${mixed.summary.recentEndedCount}", content.otherWork)
     }
@@ -391,8 +391,8 @@ class UiAppearanceAndSampleTest {
         val content = buildStatusNotificationContent(snapshot, bundle.transport)
         assertEquals("2 项运行中", content.title)
         assertEquals(StatusNotificationTone.RUNNING, content.tone)
-        assertEquals("● 运行中 · ${ordered[0].runTitle} · Agent Monitor", content.focusLine.text)
-        assertEquals("● 运行中 · ${ordered[1].runTitle} · Agent Monitor", content.secondaryLine?.text)
+        assertEquals("● 运行中 · ${ordered[0].runTitle} · AgentMonitor", content.focusLine.text)
+        assertEquals("● 运行中 · ${ordered[1].runTitle} · AgentMonitor", content.secondaryLine?.text)
         assertNull(content.otherWork)
     }
 
@@ -403,7 +403,7 @@ class UiAppearanceAndSampleTest {
         val disconnected = buildStatusNotificationContent(snapshot, bundle.transport)
         assertEquals("中继已断开 · 上次状态", disconnected.title)
         assertEquals(StatusNotificationTone.MUTED, disconnected.tone)
-        assertEquals("○ 上次待审批 · 核验首页主结论与暗色对比度 · Agent Monitor", disconnected.focusLine.text)
+        assertEquals("○ 上次待审批 · 核验首页主结论与暗色对比度 · AgentMonitor", disconnected.focusLine.text)
         assertEquals("○ 上次失败 · 核验发布前回归测试基线 · 发布前巡检", disconnected.secondaryLine?.text)
         assertEquals("其余：运行 1 · 最近结束 ${snapshot.summary.recentEndedCount}", disconnected.otherWork)
 
@@ -413,7 +413,7 @@ class UiAppearanceAndSampleTest {
         )
         val stale = buildStatusNotificationContent(onlyRunning, TransportState.CONNECTED)
         assertEquals("心跳已过期 · 上次状态", stale.title)
-        assertEquals("○ 上次运行中 · 主控编排与接口契约核对 · Agent Monitor", stale.focusLine.text)
+        assertEquals("○ 上次运行中 · 主控编排与接口契约核对 · AgentMonitor", stale.focusLine.text)
         assertEquals("恢复连接后将自动同步最新状态", stale.secondaryLine?.text)
         assertNull(stale.otherWork)
     }

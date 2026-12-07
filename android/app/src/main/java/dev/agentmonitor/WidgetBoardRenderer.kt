@@ -213,7 +213,6 @@ internal fun renderBoardWidget(context: Context, appWidgetId: Int, state: BoardW
         rv.setTextViewText(slot.titleId, row.title)
         rv.setTextViewTextSize(slot.titleId, TypedValue.COMPLEX_UNIT_SP, row.titleSp)
         rv.setColor(slot.titleId, "setTextColor", R.color.text_primary)
-        rv.setViewLayoutWidth(slot.titleId, row.titleLayoutWidthPx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
 
         if (row.trailingText != null) {
             rv.setViewVisibility(slot.trailingId, View.VISIBLE)
@@ -245,7 +244,6 @@ internal fun renderBoardWidget(context: Context, appWidgetId: Int, state: BoardW
         }
         rv.setTextViewText(slot.timeId, styledTime)
         rv.setColor(slot.timeId, "setTextColor", row.timeColorRes)
-        rv.setViewLayoutWidth(slot.timeId, row.timeWidthDp, TypedValue.COMPLEX_UNIT_DIP)
     }
     return rv
 }

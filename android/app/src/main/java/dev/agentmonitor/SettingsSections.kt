@@ -39,7 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.yukonga.miuix.kmp.basic.Switch
 
 private val HYPER_OS_CHECKS = listOf(
-    "在系统应用设置中核对后台活动、自启动与电池策略；若支持，测试时将电池策略设为「无限制」。",
+    "在系统应用设置中核对后台活动、自启动与电池策略；为保持后台连接稳定，建议将电池策略设为「无限制」。",
     "允许通知和锁屏显示，核对「$STATUS_CHANNEL_NAME」和「关键提醒」，再把 Agent 状态小组件添加到桌面。",
     "从本页开启监控。Android 15 及以上版本的后台同步额度用完后，可回到本页重新开启。",
 )
@@ -150,7 +150,7 @@ internal fun AlertSettings(appearance: AppearanceController, turnEnded: OutcomeA
         Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("关键事件提醒分级", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "待审批、等待答复、明确失败始终走高优先级强提醒渠道。",
+                "待审批、待答复、明确失败始终走高优先级强提醒渠道。",
                 color = colors.textSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )

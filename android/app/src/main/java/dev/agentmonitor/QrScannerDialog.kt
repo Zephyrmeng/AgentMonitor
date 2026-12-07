@@ -27,8 +27,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -159,57 +162,81 @@ internal fun QrScannerDialog(
                         SoftGlassAmbientCanvas(Modifier.fillMaxSize())
                     }
 
+                    val cameraUnavailable = !hasCameraPermission || cameraError != null
+                    val scrollableMode = cameraUnavailable || manualExpanded
                     Column(
-                        Modifier.fillMaxSize().safeDrawingPadding()
+                        Modifier.fillMaxSize()
+                            .safeDrawingPadding()
+                            .imePadding()
                             .padding(horizontal = SoftGlassSpacing.screenHorizontal, vertical = 12.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         QrScannerHeader(onDismiss)
 
-                        if (!hasCameraPermission || cameraError != null) {
-                            QrCameraUnavailableCard(
-                                permissionDenied = !hasCameraPermission,
-                                permissionRequested = permissionRequested,
-                                cameraError = cameraError,
-                                onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                                onOpenSettings = { openAppCameraSettings(context) },
-                            )
+                        if (scrollableMode) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (cameraUnavailable) {
+                                    QrCameraUnavailableCard(
+                                        permissionDenied = !hasCameraPermission,
+                                        permissionRequested = permissionRequested,
+                                        cameraError = cameraError,
+                                        compact = manualExpanded,
+                                        onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                                        onOpenSettings = { openAppCameraSettings(context) },
+                                    )
+                                }
+                                QrManualFallbackArea(
+                                    expanded = manualExpanded,
+                                    input = manualInput,
+                                    error = manualError,
+                                    reduceMotion = reduceMotion,
+                                    onToggle = {
+                                        manualExpanded = !manualExpanded
+                                        manualError = null
+                                    },
+                                    onInputChange = {
+                                        manualInput = it
+                                        manualError = null
+                                    },
+                                    onPaste = {
+                                        val clip = clipboardPairingText(context)
+                                        if (clip.isBlank()) {
+                                            manualError = "剪贴板为空，请先在电脑端点击「复制完整配对串」。"
+                                        } else {
+                                            manualInput = clip
+                                            submitManual(clip)
+                                        }
+                                    },
+                                    onConfirm = { submitManual(manualInput) },
+                                )
+                            }
                         } else {
                             Spacer(Modifier.weight(1f))
-                        }
-
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (hasCameraPermission && cameraError == null && !manualExpanded) {
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 QrGuidanceBanner(scanError, reduceMotion)
+                                QrManualFallbackArea(
+                                    expanded = false,
+                                    input = manualInput,
+                                    error = manualError,
+                                    reduceMotion = reduceMotion,
+                                    onToggle = {
+                                        manualExpanded = true
+                                        manualError = null
+                                    },
+                                    onInputChange = {},
+                                    onPaste = {},
+                                    onConfirm = {},
+                                )
                             }
-                            QrManualFallbackArea(
-                                expanded = manualExpanded,
-                                input = manualInput,
-                                error = manualError,
-                                reduceMotion = reduceMotion,
-                                onToggle = {
-                                    manualExpanded = !manualExpanded
-                                    manualError = null
-                                },
-                                onInputChange = {
-                                    manualInput = it
-                                    manualError = null
-                                },
-                                onPaste = {
-                                    val clip = clipboardPairingText(context)
-                                    if (clip.isBlank()) {
-                                        manualError = "剪贴板为空，请先在电脑端点击「复制完整配对串」。"
-                                    } else {
-                                        manualInput = clip
-                                        submitManual(clip)
-                                    }
-                                },
-                                onConfirm = { submitManual(manualInput) },
-                            )
                         }
                     }
                 }
@@ -241,11 +268,32 @@ private fun QrCameraUnavailableCard(
     permissionDenied: Boolean,
     permissionRequested: Boolean,
     cameraError: String?,
+    compact: Boolean = false,
     onRequestPermission: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = LocalSoftGlassColors.current
     V3GroupedCard(elevated = true) {
+        if (compact) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    V3ToneChip(if (permissionDenied) "需要相机权限" else "相机不可用", V3Tone.ATTENTION)
+                    Text(
+                        if (permissionDenied) "仅本地离线扫码，也可在下方粘贴配对链接" else (cameraError ?: "无法启动后置相机"),
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                if (permissionDenied) {
+                    MonitorActionButton("授权", onRequestPermission, primary = false)
+                }
+            }
+            return@V3GroupedCard
+        }
         Column(
             Modifier.fillMaxWidth().padding(SoftGlassSpacing.cardPadding),
             verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -76,7 +76,7 @@ class SnapshotStoreTest {
     @Test
     fun displayUsesClosedLabelsMasksUnsafeIdsAndLocalizesAbsoluteTime() {
         assertEquals("工具不可用", DisplayMapper.error(ToolErrorCode.UNAVAILABLE))
-        assertEquals("等待答复", DisplayMapper.work(WorkState.AWAITING_REPLY))
+        assertEquals("待答复", DisplayMapper.work(WorkState.AWAITING_REPLY))
         assertEquals("Codex CLI", DisplayMapper.source(Source.CODEX_CLI))
         assertEquals("已隐藏", DisplayMapper.alias("/private/example"))
         assertEquals("已隐藏", DisplayMapper.alias("sh -c command"))

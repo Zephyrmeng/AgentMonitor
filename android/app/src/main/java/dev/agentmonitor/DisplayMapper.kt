@@ -72,7 +72,7 @@ object DisplayMapper {
     fun work(state: WorkState): String = when (state) {
         WorkState.RUNNING -> "运行中"
         WorkState.APPROVAL_REQUESTED -> "待审批"
-        WorkState.AWAITING_REPLY -> "等待答复"
+        WorkState.AWAITING_REPLY -> "待答复"
         WorkState.IDLE -> "空闲"
         WorkState.TURN_ENDED -> "本轮已结束"
         WorkState.COMPLETED -> "任务已完成"

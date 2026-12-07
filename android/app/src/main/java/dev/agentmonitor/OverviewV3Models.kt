@@ -7,9 +7,17 @@ import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
 
+internal const val OVERVIEW_TOP_DECK_ITEM_KEY = "top-deck"
+
+internal fun shouldShowOverviewTopDeckItem(
+    sampleScenario: SampleScenario,
+    showConnectionCard: Boolean,
+    showSummaryDeck: Boolean,
+): Boolean = sampleScenario != SampleScenario.NONE || showConnectionCard || showSummaryDeck
+
 internal val DECK_KPI_FILTERS = listOf(RunFilter.ALL, RunFilter.PENDING, RunFilter.RUNNING, RunFilter.FAILED)
 
-internal enum class KpiCellTone { NEUTRAL, WARN, RUN, FAIL }
+internal enum class KpiCellTone { NEUTRAL, WARN, RUN, FAIL, MUTED }
 
 @Immutable
 internal data class DeckKpiCell(
@@ -41,7 +49,12 @@ internal fun buildDeckKpiCells(counts: MonitorSummary): List<DeckKpiCell> = list
     DeckKpiCell(RunFilter.ALL, "全部", counts.totalRuns, KpiCellTone.NEUTRAL),
     DeckKpiCell(RunFilter.PENDING, "▲ 待处理", counts.pendingAttentionCount, KpiCellTone.WARN),
     DeckKpiCell(RunFilter.RUNNING, "● 运行", counts.runningCount, KpiCellTone.RUN),
-    DeckKpiCell(RunFilter.FAILED, "✕ 失败", counts.failedCount, KpiCellTone.FAIL),
+    DeckKpiCell(
+        RunFilter.FAILED,
+        "✕ 失败",
+        counts.failedCount,
+        if (counts.failedCount > 0) KpiCellTone.FAIL else KpiCellTone.MUTED,
+    ),
 )
 
 internal fun activeDeckFilter(filter: RunFilter): RunFilter =
@@ -84,26 +97,31 @@ internal data class DeckHostHeaderModel(
     val modeLabel: String?,
 )
 
-internal fun resolveDeckHostHeader(profile: ConnectionProfile?, link: LinkHealth): DeckHostHeaderModel {
+internal fun resolveDeckHostHeader(
+    profile: ConnectionProfile?,
+    link: LinkHealth,
+    compactMode: Boolean = false,
+): DeckHostHeaderModel {
     if (profile == null) {
         return DeckHostHeaderModel(title = link.overviewLabel(), modeLabel = null)
     }
     val modeLabel = when (link) {
-        LinkHealth.ONLINE -> profile.mode.label
-        LinkHealth.COLLECTOR_STALE -> "心跳过期"
-        LinkHealth.RELAY_DISCONNECTED -> "连接断开"
-        LinkHealth.UNSYNCED -> "同步中"
+        LinkHealth.ONLINE -> if (compactMode && profile.mode == ConnectionMode.REMOTE) "远程" else profile.mode.label
+        LinkHealth.COLLECTOR_STALE -> if (compactMode) "过期" else "心跳过期"
+        LinkHealth.RELAY_DISCONNECTED -> if (compactMode) "已断开" else "连接断开"
+        LinkHealth.UNSYNCED -> if (compactMode) "同步" else "同步中"
     }
     return DeckHostHeaderModel(title = profile.displayName, modeLabel = modeLabel)
 }
 
-internal fun compactAttentionPillText(queue: AttentionQueue): String? {
+internal fun compactAttentionPillText(queue: AttentionQueue, compactMode: Boolean = false): String? {
     if (queue.totalCount <= 0L) return null
     val parts = buildList {
         if (queue.pendingCount > 0) add("▲${queue.pendingCount}")
         if (queue.failedCount > 0) add("✕${queue.failedCount}")
     }
-    return parts.takeIf { it.isNotEmpty() }?.let { "${it.joinToString(" · ")} →" }
+    if (parts.isEmpty()) return null
+    return if (compactMode) parts.joinToString(" ") else "${parts.joinToString(" · ")} →"
 }
 
 internal fun attentionStripText(queue: AttentionQueue): String? {
@@ -204,8 +222,9 @@ internal sealed interface OverviewProjectListItem {
         val header: ProjectTreeRow.ProjectHeader,
         override val position: CardSegmentPosition,
         override val isLastInSection: Boolean,
+        private val keyOverride: String? = null,
     ) : OverviewProjectListItem {
-        override val key: String get() = header.key
+        override val key: String get() = keyOverride ?: header.key
         override val contentType: String get() = "project-header"
     }
 
@@ -226,33 +245,89 @@ internal sealed interface OverviewProjectListItem {
         override val position: CardSegmentPosition,
         val isFirstRow: Boolean,
         override val isLastInSection: Boolean,
+        private val customKey: String? = null,
     ) : OverviewProjectListItem {
-        override val key: String get() = model.key
+        override val key: String get() = customKey ?: model.key
         override val contentType: String get() = "project-run"
+    }
+
+    @Immutable
+    data class SectionHeading(
+        override val key: String,
+        val title: String,
+        val count: Int,
+    ) : OverviewProjectListItem {
+        override val contentType: String get() = "section-heading"
+        override val position: CardSegmentPosition get() = CardSegmentPosition.SINGLE
+        override val isLastInSection: Boolean get() = false
     }
 }
 
 internal fun flattenOverviewProjectSegments(
     sections: List<OverviewProjectUiSection>,
+    keyPrefix: String = "",
 ): List<OverviewProjectListItem> = buildList {
     for (section in sections) {
-        val rows = if (section.header.collapsed) emptyList() else section.rows
+        val header = if (keyPrefix.isEmpty()) section.header else section.header.copy(
+            projectId = section.header.projectId,
+        )
+        val rows = if (header.collapsed) emptyList() else section.rows
         if (rows.isEmpty()) {
-            add(OverviewProjectListItem.Header(section.header, CardSegmentPosition.SINGLE, isLastInSection = true))
+            val single = OverviewProjectListItem.Header(header, CardSegmentPosition.SINGLE, isLastInSection = true)
+            add(if (keyPrefix.isEmpty()) single else single.withPrefix(keyPrefix))
             continue
         }
-        add(OverviewProjectListItem.Header(section.header, CardSegmentPosition.TOP, isLastInSection = false))
+        val top = OverviewProjectListItem.Header(header, CardSegmentPosition.TOP, isLastInSection = false)
+        add(if (keyPrefix.isEmpty()) top else top.withPrefix(keyPrefix))
         val lastIndex = rows.lastIndex
         rows.forEachIndexed { index, row ->
             val isFirst = index == 0
             val isLast = index == lastIndex
             val pos = if (isLast) CardSegmentPosition.BOTTOM else CardSegmentPosition.MIDDLE
             when (row) {
-                is OverviewProjectUiRow.GroupHeading ->
-                    add(OverviewProjectListItem.Group(row.row, pos, isFirstRow = isFirst, isLastInSection = isLast))
-                is OverviewProjectUiRow.RunCard ->
-                    add(OverviewProjectListItem.Run(row.model, pos, isFirstRow = isFirst, isLastInSection = isLast))
+                is OverviewProjectUiRow.GroupHeading -> {
+                    val gRow = if (keyPrefix.isEmpty()) row.row else row.row.copy(key = "$keyPrefix${row.row.key}")
+                    add(OverviewProjectListItem.Group(gRow, pos, isFirstRow = isFirst, isLastInSection = isLast))
+                }
+                is OverviewProjectUiRow.RunCard -> add(
+                    OverviewProjectListItem.Run(
+                        row.model, pos, isFirstRow = isFirst, isLastInSection = isLast,
+                        customKey = if (keyPrefix.isEmpty()) null else "$keyPrefix${row.model.key}",
+                    ),
+                )
             }
         }
+    }
+}
+
+private fun OverviewProjectListItem.Header.withPrefix(prefix: String): OverviewProjectListItem.Header =
+    copy(header = header.copy(projectId = header.projectId), keyOverride = "$prefix${header.key}")
+
+internal fun buildAcknowledgedFailedSegments(
+    projects: List<MonitorProject>,
+    ackedRuns: Map<String, MonitorRun>,
+    collapsedProjectIds: Set<String>,
+    pendingByRunId: Map<String, PendingItem>,
+    dataAsOf: String?,
+    childCounts: Map<String, Int>,
+    titles: SnapshotTitles,
+    highlights: Map<String, RunHighlight>,
+): List<OverviewProjectListItem> {
+    if (ackedRuns.isEmpty()) return emptyList()
+    val rows = buildProjectTree(projects, ackedRuns, collapsedProjectIds, titles = titles)
+    if (rows.isEmpty()) return emptyList()
+    val uiSections = projectOverviewSections(
+        sections = groupProjectTreeSections(rows),
+        pendingByRunId = pendingByRunId,
+        dataAsOf = dataAsOf,
+        childCounts = childCounts,
+        titles = titles,
+        highlights = highlights,
+    )
+    val flattened = flattenOverviewProjectSegments(uiSections, keyPrefix = "acked/")
+    if (flattened.isEmpty()) return emptyList()
+    return buildList(flattened.size + 1) {
+        add(OverviewProjectListItem.SectionHeading("acked-failures-heading", "已读失败", ackedRuns.size))
+        addAll(flattened)
     }
 }

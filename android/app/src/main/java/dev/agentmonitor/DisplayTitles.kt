@@ -53,7 +53,7 @@ internal fun visualTitleKey(title: String): String = buildString {
 }
 
 internal fun taskGroupLabel(task: TaskGroup): String =
-    task.taskTitle?.let { "确认任务 · $it" } ?: "确认任务 ${DisplayMapper.alias(task.taskId)}"
+    task.taskTitle?.let { "任务 · $it" } ?: "任务 ${DisplayMapper.alias(task.taskId)}"
 
 internal fun sessionGroupLabel(): String = "独立会话"
 

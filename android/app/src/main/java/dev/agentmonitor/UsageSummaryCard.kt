@@ -5,7 +5,6 @@ import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,6 +44,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -149,7 +149,6 @@ internal fun OverviewQuotaCompactDock(
     val dark = LocalDarkTheme.current
     val tint = LocalResolvedEffect.current.useLightSurfaceTint
     val reduceMotion = LocalResolvedEffect.current.reduceMotion
-    val scrollState = rememberScrollState()
     val chevronAngle by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = if (reduceMotion) snap() else AgentMotionSprings.disclosureSpec(),
@@ -160,11 +159,6 @@ internal fun OverviewQuotaCompactDock(
         dark -> Color(0xFF0B1018).copy(alpha = 0.18f)
         else -> Color.White.copy(alpha = 0.22f)
     }
-    val showOverflowBadge = shouldShowQuotaOverflowBadge(
-        overflowCount = dock.overflowCount,
-        scrollMaxValue = scrollState.maxValue,
-        canScrollForward = scrollState.canScrollForward,
-    )
     val pressIndication = if (reduceMotion) null else PressScaleIndication.Choice
 
     V3CardSegment(
@@ -200,23 +194,7 @@ internal fun OverviewQuotaCompactDock(
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                     maxLines = 1, softWrap = false,
                 )
-                Row(
-                    modifier = Modifier.weight(1f).horizontalScroll(scrollState).padding(end = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    for (item in dock.items) key(item.key) { QuotaMiniChip(item = item, tint = tint) }
-                }
-                if (showOverflowBadge) {
-                    val moreBg = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.staleSoft
-                    Text(
-                        "+${dock.overflowCount}",
-                        Modifier.background(moreBg, SoftGlassShapes.capsule).padding(horizontal = 5.5.dp, vertical = 2.dp),
-                        color = colors.textTertiary, fontWeight = FontWeight.Bold,
-                        style = tabularStyle(MaterialTheme.typography.labelSmall).copy(fontSize = 10.sp),
-                        maxLines = 1, softWrap = false,
-                    )
-                }
+                QuotaFittedChipsRow(items = dock.items, tint = tint, modifier = Modifier.weight(1f))
                 MonitorChevron(Modifier.graphicsLayer { rotationZ = chevronAngle }, color = colors.textTertiary)
             }
 
@@ -228,7 +206,8 @@ internal fun OverviewQuotaCompactDock(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth(),
+                            Modifier.fillMaxWidth()
+                                .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onToggle),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -251,6 +230,64 @@ internal fun OverviewQuotaCompactDock(
             }
         }
     }
+}
+
+@Composable
+private fun QuotaFittedChipsRow(items: List<QuotaSourceUiModel>, tint: Boolean, modifier: Modifier = Modifier) {
+    val colors = LocalSoftGlassColors.current
+    val moreBg = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.staleSoft
+    SubcomposeLayout(modifier) { constraints ->
+        val gapPx = 5.dp.roundToPx()
+        val availWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE / 2
+        val unbounded = Constraints(maxHeight = constraints.maxHeight)
+        val rawChips = subcompose("chips") {
+            for (item in items) key(item.key) { QuotaMiniChip(item = item, tint = tint) }
+        }.map { it.measure(unbounded) }
+        val chipWidths = IntArray(rawChips.size) { rawChips[it].width }
+        val probeW = if (items.size > 1) {
+            subcompose("probe") { QuotaOverflowPill(items.size - 1, moreBg, colors.textTertiary) }
+                .first().measure(unbounded).width
+        } else 0
+        val visibleCount = fitQuotaChipCount(chipWidths, availWidth, gapPx) { probeW }
+        val overflow = (items.size - visibleCount).coerceAtLeast(0)
+        val badge = if (overflow > 0) {
+            subcompose("badge-$overflow") { QuotaOverflowPill(overflow, moreBg, colors.textTertiary) }
+                .first().measure(unbounded)
+        } else null
+        val badgeReserve = if (badge != null) gapPx + badge.width else 0
+        val shown = if (visibleCount == 1 && rawChips.isNotEmpty() && rawChips[0].width + badgeReserve > availWidth) {
+            val maxChipW = (availWidth - badgeReserve).coerceAtLeast(1)
+            listOf(
+                subcompose("clamped-0") { QuotaMiniChip(item = items[0], tint = tint) }
+                    .first().measure(Constraints(maxWidth = maxChipW, maxHeight = constraints.maxHeight)),
+            )
+        } else rawChips.take(visibleCount)
+        val rowH = maxOf(shown.maxOfOrNull { it.height } ?: 0, badge?.height ?: 0, constraints.minHeight)
+        val layoutW = if (constraints.hasBoundedWidth) constraints.maxWidth else {
+            shown.sumOf { it.width } + gapPx * (shown.size - 1).coerceAtLeast(0) + badgeReserve
+        }
+        layout(layoutW, rowH) {
+            var x = 0
+            for (p in shown) {
+                p.placeRelative(x, (rowH - p.height) / 2)
+                x += p.width + gapPx
+            }
+            if (badge != null) {
+                badge.placeRelative((layoutW - badge.width).coerceAtLeast(x), (rowH - badge.height) / 2)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuotaOverflowPill(overflowCount: Int, bg: Color, fg: Color) {
+    Text(
+        "+$overflowCount",
+        Modifier.background(bg, SoftGlassShapes.capsule).padding(horizontal = 5.5.dp, vertical = 2.dp),
+        color = fg, fontWeight = FontWeight.Bold,
+        style = tabularStyle(MaterialTheme.typography.labelSmall).copy(fontSize = 10.sp),
+        maxLines = 1, softWrap = false,
+    )
 }
 
 @Composable
@@ -321,81 +358,49 @@ private fun QuotaMiniChip(
 }
 
 @Composable
-private fun QuotaExpandedSourceRow(
-    item: QuotaSourceUiModel,
-    tint: Boolean,
-) {
+private fun QuotaExpandedSourceRow(item: QuotaSourceUiModel, tint: Boolean) {
     val colors = LocalSoftGlassColors.current
     val singleColumnWindows = LocalDensity.current.fontScale >= 1.25f || item.windows.size <= 1
     val rowBg = if (tint) colors.textPrimary.copy(alpha = 0.036f) else colors.staleSoft
     val badgeBg = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.cardFillLowFx
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(quotaExpandedRowShape)
-            .background(rowBg, quotaExpandedRowShape)
+        modifier = Modifier.fillMaxWidth().clip(quotaExpandedRowShape).background(rowBg, quotaExpandedRowShape)
             .then(if (!tint) Modifier.border(0.75.dp, colors.lowFxBorder, quotaExpandedRowShape) else Modifier)
             .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Row(
-                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.weight(1f, fill = false).padding(end = 6.dp),
+                Arrangement.spacedBy(6.dp),
+                Alignment.CenterVertically,
             ) {
                 AgentBrandHaloIcon(brand = item.brand, visualSize = 18.dp)
                 Text(
-                    text = item.displayName,
-                    color = colors.textPrimary,
+                    item.displayName, color = colors.textPrimary, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             if (item.todayBadgeText != null) {
                 Text(
-                    text = item.todayBadgeText,
-                    modifier = Modifier
-                        .background(badgeBg, tokenBadgeShape)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    color = colors.textSecondary,
-                    style = tabularStyle(
-                        MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                    ),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
+                    item.todayBadgeText,
+                    Modifier.background(badgeBg, tokenBadgeShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = colors.textSecondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+                    style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)),
                 )
             }
         }
 
         if (item.windows.isNotEmpty()) {
             if (singleColumnWindows) {
-                for (win in item.windows) {
-                    QuotaRemainingWindowCell(window = win, modifier = Modifier.fillMaxWidth())
-                }
+                for (win in item.windows) QuotaRemainingWindowCell(win, Modifier.fillMaxWidth())
             } else {
                 for (pair in item.windows.chunked(2)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        QuotaRemainingWindowCell(window = pair[0], modifier = Modifier.weight(1f))
-                        if (pair.size > 1) {
-                            QuotaRemainingWindowCell(window = pair[1], modifier = Modifier.weight(1f))
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        QuotaRemainingWindowCell(pair[0], Modifier.weight(1f))
+                        if (pair.size > 1) QuotaRemainingWindowCell(pair[1], Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -403,21 +408,15 @@ private fun QuotaExpandedSourceRow(
 
         if (item.detailLine != null) {
             Text(
-                text = item.detailLine,
-                color = colors.textTertiary,
+                item.detailLine, color = colors.textTertiary, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
 @Composable
-private fun QuotaRemainingWindowCell(
-    window: QuotaWindowUiModel,
-    modifier: Modifier = Modifier,
-) {
+private fun QuotaRemainingWindowCell(window: QuotaWindowUiModel, modifier: Modifier = Modifier) {
     val colors = LocalSoftGlassColors.current
     val accent = when (window.severity) {
         QuotaSeverity.CRITICAL -> colors.failed
@@ -429,45 +428,22 @@ private fun QuotaRemainingWindowCell(
         QuotaSeverity.WARN -> colors.attention
         QuotaSeverity.NORMAL -> colors.textSecondary
     }
-
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text(
-                text = window.label,
-                modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp),
-                color = colors.textSecondary,
+                window.label, Modifier.weight(1f, fill = false).padding(end = 4.dp),
+                color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 fontWeight = if (window.isPrimaryPool) FontWeight.Bold else FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = window.metaText,
-                color = metaColor,
+                window.metaText, color = metaColor, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
                 style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
             )
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(quotaTrackShape)
-                .background(colors.dividerSubtle, quotaTrackShape),
-        ) {
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(quotaTrackShape).background(colors.dividerSubtle, quotaTrackShape)) {
             if (window.progressFraction > 0f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(window.progressFraction)
-                        .fillMaxHeight()
-                        .background(accent, quotaTrackShape),
-                )
+                Box(Modifier.fillMaxWidth(window.progressFraction).fillMaxHeight().background(accent, quotaTrackShape))
             }
         }
     }

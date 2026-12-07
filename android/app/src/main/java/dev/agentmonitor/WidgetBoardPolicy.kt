@@ -139,10 +139,10 @@ private fun singleLineTrailingLabel(projectName: String, disambiguationTag: Stri
     val cleanProject = projectName.trim()
     val cleanTag = disambiguationTag?.trim()?.takeIf { it.isNotEmpty() }
     return when {
-        cleanTag == null -> cleanProject.takeIf { it.isNotEmpty() }?.shortWidgetLabel(13)
-        cleanProject.isEmpty() -> cleanTag.shortWidgetLabel(12)
-        visualTitleKey(cleanTag) == visualTitleKey(cleanProject) -> cleanProject.shortWidgetLabel(13)
-        else -> "${cleanProject.shortWidgetLabel(8)} ${cleanTag.shortWidgetLabel(8)}"
+        cleanTag == null -> cleanProject.takeIf { it.isNotEmpty() }?.shortWidgetLabel(10)
+        cleanProject.isEmpty() -> cleanTag.shortWidgetLabel(10)
+        visualTitleKey(cleanTag) == visualTitleKey(cleanProject) -> cleanProject.shortWidgetLabel(10)
+        else -> "${cleanProject.shortWidgetLabel(7)} ${cleanTag.shortWidgetLabel(6)}"
     }
 }
 
@@ -161,9 +161,9 @@ private fun widgetPillBgRes(textColorRes: Int): Int = when (textColorRes) {
     else -> R.drawable.widget_pill_stale_bg
 }
 
-private fun widgetUrgentRowDrawableRes(state: WorkState): Int = when (state) {
-    WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> R.drawable.widget_row_urgent_attention_bg
-    WorkState.FAILED -> R.drawable.widget_row_urgent_failed_bg
+private fun widgetUrgentRowDrawableRes(state: WorkState, failureAcknowledged: Boolean = false): Int = when {
+    state == WorkState.APPROVAL_REQUESTED || state == WorkState.AWAITING_REPLY -> R.drawable.widget_row_urgent_attention_bg
+    state == WorkState.FAILED && !failureAcknowledged -> R.drawable.widget_row_urgent_failed_bg
     else -> 0
 }
 
@@ -277,18 +277,22 @@ internal fun planBoardWidget(
         emptyList()
     } else {
         tasks.rows.take(maxSlots).mapIndexed { index, row ->
-            val stateColor = when (row.state) {
-                WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> R.color.attention
-                WorkState.FAILED -> R.color.failed
-                WorkState.RUNNING -> R.color.running
-                WorkState.TURN_ENDED, WorkState.COMPLETED -> R.color.ended
+            val ackedFailed = row.state == WorkState.FAILED && row.failureAcknowledged
+            val stateColor = when {
+                row.state == WorkState.APPROVAL_REQUESTED || row.state == WorkState.AWAITING_REPLY -> R.color.attention
+                ackedFailed -> R.color.text_secondary
+                row.state == WorkState.FAILED -> R.color.failed
+                row.state == WorkState.RUNNING -> R.color.running
+                row.state == WorkState.TURN_ENDED || row.state == WorkState.COMPLETED -> R.color.ended
                 else -> R.color.stale
             }
-            val rowBgRes = widgetUrgentRowDrawableRes(row.state)
-            val prevUrgent = index > 0 && widgetUrgentRowDrawableRes(tasks.rows[index - 1].state) != 0
+            val rowBgRes = widgetUrgentRowDrawableRes(row.state, row.failureAcknowledged)
+            val prevRow = if (index > 0) tasks.rows[index - 1] else null
+            val prevUrgent = prevRow != null && widgetUrgentRowDrawableRes(prevRow.state, prevRow.failureAcknowledged) != 0
             val adjacentUrgent = rowBgRes != 0 || prevUrgent
-            val route = if (!status.isSample) row.route else when (row.state) {
-                WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY, WorkState.FAILED -> MonitorRoute.Attention
+            val route = if (!status.isSample) row.route else when {
+                row.state == WorkState.APPROVAL_REQUESTED || row.state == WorkState.AWAITING_REPLY -> MonitorRoute.Attention
+                row.state == WorkState.FAILED && !row.failureAcknowledged -> MonitorRoute.Attention
                 else -> MonitorRoute.Overview
             }
             val haloBoxSize = when {

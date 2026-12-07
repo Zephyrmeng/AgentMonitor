@@ -35,9 +35,9 @@
             android:background="@drawable/widget_single_right_zone_pure_white_bg"
             android:gravity="center_vertical|end"
             android:orientation="vertical"
-            android:paddingStart="10dp"
+            android:paddingStart="8dp"
             android:paddingTop="5dp"
-            android:paddingEnd="10dp"
+            android:paddingEnd="8dp"
             android:paddingBottom="5dp">
 
             <TextView

@@ -135,6 +135,7 @@ internal fun RunDetailScreen(
                     link = link,
                     sample = sample,
                     modifier = gap,
+                    timeline = history,
                 )
             }
             val activityLine = DisplayMapper.activityLine(run)
@@ -172,7 +173,7 @@ internal fun RunDetailScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "竖向事件时间轴",
+                    "事件时间轴",
                     Modifier.semantics { heading() },
                     color = LocalSoftGlassColors.current.textSecondary,
                     style = MaterialTheme.typography.titleSmall,
@@ -258,7 +259,7 @@ private fun CopyRunIdButton(runId: String) {
         primary = false,
         onClick = {
             val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@MonitorActionButton
-            clipboard.setPrimaryClip(ClipData.newPlainText("Agent Monitor 实例 ID", runId))
+            clipboard.setPrimaryClip(ClipData.newPlainText("AgentMonitor 实例 ID", runId))
             copies++
         },
     )

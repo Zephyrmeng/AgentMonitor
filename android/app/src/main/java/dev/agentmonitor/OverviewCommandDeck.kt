@@ -121,12 +121,16 @@ private fun DeckSingleTopBar(
         LinkHealth.RELAY_DISCONNECTED -> colors.failed to colors.failedSoft
         LinkHealth.UNSYNCED -> colors.stale to colors.staleSoft
     }
-    val hostHeader = remember(activeProfile, link) { resolveDeckHostHeader(activeProfile, link) }
+    val compactHeader = LocalDensity.current.fontScale >= 1.2f
+    val hostHeader = remember(activeProfile, link, compactHeader) { resolveDeckHostHeader(activeProfile, link, compactHeader) }
     val syncTime = remember(snapshot?.dataAsOf, snapshot?.generatedAt) { commandDeckSyncTime(snapshot) }
-    val pillText = remember(snapshot != null, queue) { if (snapshot != null) compactAttentionPillText(queue) else null }
+    val pillText = remember(snapshot != null, queue, compactHeader) {
+        if (snapshot != null) compactAttentionPillText(queue, compactHeader) else null
+    }
 
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 11.dp, end = 10.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .padding(start = if (compactHeader) 9.dp else 11.dp, end = if (compactHeader) 8.dp else 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -134,8 +138,8 @@ private fun DeckSingleTopBar(
             Modifier.weight(1f, fill = false)
                 .heightIn(min = 48.dp)
                 .springPress(onClick = onHostClick)
-                .padding(end = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(end = if (compactHeader) 3.dp else 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 4.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(13.dp).background(dotGlow, CircleShape), contentAlignment = Alignment.Center) {
@@ -176,7 +180,7 @@ private fun DeckSingleTopBar(
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 3.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
@@ -366,6 +370,7 @@ private fun KpiRailCellView(
         KpiCellTone.WARN -> colors.attention
         KpiCellTone.RUN -> colors.running
         KpiCellTone.FAIL -> colors.failed
+        KpiCellTone.MUTED -> colors.textTertiary
     }
 
     Box(

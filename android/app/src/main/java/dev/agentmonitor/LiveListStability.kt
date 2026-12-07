@@ -113,7 +113,10 @@ internal data class RunHighlightTracker(
     private val previous: Map<String, WorkState>? = null,
     val highlights: Map<String, RunHighlight> = emptyMap(),
 ) {
-    fun observe(runs: List<MonitorRun>, nowMs: Long) = observe(runs.associate { it.runId to it.workState }, nowMs)
+    fun observe(runs: List<MonitorRun>, nowMs: Long) = observe(
+        runs.associate { it.runId to if (it.isAcknowledgedFailed) WorkState.TURN_ENDED else it.workState },
+        nowMs,
+    )
 
     fun observeAttention(entries: List<AttentionListEntry>, nowMs: Long) =
         observe(entries.associate { it.key to it.state }, nowMs)

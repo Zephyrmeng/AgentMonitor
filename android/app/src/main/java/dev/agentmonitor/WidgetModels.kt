@@ -44,9 +44,9 @@ internal enum class WidgetAgentBrand(val iconRes: Int, val label: String) {
 internal fun widgetSystemIconRes(online: Boolean): Int =
     if (online) R.drawable.ic_halo_agent_system_idle else R.drawable.ic_halo_agent_system_muted
 
-internal fun widgetUrgentRowBgColorRes(state: WorkState): Int? = when (state) {
-    WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> R.color.widget_row_attention_bg
-    WorkState.FAILED -> R.color.widget_row_failed_bg
+internal fun widgetUrgentRowBgColorRes(state: WorkState, failureAcknowledged: Boolean = false): Int? = when {
+    state == WorkState.APPROVAL_REQUESTED || state == WorkState.AWAITING_REPLY -> R.color.widget_row_attention_bg
+    state == WorkState.FAILED && !failureAcknowledged -> R.color.widget_row_failed_bg
     else -> null
 }
 
@@ -80,12 +80,16 @@ internal fun selectWidgetRows(snapshot: MonitorSnapshot?, maxRows: Int): List<Wi
             runs[pending.runId]?.let { yield(WidgetTaskRow(it, pending.workState)) }
         }
         for (state in listOf(WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY, WorkState.FAILED, WorkState.RUNNING)) {
-            yieldAll(snapshot.runs.asSequence().filter { it.workState == state }.map { WidgetTaskRow(it) })
+            yieldAll(
+                snapshot.runs.asSequence()
+                    .filter { if (state == WorkState.FAILED) it.isUnreadFailed else it.workState == state }
+                    .map { WidgetTaskRow(it) },
+            )
         }
         if (generated != null && recentStart != null) {
             val ended = setOf(WorkState.TURN_ENDED, WorkState.COMPLETED, WorkState.CANCELLED)
             yieldAll(snapshot.runs.asSequence()
-                .filter { it.workState in ended }
+                .filter { it.workState in ended || it.isAcknowledgedFailed }
                 .mapNotNull { run -> DisplayMapper.instant(run.stateObservedAt)?.let { it to run } }
                 .filter { (observed, _) -> observed in recentStart..generated }
                 .sortedByDescending { (observed, _) -> observed }
@@ -128,7 +132,7 @@ private fun buildWidgetStatus(
     return WidgetStatus(
         snapshot, DisplayMapper.link(display.transport, snapshot), sample != null,
         resolveWidgetBackdropRes(effectiveStyle, surface), showCounts, fontScale,
-        if (sample == null) ConnectionStatus(phase, current?.receivedAt) else null, surface, effectiveStyle,
+        if (sample == null) ConnectionStatus(phase, resolveConnectionSnapshotInstant(current)) else null, surface, effectiveStyle,
     )
 }
 
@@ -203,6 +207,7 @@ internal fun buildWidgetProjectGroups(
     val activeMembers = snapshot.runs.asSequence().distinctBy { it.runId }.mapNotNull { run ->
         val pending = prioritizedPending[run.runId]
         val state = pending?.workState ?: run.workState
+        if (pending == null && run.isAcknowledgedFailed) return@mapNotNull null
         if (state !in activeWidgetStates) return@mapNotNull null
         ActiveGroupMember(
             run, state, pending?.waitingSince?.let(DisplayMapper::instant),

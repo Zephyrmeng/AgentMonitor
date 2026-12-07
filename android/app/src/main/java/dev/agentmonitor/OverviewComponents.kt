@@ -170,6 +170,7 @@ internal data class OverviewRunUiModel(
     val isLastChild: Boolean,
     val ancestorGuides: List<Boolean>,
     val highlight: RunHighlight?,
+    val failureAcknowledged: Boolean = false,
 )
 
 internal fun buildOverviewRunUiModel(
@@ -187,12 +188,14 @@ internal fun buildOverviewRunUiModel(
         waitedDurationLabel(it.waitingSince, dataAsOf)
             ?: "等待自 ${compactObservedTime(it.waitingSince, today, zoneId)}"
     }
+    val ackedFailed = run.isAcknowledgedFailed
+    val badgeText = if (ackedFailed) "✕ 失败 · 已读" else "${DisplayMapper.workSymbol(run.workState)} ${DisplayMapper.work(run.workState)}"
     return OverviewRunUiModel(
         key = row.key,
         runId = run.runId,
         title = row.title,
         workState = run.workState,
-        stateBadgeText = "${DisplayMapper.workSymbol(run.workState)} ${DisplayMapper.work(run.workState)}",
+        stateBadgeText = badgeText,
         sourceLabel = DisplayMapper.source(run.source),
         brand = WidgetAgentBrand.from(run.source),
         observedLabel = waitLabel ?: compactObservedTime(run.stateObservedAt, today, zoneId),
@@ -206,6 +209,7 @@ internal fun buildOverviewRunUiModel(
         isLastChild = row.isLastChild,
         ancestorGuides = row.ancestorGuides,
         highlight = highlight,
+        failureAcknowledged = ackedFailed,
     )
 }
 
@@ -349,6 +353,24 @@ internal fun OverviewProjectSegmentItem(
                 model = item.model,
                 modifier = Modifier.fillMaxWidth(),
                 onRun = onRun,
+            )
+        }
+        is OverviewProjectListItem.SectionHeading -> Row(
+            modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                item.title,
+                color = LocalSoftGlassColors.current.textSecondary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "${item.count} 项",
+                color = LocalSoftGlassColors.current.textTertiary,
+                style = tabularStyle(MaterialTheme.typography.labelSmall),
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }

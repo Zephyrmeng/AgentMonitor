@@ -75,18 +75,20 @@ internal fun AttentionScreen(
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (scenario != SampleScenario.NONE) item("sample", contentType = "sample-banner") {
-                SampleModeBanner(scenario, onOpenPreview, onExitSample)
-            }
             item("heading", contentType = "page-heading") {
-                MonitorPageHeading("关注事项") {
-                    val (label, tone) = when {
-                        snapshot == null -> "尚无快照" to V3Tone.MUTED
-                        queue.totalBadgeCount == 0L -> "已清空" to V3Tone.ENDED
-                        queue.hasFailure -> queue.countsLabel() to V3Tone.FAILED
-                        else -> queue.countsLabel() to V3Tone.ATTENTION
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (scenario != SampleScenario.NONE) {
+                        SampleModeBanner(scenario, onOpenPreview, onExitSample)
                     }
-                    V3ToneChip(label, tone)
+                    MonitorPageHeading("关注事项") {
+                        val (label, tone) = when {
+                            snapshot == null -> "尚无快照" to V3Tone.MUTED
+                            queue.totalBadgeCount == 0L -> "已清空" to V3Tone.ENDED
+                            queue.hasFailure -> queue.countsLabel() to V3Tone.FAILED
+                            else -> queue.countsLabel() to V3Tone.ATTENTION
+                        }
+                        V3ToneChip(label, tone)
+                    }
                 }
             }
             items(presented, key = AttentionRow::renderKey, contentType = { it::class }) { row ->
@@ -97,7 +99,7 @@ internal fun AttentionScreen(
                             state = row.state,
                             title = row.title,
                             count = count,
-                            onAcknowledgeAll = if (row.state == WorkState.FAILED && count >= 2) {
+                            onAcknowledgeAll = if (row.state == WorkState.FAILED && count >= 1) {
                                 onAcknowledgeAllFailures
                             } else null,
                         )
@@ -332,7 +334,7 @@ private fun AttentionEmptyCard(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    "连接电脑后，待审批、等待答复与失败实例会按优先级汇总在这里。",
+                    "连接电脑后，待审批、待答复与失败实例会按优先级汇总在这里。",
                     color = colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,

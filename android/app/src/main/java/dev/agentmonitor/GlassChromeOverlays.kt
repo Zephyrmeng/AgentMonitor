@@ -14,10 +14,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 
-internal const val STATUS_BAR_SCRIM_TOP_ALPHA = 0.72f
-internal const val STATUS_BAR_SCRIM_MID_STOP = 0.68f
-internal const val STATUS_BAR_SCRIM_MID_ALPHA = 0.50f
+internal const val STATUS_BAR_SCRIM_TOP_ALPHA = 0.96f
+internal const val STATUS_BAR_SCRIM_MID_STOP = 0.72f
+internal const val STATUS_BAR_SCRIM_MID_ALPHA = 0.88f
 internal val statusBarScrimFadeDistance = 20.dp
+internal val statusBarScrimFeatherDistance = 16.dp
 internal val navigationRadius = 26.dp
 
 @Immutable
@@ -42,19 +43,27 @@ internal fun computeStatusBarScrimGeometry(
     firstVisibleItemIndex: Int,
     firstVisibleItemScrollOffset: Int,
     fadeDistancePx: Float,
+    featherPx: Float = 0f,
 ): StatusBarScrimGeometry {
-    val safeBottom = topInsetPx.coerceAtLeast(0f)
-    val progress = if (safeBottom <= 0f) {
+    val safeTopInset = topInsetPx.coerceAtLeast(0f)
+    val safeFeather = if (safeTopInset > 0f) featherPx.coerceAtLeast(0f) else 0f
+    val totalBottom = safeTopInset + safeFeather
+    val progress = if (safeTopInset <= 0f) {
         0f
     } else {
         statusBarScrimFraction(firstVisibleItemIndex, firstVisibleItemScrollOffset, fadeDistancePx)
     }
+    val resolvedMidStop = if (totalBottom > 0f && safeFeather > 0f) {
+        (safeTopInset / totalBottom).coerceIn(STATUS_BAR_SCRIM_MID_STOP, 0.92f)
+    } else {
+        STATUS_BAR_SCRIM_MID_STOP
+    }
     return StatusBarScrimGeometry(
         top = 0f,
-        bottom = safeBottom,
+        bottom = totalBottom,
         progress = progress,
         topAlpha = STATUS_BAR_SCRIM_TOP_ALPHA * progress,
-        midStop = STATUS_BAR_SCRIM_MID_STOP,
+        midStop = resolvedMidStop,
         midAlpha = STATUS_BAR_SCRIM_MID_ALPHA * progress,
         bottomAlpha = 0f,
     )
@@ -66,35 +75,40 @@ internal fun Modifier.statusBarScrollScrim(state: LazyListState): Modifier {
     val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
     return drawWithCache {
         val fadeDistancePx = statusBarScrimFadeDistance.toPx()
-        var cachedTop = Float.NaN
+        val featherPx = statusBarScrimFeatherDistance.toPx()
+        var cachedBottom = Float.NaN
+        var cachedMidStop = Float.NaN
         var cachedBrush: Brush? = null
         onDrawWithContent {
             drawContent()
             if (size.isEmpty()) return@onDrawWithContent
-            val top = topInsets.getTop(this).toFloat()
-            if (top <= 0f) return@onDrawWithContent
-            val progress = statusBarScrimFraction(
-                state.firstVisibleItemIndex,
-                state.firstVisibleItemScrollOffset,
-                fadeDistancePx,
+            val topInset = topInsets.getTop(this).toFloat()
+            if (topInset <= 0f) return@onDrawWithContent
+            val geom = computeStatusBarScrimGeometry(
+                topInsetPx = topInset,
+                firstVisibleItemIndex = state.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
+                fadeDistancePx = fadeDistancePx,
+                featherPx = featherPx,
             )
-            if (progress <= 0f) return@onDrawWithContent
-            if (top != cachedTop) {
-                cachedTop = top
+            if (geom.progress <= 0f || geom.bottom <= 0f) return@onDrawWithContent
+            if (geom.bottom != cachedBottom || geom.midStop != cachedMidStop) {
+                cachedBottom = geom.bottom
+                cachedMidStop = geom.midStop
                 cachedBrush = Brush.verticalGradient(
                     0f to base.copy(alpha = STATUS_BAR_SCRIM_TOP_ALPHA),
-                    STATUS_BAR_SCRIM_MID_STOP to base.copy(alpha = STATUS_BAR_SCRIM_MID_ALPHA),
+                    geom.midStop to base.copy(alpha = STATUS_BAR_SCRIM_MID_ALPHA),
                     1f to base.copy(alpha = 0f),
                     startY = 0f,
-                    endY = top,
+                    endY = geom.bottom,
                 )
             }
             val brush = cachedBrush ?: return@onDrawWithContent
             drawRect(
                 brush = brush,
                 topLeft = Offset.Zero,
-                size = Size(size.width, top),
-                alpha = progress,
+                size = Size(size.width, geom.bottom),
+                alpha = geom.progress,
             )
         }
     }

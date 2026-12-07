@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Agent Monitor</string>
+    <string name="app_name">AgentMonitor</string>
     <string name="widget_name">全览 · 4×3</string>
     <string name="widget_initial">上次状态 · 待处理 —\n数据截至 —\n电脑最近连接 —\n尚未同步</string>
     <string name="widget_compact_name">精简 · 4×2</string>

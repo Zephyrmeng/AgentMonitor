@@ -50,13 +50,18 @@ internal fun OverviewRunCard(
     val tint = LocalResolvedEffect.current.useLightSurfaceTint
     val guideColor = if (tint) colors.textPrimary.copy(alpha = 0.14f) else colors.lowFxBorder
     val indent = treeIndent(model.depth)
-    val (railColor, stateBg) = workColors(model.workState)
+    val sourceFill = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.staleSoft
+    val (railColor, stateBg) = if (model.failureAcknowledged) {
+        colors.textSecondary to sourceFill
+    } else {
+        workColors(model.workState)
+    }
     val timeColor = when {
         model.isWaitingLabel -> colors.attention
-        model.workState == WorkState.FAILED -> colors.failed
+        model.workState == WorkState.FAILED && !model.failureAcknowledged -> colors.failed
         else -> colors.textTertiary
     }
-    val sourceFill = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.staleSoft
+    val failureTextColor = if (model.failureAcknowledged) colors.textSecondary else colors.failed
     val guideModifier = if (model.depth > 0) {
         Modifier.drawWithCache {
             val ancestorXs = collectAncestorGuideXs(model.ancestorGuides)
@@ -182,7 +187,7 @@ internal fun OverviewRunCard(
             model.failureReason?.let { failureReason ->
                 Text(
                     failureReason,
-                    color = colors.failed,
+                    color = failureTextColor,
                     style = tabularStyle(MaterialTheme.typography.labelSmall),
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,

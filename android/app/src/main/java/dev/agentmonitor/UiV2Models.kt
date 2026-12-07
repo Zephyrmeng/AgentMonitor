@@ -72,7 +72,7 @@ internal fun buildAttentionQueue(snapshot: MonitorSnapshot?): AttentionQueue {
     val pending = DisplayMapper.pending(snapshot?.pendingItems.orEmpty()).map { PendingAttention(it, runs.getValue(it.runId)) }
     val approvals = pending.filter { it.item.workState == WorkState.APPROVAL_REQUESTED }
     val replies = pending.filter { it.item.workState == WorkState.AWAITING_REPLY }
-    val failures = runs.values.filter { it.workState == WorkState.FAILED }
+    val failures = runs.values.filter { it.isUnreadFailed }
         .sortedWith(compareByDescending<MonitorRun> { DisplayMapper.instant(it.stateObservedAt) }.thenBy { it.runId })
     return AttentionQueue(approvals, replies, failures, snapshot?.summary?.pendingAttentionCount ?: 0,
         snapshot?.summary?.failedCount ?: 0)
@@ -184,10 +184,24 @@ internal fun attentionFailureLine(
     } else "$time · $reason"
 }
 
+internal fun isSameTurnToolErrorNewer(run: MonitorRun, error: ToolError? = run.lastToolError): Boolean {
+    if (error == null || error.turnId != run.turnId) return false
+    val runAt = DisplayMapper.instant(run.stateObservedAt) ?: return false
+    val errAt = DisplayMapper.instant(error.observedAt) ?: return false
+    return errAt.isAfter(runAt)
+}
+
 internal fun failureReasonLine(
     run: MonitorRun, today: LocalDate? = null, zoneId: ZoneId = ZoneId.systemDefault(),
 ): String? {
     val error = run.lastToolError
+    val explicitReason = run.failureReason?.takeIf { run.workState == WorkState.FAILED }
+    if (explicitReason != null &&
+        !isSameTurnToolErrorNewer(run, error) &&
+        (explicitReason != FailureReason.TOOL_ERROR || error?.turnId != run.turnId)
+    ) {
+        return DisplayMapper.failureReason(explicitReason)
+    }
     if (error != null) {
         val message = DisplayMapper.error(error.errorCode)
         val failed = run.workState == WorkState.FAILED
@@ -195,7 +209,7 @@ internal fun failureReasonLine(
         val label = if (failed) "上回合" else error.labelForTurn(run.turnId)
         return "$label ${compactObservedTime(error.observedAt, today, zoneId)} · $message"
     }
-    val reason = run.failureReason?.takeIf { run.workState == WorkState.FAILED } ?: return null
+    val reason = explicitReason ?: return null
     return DisplayMapper.failureReason(reason)
 }
 
@@ -253,10 +267,10 @@ private fun projectBrandStateRank(state: WorkState): Int = when (state) {
 
 internal fun resolveProjectBrands(members: List<MonitorRun>): List<WidgetAgentBrand> {
     if (members.isEmpty()) return emptyList()
-    val active = members.filter { it.workState in activeProjectBrandStates }
+    val active = members.filter { it.workState in activeProjectBrandStates && !it.isAcknowledgedFailed }
     val candidates = if (active.isNotEmpty()) active else members
     val ordered = candidates.sortedWith(
-        compareBy<MonitorRun> { projectBrandStateRank(it.workState) }
+        compareBy<MonitorRun> { if (it.isAcknowledgedFailed) 4 else projectBrandStateRank(it.workState) }
             .thenByDescending { DisplayMapper.instant(it.stateObservedAt) ?: Instant.MIN }
             .thenBy { WidgetAgentBrand.from(it.source).ordinal }
             .thenBy { it.runId },
@@ -342,7 +356,7 @@ internal fun buildProjectTree(
         add(ProjectTreeRow.ProjectHeader(
             project.projectId, members.size, members.count { it.workState == WorkState.RUNNING },
             members.count { it.workState == WorkState.APPROVAL_REQUESTED || it.workState == WorkState.AWAITING_REPLY },
-            members.count { it.workState == WorkState.FAILED }, collapsed, project.title,
+            members.count { it.isUnreadFailed }, collapsed, project.title,
             brands = resolveProjectBrands(members),
         ))
         if (!collapsed) {

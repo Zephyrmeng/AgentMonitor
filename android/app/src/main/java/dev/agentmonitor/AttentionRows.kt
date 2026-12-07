@@ -25,7 +25,7 @@ internal sealed interface AttentionRow {
 
 private val sections = listOf(
     AttentionRow.Header(WorkState.APPROVAL_REQUESTED, "待审批"),
-    AttentionRow.Header(WorkState.AWAITING_REPLY, "等待答复"),
+    AttentionRow.Header(WorkState.AWAITING_REPLY, "待答复"),
     AttentionRow.Header(WorkState.FAILED, "明确失败"),
 )
 
@@ -88,6 +88,14 @@ internal fun attentionErrorBoxText(
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String? {
     val error = run.lastToolError
+    val explicitReason = run.failureReason?.takeIf { run.workState == WorkState.FAILED }
+    if (explicitReason != null &&
+        !isSameTurnToolErrorNewer(run, error) &&
+        (explicitReason != FailureReason.TOOL_ERROR || error?.turnId != run.turnId)
+    ) {
+        val time = compactObservedTime(run.stateObservedAt, today, zoneId)
+        return "失败 · ${DisplayMapper.failureReason(explicitReason)} · $time"
+    }
     if (error != null) {
         val time = compactObservedTime(error.observedAt, today, zoneId)
         return if (run.workState == WorkState.FAILED && error.turnId == run.turnId) {
@@ -96,7 +104,7 @@ internal fun attentionErrorBoxText(
             error.observationLine(run.turnId, today, zoneId)
         }
     }
-    val reason = run.failureReason?.takeIf { run.workState == WorkState.FAILED } ?: return null
+    val reason = explicitReason ?: return null
     val time = compactObservedTime(run.stateObservedAt, today, zoneId)
     return "失败 · ${DisplayMapper.failureReason(reason)} · $time"
 }

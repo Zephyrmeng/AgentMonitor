@@ -419,7 +419,7 @@ class UiV2ModelTest {
         assertEquals(listOf("project/p", "group/p/task/t", "run/a", "group/p/sessions", "run/b",
             "group/p/task/t/before/c", "run/c"), rows.map { it.key })
         assertEquals(listOf(0, 1, 0), rows.filterIsInstance<ProjectTreeRow.RunItem>().map { it.depth })
-        assertEquals(listOf("确认任务 t", "独立会话", "确认任务 t"),
+        assertEquals(listOf("任务 t", "独立会话", "任务 t"),
             rows.filterIsInstance<ProjectTreeRow.GroupHeader>().map { it.label })
         val onlyChild = buildProjectTree(listOf(project), mapOf("b" to b), emptySet())
         assertEquals(0, onlyChild.filterIsInstance<ProjectTreeRow.RunItem>().single().depth)

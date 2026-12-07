@@ -230,7 +230,15 @@ internal fun findQuickRemoteSwitchTarget(
     return profiles.profiles.firstOrNull { it.mode == ConnectionMode.REMOTE }
 }
 
+internal fun resolveConnectionSnapshotInstant(received: ReceivedSnapshot?): Instant? =
+    DisplayMapper.instant(received?.snapshot?.dataAsOf ?: received?.snapshot?.generatedAt) ?: received?.receivedAt
+
 internal data class ConnectionStatus(val phase: ConnectionPhase, val lastVerifiedAt: Instant?) {
     val stale get() = phase != ConnectionPhase.CONNECTED && lastVerifiedAt != null
     fun lastUpdateLabel() = lastVerifiedAt?.let { "最后更新 ${DisplayMapper.displayMinutes(it.toString())}" } ?: "尚未同步"
+    fun snapshotAlignedUpdateLabel(snapshot: MonitorSnapshot?): String = when {
+        snapshot?.dataAsOf != null -> "截至 ${compactObservedTime(snapshot.dataAsOf)}"
+        snapshot != null -> "快照 ${compactObservedTime(snapshot.generatedAt)}"
+        else -> lastUpdateLabel()
+    }
 }

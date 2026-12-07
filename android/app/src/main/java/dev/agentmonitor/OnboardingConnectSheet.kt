@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -234,10 +236,11 @@ internal fun OnboardingConnectSheet(
                 exit = if (reduceMotion) ExitTransition.None
                 else slideOutVertically(AgentMotionSprings.dismissOutSpec()) { it / 3 } + fadeOut(AgentMotionSprings.dismissOutSpec()),
             ) {
+                val scrollState = rememberScrollState()
                 Surface(
                     modifier = Modifier.fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
-                        .padding(top = 32.dp)
+                        .padding(top = 28.dp)
                         .clickable(remember { MutableInteractionSource() }, null) {},
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     color = colors.canvasBase,
@@ -245,39 +248,48 @@ internal fun OnboardingConnectSheet(
                 ) {
                     Column(
                         Modifier.fillMaxWidth()
-                            .windowInsetsPadding(
-                                WindowInsets.navigationBars.union(WindowInsets.ime)
-                                    .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-                            )
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
                     ) {
-                        Box(
-                            Modifier.align(Alignment.CenterHorizontally)
-                                .size(width = 36.dp, height = 4.dp)
-                                .background(colors.dividerSubtle, SoftGlassShapes.capsule),
-                        )
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            Modifier.fillMaxWidth().padding(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("连接电脑", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (needsSystemSelection) "电脑与手机同处局域网时，按以下两步完成配对。"
-                                    else "电脑端生成二维码后，直接用手机扫码连接。",
-                                    color = colors.textSecondary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            Box(Modifier.springPress(enabled = !state.busy) { state.close() }) {
-                                MonitorHeaderCapsule {
-                                    Text("关闭", color = colors.textSecondary, style = MaterialTheme.typography.labelLarge)
+                            Box(
+                                Modifier.align(Alignment.CenterHorizontally)
+                                    .size(width = 36.dp, height = 4.dp)
+                                    .background(colors.dividerSubtle, SoftGlassShapes.capsule),
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("连接电脑", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (needsSystemSelection) "电脑与手机同处局域网时，按以下两步完成配对。"
+                                        else "电脑端生成二维码后，直接用手机扫码连接。",
+                                        color = colors.textSecondary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Box(Modifier.springPress(enabled = !state.busy) { state.close() }) {
+                                    MonitorHeaderCapsule {
+                                        Text("关闭", color = colors.textSecondary, style = MaterialTheme.typography.labelLarge)
+                                    }
                                 }
                             }
                         }
+                        if (scrollState.canScrollBackward) {
+                            HorizontalDivider(thickness = 0.75.dp, color = colors.dividerSubtle)
+                        }
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .verticalScroll(scrollState)
+                                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                                .padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
 
                         if (needsSystemSelection) {
                             StepOneSelectMacCard(
@@ -336,14 +348,20 @@ internal fun OnboardingConnectSheet(
                             state.error?.let { V3ErrorBannerBox(it, maxLines = 4) }
                         }
 
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .springPress(enabled = !state.busy, onClick = onRemoteSettings),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
                                 "连接远程中继（高级）",
-                                modifier = Modifier.springPress(enabled = !state.busy, onClick = onRemoteSettings)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                 color = colors.textSecondary,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
                             )
+                        }
                         }
                     }
                 }
