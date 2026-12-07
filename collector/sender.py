@@ -13,8 +13,10 @@ from shared.protocol import (
     DISPLAY_FIELDS,
     TELEMETRY_FIELDS,
     TELEMETRY_ONLY_SOURCES,
+    has_usage_extensions_event,
     strip_display_fields_event,
     strip_telemetry_fields_event,
+    strip_usage_extensions_event,
 )
 from .outbox import Outbox
 from .telemetry_loop import TelemetryLoop
@@ -164,6 +166,10 @@ def http_transport(endpoint, bearer=None):
     return post
 
 
+def _has_usage_extensions(batch):
+    return any(has_usage_extensions_event(event) for event in batch)
+
+
 def _has_telemetry_extensions(batch):
     return any(
         any(k in event["payload"] for k in (*TELEMETRY_FIELDS, "usage_summary"))
@@ -231,7 +237,10 @@ class Sender:
             status = self.post({"events": batch, "drain_more": has_more})
             if status == 422:
                 candidate = batch
-                if keep_sending() and _has_telemetry_extensions(candidate):
+                if keep_sending() and _has_usage_extensions(candidate):
+                    candidate = [strip_usage_extensions_event(event) for event in candidate]
+                    status = self.post({"events": candidate, "drain_more": has_more})
+                if status == 422 and keep_sending() and _has_telemetry_extensions(candidate):
                     candidate = [strip_telemetry_fields_event(event) for event in candidate]
                     status = self.post({"events": candidate, "drain_more": has_more})
                 if status == 422 and keep_sending() and any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):

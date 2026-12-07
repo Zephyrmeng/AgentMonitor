@@ -1,7 +1,7 @@
 """Unit tests for read-only local Codex token and quota window probe."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -25,6 +25,9 @@ EXPECTED_SOURCE_KEYS = {
     "today_input_tokens",
     "today_output_tokens",
     "today_cached_input_tokens",
+    "quota_kind",
+    "quota_state",
+    "source_updated_at",
 }
 
 
@@ -338,3 +341,77 @@ def test_resolve_codex_home_and_sqlite_home_env_and_config(tmp_path, monkeypatch
 
     monkeypatch.setenv("AGENT_MONITOR_CODEX_DIR", "")
     assert usage_probe.resolve_codex_dir() is None
+
+
+def test_probe_codex_usage_zeros_expired_windows_and_extracts_credits_and_plan(tmp_path):
+    sdir = tmp_path / "sessions"
+    sdir.mkdir()
+    f = sdir / "rollout-expired-5h.jsonl"
+    # Last night's snapshot: 5h reset at 04:00Z (already passed at 09:00Z), 7d resets next week.
+    f.write_text(
+        _token_event(
+            "2026-12-06T23:10:00Z",
+            total=_usage(2000, 500, 300, 2300),
+            rate_limits={
+                "limit_id": "codex",
+                "primary": {"used_percent": 92.0, "window_minutes": 300, "resets_at": "2026-12-07T04:00:00Z"},
+                "secondary": {"used_percent": 38.5, "window_minutes": 10080, "resets_at": "2026-12-12T00:00:00Z"},
+                "credits": {"has_credits": True, "unlimited": False, "balance": "120.5"},
+                "plan_type": "pro",
+            },
+        ) + "\n",
+        encoding="utf-8",
+    )
+
+    res = probe_codex_usage(codex_dir=tmp_path, now="2026-12-07T09:00:00Z")
+    assert res is not None
+    src = res["sources"][0]
+    assert src["source"] == "codex_cli"
+    assert src["window_5h_used_pct"] == 0.0
+    assert src["window_5h_reset_at"] is None
+    assert src["window_7d_used_pct"] == 38.5
+    assert src["window_7d_reset_at"] == "2026-12-12T00:00:00Z"
+    assert src["quota_kind"] == "rolling_windows"
+    assert src["quota_state"] == "window_reset"
+    assert src["source_updated_at"] == "2026-12-06T23:10:00Z"
+    assert src["plan_label"] == "Pro"
+    assert src["credits_remaining"] == 120.5
+    assert src["credits_unit"] == "Credits"
+    assert src["today_total_tokens"] is None
+
+    # Exact boundary (reset_dt == now_dt) and both windows expired also zero out cleanly.
+    res_both = probe_codex_usage(codex_dir=tmp_path, now="2026-12-12T00:00:00Z")
+    assert res_both is not None
+    src_both = res_both["sources"][0]
+    assert src_both["window_5h_used_pct"] == 0.0 and src_both["window_5h_reset_at"] is None
+    assert src_both["window_7d_used_pct"] == 0.0 and src_both["window_7d_reset_at"] is None
+    assert src_both["quota_state"] == "window_reset"
+
+
+def test_probe_codex_usage_cuts_today_tokens_at_local_natural_midnight(tmp_path, monkeypatch):
+    sdir = tmp_path / "sessions"
+    sdir.mkdir()
+    tz_utc8 = timezone(timedelta(hours=8))
+    # Local day in UTC+8 for 2026-12-07 starts at 2026-12-06T16:00:00Z.
+    f = sdir / "rollout-tz.jsonl"
+    f.write_text(
+        "\n".join([
+            # 2026-12-06 23:30+08:00 (yesterday in UTC+8)
+            _token_event("2026-12-06T15:30:00Z", total=_usage(1000, 200, 100, 1100)),
+            # 2026-12-07 00:30+08:00 (today in UTC+8, though still Dec 06 in UTC!)
+            _token_event("2026-12-06T16:30:00Z", total=_usage(1600, 500, 250, 1850)),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    os.utime(f, None)
+
+    local_now = datetime(2026, 12, 7, 7, 15, 0, tzinfo=tz_utc8)
+    monkeypatch.setattr(usage_probe, "_current_local_now", lambda: local_now)
+    res = probe_codex_usage(codex_dir=tmp_path)
+    assert res is not None
+    assert res["captured_at"] == "2026-12-06T23:15:00Z"
+    src = res["sources"][0]
+    assert src["today_input_tokens"] == 600
+    assert src["today_cached_input_tokens"] == 300
+    assert src["today_output_tokens"] == 150
+    assert src["today_total_tokens"] == 750

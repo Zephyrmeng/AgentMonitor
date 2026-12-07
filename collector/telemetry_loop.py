@@ -7,7 +7,7 @@ import time
 
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
 from .reconciler import CLI_PROCESS_SOURCES, find_reconcilable_sessions, probe_live_cli_sources
-from .usage_probe import probe_codex_usage
+from .usage_probe import probe_all_local_usage, probe_codex_usage
 
 
 def _validate_positive_finite(value, name: str) -> float:
@@ -41,14 +41,29 @@ class TelemetryLoop:
         self.stale_grace_seconds = _validate_positive_finite(stale_grace_seconds, "stale_grace_seconds")
         self.codex_dir = codex_dir
         self.antigravity_dir = antigravity_dir
+        self.claude_dir = claude_dir
         self.kimi_dir = kimi_dir
         self.workbuddy_dir = workbuddy_dir
+        self.zcode_dir = zcode_dir
+        self.qwen_dir = qwen_dir
+        self.qoder_dir = qoder_dir
+        self.state_dir = state_dir
         self.clock = clock
 
         if usage_probe is not None:
             self.usage_probe = usage_probe
         elif enable_default_probes:
-            self.usage_probe = lambda: probe_codex_usage(codex_dir=self.codex_dir)
+            self.usage_probe = lambda: probe_all_local_usage(
+                codex_dir=self.codex_dir,
+                antigravity_dir=self.antigravity_dir,
+                claude_dir=self.claude_dir,
+                kimi_dir=self.kimi_dir,
+                workbuddy_dir=self.workbuddy_dir,
+                zcode_dir=self.zcode_dir,
+                qwen_dir=self.qwen_dir,
+                qoder_dir=self.qoder_dir,
+                state_dir=self.state_dir,
+            )
         else:
             self.usage_probe = None
 

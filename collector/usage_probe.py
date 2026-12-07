@@ -1,4 +1,4 @@
-"""Read-only local Codex rollout JSONL token and quota window probe."""
+"""Read-only local Codex rollout JSONL quota probe and multi-agent offline usage aggregator."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -14,11 +14,18 @@ try:
 except ModuleNotFoundError:  # Python 3.10 fallback
     tomllib = None  # type: ignore[assignment]
 
+from collector.claude_statusline_bridge import format_utc as _format_utc, normalize_pct as _normalize_pct
+from collector.usage_probe_common import (
+    MAX_COUNT as _MAX_COUNT, format_plan_label as _format_plan_label,
+    nonneg_int as _nonneg_int, nonneg_number as _nonneg_number,
+    normalize_antigravity_buckets, read_jsonl_tail_raw,
+    select_antigravity_primary_bucket, walk_jsonl_files,
+)
+
 _DEFAULT_TAIL_BYTES = 262144
 _DEFAULT_TIME_BUDGET = 0.15
-_MAX_SCAN_DEPTH = 8
+_DEFAULT_ALL_TIME_BUDGET = 0.45
 _MAX_CONFIG_BYTES = 65536
-_MAX_COUNT = 9223372036854775807
 _RECENT_LOOKBACK_SECONDS = 7 * 86400
 _MINUTE_CUTOFF_5H_VS_7D = 1440  # <= 24h maps to 5h slot; > 24h maps to 7d slot
 _ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$")
@@ -31,14 +38,11 @@ def resolve_codex_dir(explicit=None) -> Path | None:
     if explicit is not None:
         raw = str(explicit).strip()
         return Path(raw).expanduser() if raw else None
-    env_val = os.environ.get("AGENT_MONITOR_CODEX_DIR")
-    if env_val is not None:
-        raw = env_val.strip()
+    if "AGENT_MONITOR_CODEX_DIR" in os.environ:
+        raw = os.environ["AGENT_MONITOR_CODEX_DIR"].strip()
         return Path(raw).expanduser() if raw else None
-    codex_home = os.environ.get("CODEX_HOME")
-    if isinstance(codex_home, str) and codex_home.strip():
-        return Path(codex_home.strip()).expanduser()
-    return Path.home() / ".codex"
+    codex_home = os.environ.get("CODEX_HOME", "").strip()
+    return Path(codex_home).expanduser() if codex_home else (Path.home() / ".codex")
 
 
 _resolve_codex_dir = resolve_codex_dir
@@ -82,8 +86,7 @@ def _read_config_sqlite_home(codex_dir: Path) -> str | None:
     for line in text.splitlines():
         if line.strip().startswith("["):
             break
-        match = _SQLITE_HOME_LINE_RE.match(line)
-        if match:
+        if (match := _SQLITE_HOME_LINE_RE.match(line)):
             val = match.group(1) if match.group(1) is not None else match.group(2)
             return val.strip() if val and val.strip() else None
     return None
@@ -94,17 +97,20 @@ def resolve_codex_sqlite_dir(explicit=None, *, codex_dir=None) -> Path | None:
     if explicit is not None:
         raw = str(explicit).strip()
         return Path(raw).expanduser() if raw else None
-    sqlite_env = os.environ.get("CODEX_SQLITE_HOME")
-    if isinstance(sqlite_env, str) and sqlite_env.strip():
-        return Path(sqlite_env.strip()).expanduser()
+    sqlite_env = os.environ.get("CODEX_SQLITE_HOME", "").strip()
+    if sqlite_env:
+        return Path(sqlite_env).expanduser()
     base = resolve_codex_dir(codex_dir)
     if base is None:
         return None
-    cfg_val = _read_config_sqlite_home(base)
-    if cfg_val:
-        candidate = Path(cfg_val).expanduser()
-        return candidate if candidate.is_absolute() else (base / candidate)
+    if (cfg_val := _read_config_sqlite_home(base)):
+        cand = Path(cfg_val).expanduser()
+        return cand if cand.is_absolute() else (base / cand)
     return base
+
+
+def _current_local_now() -> datetime:
+    return datetime.now().astimezone()
 
 
 def _parse_datetime(value) -> datetime | None:
@@ -116,15 +122,21 @@ def _parse_datetime(value) -> datetime | None:
         ts = float(value)
         if not math.isfinite(ts):
             return None
-        if abs(ts) > 1e11:  # normalize milliseconds if encountered
-            ts /= 1000.0
+        for cutoff, scale in ((1e17, 1e9), (1e14, 1e6), (1e11, 1e3)):
+            if abs(ts) > cutoff:
+                ts /= scale
+                break
         try:
             return datetime.fromtimestamp(ts, tz=timezone.utc)
         except (OSError, OverflowError, ValueError):
             return None
     if isinstance(value, str):
         text = value.strip()
-        if not text or not _ISO_TS_RE.fullmatch(text):
+        if not text:
+            return None
+        if text.isdigit():
+            return _parse_datetime(int(text))
+        if not _ISO_TS_RE.fullmatch(text):
             return None
         norm = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"),
                       text[:-1] + "+00:00" if text.endswith("Z") else text)
@@ -136,15 +148,25 @@ def _parse_datetime(value) -> datetime | None:
     return None
 
 
-def _format_utc(dt: datetime) -> str | None:
-    utc = dt.astimezone(timezone.utc).replace(microsecond=0)
-    return utc.strftime("%Y-%m-%dT%H:%M:%SZ") if 1 <= utc.year <= 9999 else None
-
-
-def _nonneg_int(value) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+def resolve_local_day_bounds(now=None, *, local_tz=None) -> tuple[datetime, str, float, float] | None:
+    """Resolve current instant, wire UTC timestamp, and [day_start_ts, day_end_ts) in local calendar time."""
+    if now is None:
+        now_dt = _current_local_now()
+        if local_tz is not None:
+            now_dt = now_dt.astimezone(local_tz)
+    else:
+        parsed = _parse_datetime(now)
+        if parsed is None:
+            return None
+        if not isinstance(now, bool) and isinstance(now, (int, float)):
+            now_dt = parsed.astimezone(local_tz) if local_tz is not None else parsed.astimezone()
+        else:
+            now_dt = parsed.astimezone(local_tz) if local_tz is not None else parsed
+    captured_at = _format_utc(now_dt)
+    if captured_at is None:
         return None
-    return min(value, _MAX_COUNT)
+    day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    return now_dt, captured_at, day_start.timestamp(), (day_start + timedelta(days=1)).timestamp()
 
 
 def _extract_usage_tuple(raw) -> tuple[int, int, int, int] | None:
@@ -158,76 +180,64 @@ def _extract_usage_tuple(raw) -> tuple[int, int, int, int] | None:
     return inp_v, cached_v, out_v, total if total is not None else min(inp_v + out_v, _MAX_COUNT)
 
 
-def _normalize_pct(value) -> int | float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        return None
-    val = min(100.0, val)
-    rounded = round(val, 2)
-    return int(rounded) if rounded.is_integer() else rounded
-
-
-def _parse_window_entry(entry) -> tuple[int | float | None, str | None, float | None]:
+def _parse_window_entry(entry) -> tuple[int | float | None, datetime | None, float | None]:
     if not isinstance(entry, dict):
         return None, None, None
     pct = _normalize_pct(entry.get("used_percent"))
     reset_dt = _parse_datetime(entry.get("resets_at"))
-    reset_iso = _format_utc(reset_dt) if reset_dt is not None else None
     raw_mins = entry.get("window_minutes")
-    mins = None
-    if not isinstance(raw_mins, bool) and isinstance(raw_mins, (int, float)) and math.isfinite(raw_mins) and raw_mins > 0:
-        mins = float(raw_mins)
-    return pct, reset_iso, mins
+    mins = float(raw_mins) if (
+        not isinstance(raw_mins, bool) and isinstance(raw_mins, (int, float)) and math.isfinite(raw_mins) and raw_mins > 0
+    ) else None
+    return pct, reset_dt, mins
 
 
-def _extract_rate_limits(raw_rl) -> tuple[int, int | float | None, str | None, int | float | None, str | None] | None:
+def _extract_codex_credits(raw_credits) -> int | float | None:
+    if not isinstance(raw_credits, dict) or raw_credits.get("unlimited") is True:
+        return None
+    bal = _nonneg_number(raw_credits.get("balance"))
+    if bal is None or (raw_credits.get("has_credits") is False and bal <= 0):
+        return None
+    return bal
+
+
+def _extract_rate_limits(raw_rl) -> dict | None:
     if not isinstance(raw_rl, dict):
         return None
-    limit_id = raw_rl.get("limit_id")
-    # Priority 2 for primary codex quota, 1 for other model-specific quotas.
-    priority = 2 if limit_id in (None, "", "codex") else 1
-
-    w5_pct: int | float | None = None
-    w5_reset: str | None = None
-    w7_pct: int | float | None = None
-    w7_reset: str | None = None
-
+    priority = 2 if raw_rl.get("limit_id") in (None, "", "codex") else 1
+    w5_pct = w5_reset_dt = w7_pct = w7_reset_dt = None
     for slot_name in ("primary", "secondary"):
-        pct, reset_iso, mins = _parse_window_entry(raw_rl.get(slot_name))
-        if pct is None and reset_iso is None:
+        pct, reset_dt, mins = _parse_window_entry(raw_rl.get(slot_name))
+        if pct is None and reset_dt is None:
             continue
-        if mins is not None:
-            target = "5h" if mins <= _MINUTE_CUTOFF_5H_VS_7D else "7d"
-        else:
-            target = "5h" if slot_name == "primary" else "7d"
-        if target == "5h" and w5_pct is None and w5_reset is None:
-            w5_pct, w5_reset = pct, reset_iso
-        elif target == "7d" and w7_pct is None and w7_reset is None:
-            w7_pct, w7_reset = pct, reset_iso
+        target = ("5h" if mins <= _MINUTE_CUTOFF_5H_VS_7D else "7d") if mins is not None else (
+            "5h" if slot_name == "primary" else "7d"
+        )
+        if target == "5h" and w5_pct is None and w5_reset_dt is None:
+            w5_pct, w5_reset_dt = pct, reset_dt
+        elif target == "7d" and w7_pct is None and w7_reset_dt is None:
+            w7_pct, w7_reset_dt = pct, reset_dt
 
-    if w5_pct is None and w5_reset is None and w7_pct is None and w7_reset is None:
+    credits_rem = _extract_codex_credits(raw_rl.get("credits"))
+    plan_label = _format_plan_label(raw_rl.get("plan_type"))
+    has_windows = any(x is not None for x in (w5_pct, w5_reset_dt, w7_pct, w7_reset_dt))
+    if not has_windows and credits_rem is None:
         return None
-    return priority, w5_pct, w5_reset, w7_pct, w7_reset
+    return {
+        "priority": priority, "has_windows": has_windows,
+        "w5_pct": w5_pct, "w5_reset_dt": w5_reset_dt, "w7_pct": w7_pct, "w7_reset_dt": w7_reset_dt,
+        "credits_remaining": credits_rem, "plan_label": plan_label,
+    }
 
 
-def _collect_jsonl_files(
-    base_dir: Path,
-    *,
-    deadline: float,
-    min_mtime: float | None,
-) -> list[tuple[float, tuple[int, int], Path]]:
+def _collect_jsonl_files(base_dir: Path, *, deadline: float, min_mtime: float | None):
     try:
         if not base_dir.is_dir() or base_dir.is_symlink():
             return []
         base_resolved = base_dir.resolve(strict=True)
     except OSError:
         return []
-
-    found: list[tuple[float, tuple[int, int], Path]] = []
-    seen_dirs: set[tuple[int, int]] = set()
-    stack: list[tuple[Path, int]] = []
+    found = []
     for sub in ("sessions", "archived_sessions"):
         sub_path = base_dir / sub
         try:
@@ -235,88 +245,19 @@ def _collect_jsonl_files(
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
                 continue
             resolved = sub_path.resolve(strict=True)
-            if not resolved.is_relative_to(base_resolved):
-                continue
-            stack.append((resolved, 0))
+            if resolved.is_relative_to(base_resolved):
+                found.extend(walk_jsonl_files(
+                    resolved, base_resolved=base_resolved, deadline=deadline,
+                    min_mtime=min_mtime, clock_monotonic=time.monotonic,
+                ))
         except OSError:
             continue
-
-    while stack and time.monotonic() < deadline:
-        cur_dir, depth = stack.pop()
-        if depth > _MAX_SCAN_DEPTH:
-            continue
-        try:
-            dir_st = os.stat(cur_dir, follow_symlinks=False)
-        except OSError:
-            continue
-        dir_key = (dir_st.st_dev, dir_st.st_ino)
-        if dir_key in seen_dirs:
-            continue
-        seen_dirs.add(dir_key)
-
-        try:
-            with os.scandir(cur_dir) as it:
-                for entry in it:
-                    if time.monotonic() >= deadline:
-                        break
-                    try:
-                        if entry.is_symlink():
-                            continue
-                        st = os.stat(entry.path, follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if getattr(st, "st_file_attributes", 0) & 0x400:
-                        continue  # Windows reparse point (including junctions).
-                    if stat.S_ISDIR(st.st_mode):
-                        if depth < _MAX_SCAN_DEPTH:
-                            stack.append((Path(entry.path), depth + 1))
-                    elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".jsonl"):
-                        if min_mtime is not None and st.st_mtime < min_mtime:
-                            continue
-                        found.append((st.st_mtime, (st.st_dev, st.st_ino), Path(entry.path)))
-        except OSError:
-            continue
-
     found.sort(key=lambda item: item[0], reverse=True)
     return found
 
 
 def _read_tail_lines(path: Path, base_resolved: Path, tail_bytes: int) -> tuple[list[str], bool] | None:
-    try:
-        if path.is_symlink():
-            return None
-        resolved = path.resolve(strict=True)
-        if not resolved.is_relative_to(base_resolved):
-            return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        fd = os.open(resolved, flags)
-    except (OSError, ValueError):
-        return None
-    fh = None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
-            return None
-        fh = os.fdopen(fd, "rb")
-        with fh:
-            truncated = st.st_size > tail_bytes
-            if truncated:
-                fh.seek(st.st_size - tail_bytes)
-            raw = fh.read(tail_bytes)
-    except OSError:
-        return None
-    finally:
-        if fh is None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-    if truncated:
-        nl = raw.find(b"\n")
-        raw = raw[nl + 1:] if nl != -1 else b""
-    if not raw:
-        return [], truncated
-    return raw.decode("utf-8", errors="ignore").splitlines(), truncated
+    return read_jsonl_tail_raw(path, base_resolved, tail_bytes)
 
 
 def _extract_token_record(obj: dict) -> tuple[dict | None, dict | None, datetime | None]:
@@ -332,13 +273,11 @@ def _extract_token_record(obj: dict) -> tuple[dict | None, dict | None, datetime
         body = obj
     else:
         return None, None, None
-
     info = body.get("info") if isinstance(body.get("info"), dict) else None
     rl = body.get("rate_limits") if isinstance(body.get("rate_limits"), dict) else None
     if info is None and rl is None:
         return None, None, None
-    ts = _parse_datetime(obj.get("timestamp")) or _parse_datetime(body.get("timestamp"))
-    return info, rl, ts
+    return info, rl, (_parse_datetime(obj.get("timestamp")) or _parse_datetime(body.get("timestamp")))
 
 
 def _session_key_from_path(path: Path) -> str | None:
@@ -346,14 +285,9 @@ def _session_key_from_path(path: Path) -> str | None:
     return matches[-1].lower() if matches else None
 
 
-def probe_codex_usage(
-    *,
-    codex_dir=None,
-    now=None,
-    tail_bytes: int = _DEFAULT_TAIL_BYTES,
-    time_budget: float = _DEFAULT_TIME_BUDGET,
-) -> dict | None:
-    """Scan local Codex session JSONL files read-only for today's tokens and rate limits."""
+def _probe_codex_source(
+    *, codex_dir=None, now=None, local_tz=None, tail_bytes: int = _DEFAULT_TAIL_BYTES, time_budget: float = _DEFAULT_TIME_BUDGET,
+) -> tuple[str, dict] | None:
     if (isinstance(tail_bytes, bool) or not isinstance(tail_bytes, int) or tail_bytes < 1
             or isinstance(time_budget, bool) or not isinstance(time_budget, (int, float))
             or not math.isfinite(time_budget) or time_budget <= 0):
@@ -368,20 +302,12 @@ def probe_codex_usage(
     except OSError:
         return None
 
-    now_dt = _parse_datetime(now) if now is not None else datetime.now(timezone.utc)
-    if now_dt is None:
+    bounds = resolve_local_day_bounds(now=now, local_tz=local_tz)
+    if bounds is None:
         return None
-    captured_at = _format_utc(now_dt)
-    if captured_at is None:
-        return None
-
-    day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    day_end = day_start + timedelta(days=1)
-    day_start_ts = day_start.timestamp()
-    day_end_ts = day_end.timestamp()
+    now_dt, captured_at, day_start_ts, day_end_ts = bounds
     use_mtime_prune = now is None
     min_mtime = (now_dt.timestamp() - _RECENT_LOOKBACK_SECONDS) if use_mtime_prune else None
-
     deadline = time.monotonic() + float(time_budget)
     files = _collect_jsonl_files(base_dir, deadline=deadline, min_mtime=min_mtime)
     if not files:
@@ -389,15 +315,12 @@ def probe_codex_usage(
 
     seen_inodes: set[tuple[int, int]] = set()
     seen_sessions: set[str] = set()
-
-    today_input = 0
-    today_cached = 0
-    today_output = 0
-    today_total = 0
+    today_input = today_cached = today_output = today_total = 0
     has_today_tokens = False
-
+    latest_obs_epoch: float | None = None
     best_rl_key: tuple[int, float, int] | None = None
-    best_rl: tuple[int | float | None, str | None, int | float | None, str | None] | None = None
+    best_rl: dict | None = None
+    best_rl_epoch: float | None = None
 
     for file_mtime, inode, path in files:
         if time.monotonic() >= deadline:
@@ -432,37 +355,27 @@ def probe_codex_usage(
             info, rl, rec_ts = _extract_token_record(obj)
             if info is None and rl is None:
                 continue
-
             if rl is not None:
                 parsed_rl = _extract_rate_limits(rl)
                 if parsed_rl is not None:
-                    priority, w5_pct, w5_reset, w7_pct, w7_reset = parsed_rl
                     rec_epoch = rec_ts.timestamp() if rec_ts is not None else file_mtime
-                    candidate_key = (priority, rec_epoch, line_idx)
+                    candidate_key = (parsed_rl["priority"], rec_epoch, line_idx)
                     if best_rl_key is None or candidate_key > best_rl_key:
-                        best_rl_key = candidate_key
-                        best_rl = (w5_pct, w5_reset, w7_pct, w7_reset)
-
+                        best_rl_key, best_rl, best_rl_epoch = candidate_key, parsed_rl, rec_epoch
             if info is None:
                 continue
             total_usage = _extract_usage_tuple(info.get("total_token_usage"))
             last_usage = _extract_usage_tuple(info.get("last_token_usage"))
             if total_usage is None and last_usage is None:
                 continue
-
-            if rec_ts is not None:
-                rec_epoch = rec_ts.timestamp()
-                in_today = day_start_ts <= rec_epoch < day_end_ts
-            else:
-                in_today = use_mtime_prune and (day_start_ts <= file_mtime < day_end_ts)
-
+            rec_epoch = rec_ts.timestamp() if rec_ts is not None else file_mtime
+            in_today = (day_start_ts <= rec_epoch < day_end_ts) if rec_ts is not None else (
+                use_mtime_prune and (day_start_ts <= file_mtime < day_end_ts)
+            )
             delta: tuple[int, int, int, int] | None = None
             if total_usage is not None:
                 if prev_total is None:
-                    if not truncated:
-                        delta = total_usage
-                    elif last_usage is not None:
-                        delta = last_usage
+                    delta = total_usage if not truncated else last_usage
                 elif total_usage == prev_total:
                     delta = None
                 elif all(c >= p for c, p in zip(total_usage, prev_total)):
@@ -473,8 +386,7 @@ def probe_codex_usage(
             elif last_usage is not None:
                 sig = (rec_ts.timestamp() if rec_ts is not None else None, last_usage)
                 if sig != prev_last_sig:
-                    delta = last_usage
-                    prev_last_sig = sig
+                    delta, prev_last_sig = last_usage, sig
 
             if in_today and delta is not None:
                 has_today_tokens = True
@@ -482,19 +394,102 @@ def probe_codex_usage(
                 today_cached = min(today_cached + delta[1], _MAX_COUNT)
                 today_output = min(today_output + delta[2], _MAX_COUNT)
                 today_total = min(today_total + delta[3], _MAX_COUNT)
+                if latest_obs_epoch is None or rec_epoch > latest_obs_epoch:
+                    latest_obs_epoch = rec_epoch
 
     if best_rl is None and not has_today_tokens:
         return None
-    w5_pct, w5_reset, w7_pct, w7_reset = best_rl if best_rl is not None else (None, None, None, None)
-    return {
-        "captured_at": captured_at,
-        "sources": [{
-            "source": "codex_cli",
-            "window_5h_used_pct": w5_pct, "window_5h_reset_at": w5_reset,
-            "window_7d_used_pct": w7_pct, "window_7d_reset_at": w7_reset,
-            "today_total_tokens": today_total if has_today_tokens else None,
-            "today_input_tokens": today_input if has_today_tokens else None,
-            "today_output_tokens": today_output if has_today_tokens else None,
-            "today_cached_input_tokens": today_cached if has_today_tokens else None,
-        }],
+    w5_pct = w5_reset = w7_pct = w7_reset = credits_rem = plan_label = None
+    w5_expired = w7_expired = False
+    quota_kind = "local_usage_only"
+    if best_rl is not None:
+        credits_rem, plan_label = best_rl["credits_remaining"], best_rl["plan_label"]
+        if best_rl["has_windows"]:
+            quota_kind = "rolling_windows"
+            r5_dt, r7_dt = best_rl["w5_reset_dt"], best_rl["w7_reset_dt"]
+            if r5_dt is not None and r5_dt <= now_dt:
+                w5_pct, w5_reset, w5_expired = 0.0, None, True
+            else:
+                w5_pct, w5_reset = best_rl["w5_pct"], _format_utc(r5_dt)
+            if r7_dt is not None and r7_dt <= now_dt:
+                w7_pct, w7_reset, w7_expired = 0.0, None, True
+            else:
+                w7_pct, w7_reset = best_rl["w7_pct"], _format_utc(r7_dt)
+        elif credits_rem is not None:
+            quota_kind = "balance_only"
+
+    obs_epochs = [ep for ep in (best_rl_epoch, latest_obs_epoch) if ep is not None]
+    source_updated_at = _format_utc(datetime.fromtimestamp(max(obs_epochs), tz=timezone.utc)) if obs_epochs else captured_at
+    entry: dict = {
+        "source": "codex_cli",
+        "window_5h_used_pct": w5_pct, "window_5h_reset_at": w5_reset,
+        "window_7d_used_pct": w7_pct, "window_7d_reset_at": w7_reset,
+        "today_total_tokens": today_total if has_today_tokens else None,
+        "today_input_tokens": today_input if has_today_tokens else None,
+        "today_output_tokens": today_output if has_today_tokens else None,
+        "today_cached_input_tokens": today_cached if has_today_tokens else None,
+        "quota_kind": quota_kind, "source_updated_at": source_updated_at,
+        "quota_state": "window_reset" if (w5_expired or w7_expired) else "fresh",
+        **({"plan_label": plan_label} if plan_label is not None else {}),
+        **({"credits_remaining": credits_rem, "credits_unit": "Credits"} if credits_rem is not None else {}),
     }
+    return captured_at, entry
+
+
+def probe_codex_usage(
+    *, codex_dir=None, now=None, local_tz=None, tail_bytes: int = _DEFAULT_TAIL_BYTES, time_budget: float = _DEFAULT_TIME_BUDGET,
+) -> dict | None:
+    """Scan local Codex session JSONL files read-only for today's tokens and rate limits."""
+    probed = _probe_codex_source(
+        codex_dir=codex_dir, now=now, local_tz=local_tz, tail_bytes=tail_bytes, time_budget=time_budget,
+    )
+    return {"captured_at": probed[0], "sources": [probed[1]]} if probed is not None else None
+
+
+def probe_all_local_usage(
+    *, now=None, local_tz=None, time_budget: float = _DEFAULT_ALL_TIME_BUDGET,
+    codex_dir=None, antigravity_dir=None, claude_dir=None, kimi_dir=None,
+    workbuddy_dir=None, zcode_dir=None, qwen_dir=None, qoder_dir=None,
+    state_dir=None, claude_rate_limits_path=None,
+) -> dict | None:
+    """Aggregate read-only offline usage and local quota windows across all 8 supported agents."""
+    if isinstance(time_budget, bool) or not isinstance(time_budget, (int, float)) or not math.isfinite(time_budget) or time_budget <= 0:
+        return None
+    bounds = resolve_local_day_bounds(now=now, local_tz=local_tz)
+    if bounds is None:
+        return None
+    now_dt, captured_at, _, _ = bounds
+    eff_now = None if now is None else now_dt
+    eff_tz = now_dt.tzinfo if local_tz is None else local_tz
+
+    from collector.usage_local_probes import (
+        probe_antigravity_local_usage, probe_claude_local_usage, probe_kimi_local_usage,
+        probe_qoder_local_usage, probe_qwen_local_usage, probe_workbuddy_local_usage, probe_zcode_local_usage,
+    )
+
+    deadline = time.monotonic() + float(time_budget)
+    sources: list[dict] = []
+    runners = (
+        lambda b: (_probe_codex_source(codex_dir=codex_dir, now=eff_now, local_tz=eff_tz, time_budget=b) or (None, None))[1],
+        lambda b: probe_antigravity_local_usage(antigravity_dir=antigravity_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        lambda b: probe_claude_local_usage(
+            claude_dir=claude_dir, state_dir=state_dir, rate_limits_path=claude_rate_limits_path,
+            now=eff_now, local_tz=eff_tz, time_budget=b,
+        ),
+        lambda b: probe_kimi_local_usage(kimi_dir=kimi_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        lambda b: probe_workbuddy_local_usage(workbuddy_dir=workbuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        lambda b: probe_zcode_local_usage(zcode_dir=zcode_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        lambda b: probe_qwen_local_usage(qwen_dir=qwen_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        lambda b: probe_qoder_local_usage(qoder_dir=qoder_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+    )
+    for runner in runners:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        try:
+            item = runner(min(0.15, rem))
+            if isinstance(item, dict):
+                sources.append(item)
+        except Exception:
+            continue
+    return {"captured_at": captured_at, "sources": sources} if sources else None

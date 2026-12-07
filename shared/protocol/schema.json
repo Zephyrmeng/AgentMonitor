@@ -62,45 +62,16 @@
       "anyOf": [{"$ref": "#/$defs/Percent"}, {"type": "null"}]
     },
     "WorkState": {
-      "enum": [
-        "running",
-        "approval_requested",
-        "awaiting_reply",
-        "idle",
-        "turn_ended",
-        "completed",
-        "failed",
-        "cancelled",
-        "unknown"
-      ]
+      "enum": ["running", "approval_requested", "awaiting_reply", "idle", "turn_ended", "completed", "failed", "cancelled", "unknown"]
     },
     "LinkHealth": {
       "enum": ["online", "collector_stale", "relay_disconnected", "unsynced"]
     },
     "Source": {
-      "enum": [
-        "codex_cli",
-        "codex_desktop",
-        "antigravity",
-        "claude_code",
-        "workbuddy",
-        "kimi_code",
-        "zcode",
-        "qwen_code",
-        "qoder"
-      ]
+      "enum": ["codex_cli", "codex_desktop", "antigravity", "claude_code", "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder"]
     },
     "ActivityKind": {
-      "enum": [
-        "thinking",
-        "reading",
-        "searching",
-        "editing",
-        "executing",
-        "testing",
-        "browsing",
-        "delegating"
-      ]
+      "enum": ["thinking", "reading", "searching", "editing", "executing", "testing", "browsing", "delegating"]
     },
     "NullableActivityKind": {
       "anyOf": [{"$ref": "#/$defs/ActivityKind"}, {"type": "null"}]
@@ -118,19 +89,23 @@
       "enum": ["timeout", "nonzero_exit", "denied", "unavailable", "other"]
     },
     "FailureReason": {
-      "enum": [
-        "tool_error",
-        "rate_limited",
-        "quota_exceeded",
-        "max_turns",
-        "api_error",
-        "context_overflow",
-        "interrupted",
-        "unknown"
-      ]
+      "enum": ["tool_error", "rate_limited", "quota_exceeded", "max_turns", "api_error", "context_overflow", "interrupted", "unknown"]
     },
     "NullableFailureReason": {
       "anyOf": [{"$ref": "#/$defs/FailureReason"}, {"type": "null"}]
+    },
+    "UsageBucket": {
+      "type": "object",
+      "properties": {
+        "bucket_id": {"$ref": "#/$defs/Id"},
+        "bucket_label": {"$ref": "#/$defs/DisplayName"},
+        "window_kind": {"enum": ["5h", "7d", "daily", "monthly", "rolling", "credits"]},
+        "is_primary_bucket": {"type": "boolean"},
+        "used_pct": {"$ref": "#/$defs/NullablePercent"},
+        "reset_at": {"$ref": "#/$defs/NullableUtcTime"}
+      },
+      "required": ["bucket_id", "bucket_label", "window_kind"],
+      "additionalProperties": false
     },
     "UsageSourceSummary": {
       "type": "object",
@@ -143,7 +118,19 @@
         "today_total_tokens": {"$ref": "#/$defs/NullableCount"},
         "today_input_tokens": {"$ref": "#/$defs/NullableCount"},
         "today_output_tokens": {"$ref": "#/$defs/NullableCount"},
-        "today_cached_input_tokens": {"$ref": "#/$defs/NullableCount"}
+        "today_cached_input_tokens": {"$ref": "#/$defs/NullableCount"},
+        "quota_kind": {"anyOf": [{"enum": ["rolling_windows", "credits_pool", "multi_bucket", "balance_only", "local_usage_only"]}, {"type": "null"}]},
+        "quota_state": {"anyOf": [{"enum": ["fresh", "window_reset", "stale", "auth_expired", "probe_error"]}, {"type": "null"}]},
+        "source_updated_at": {"$ref": "#/$defs/NullableUtcTime"},
+        "plan_label": {"$ref": "#/$defs/NullableDisplayName"},
+        "cycle_used_pct": {"$ref": "#/$defs/NullablePercent"},
+        "cycle_reset_at": {"$ref": "#/$defs/NullableUtcTime"},
+        "cycle_window_kind": {"anyOf": [{"enum": ["daily", "weekly", "monthly", "custom"]}, {"type": "null"}]},
+        "credits_remaining": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "credits_total": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "credits_unit": {"$ref": "#/$defs/NullableDisplayName"},
+        "today_used_credits": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "buckets": {"anyOf": [{"type": "array", "maxItems": 6, "items": {"$ref": "#/$defs/UsageBucket"}}, {"type": "null"}]}
       },
       "required": ["source"],
       "additionalProperties": false
@@ -190,19 +177,7 @@
         },
         "error_code": {"$ref": "#/$defs/ToolErrorCode"}
       },
-      "required": [
-        "source",
-        "project_id",
-        "worktree_id",
-        "task_id",
-        "task_id_confirmed",
-        "run_id",
-        "parent_run_id",
-        "session_id",
-        "turn_id",
-        "request_id",
-        "capabilities"
-      ],
+      "required": ["source", "project_id", "worktree_id", "task_id", "task_id_confirmed", "run_id", "parent_run_id", "session_id", "turn_id", "request_id", "capabilities"],
       "additionalProperties": false,
       "allOf": [
         {
@@ -223,25 +198,10 @@
     },
     "EventType": {
       "enum": [
-        "collector.heartbeat",
-        "run.observed",
-        "run.started",
-        "turn.started",
-        "tool.started",
-        "tool.finished",
-        "tool.failed",
-        "run.idle",
-        "approval.requested",
-        "approval.resolved",
-        "reply.requested",
-        "reply.received",
-        "activity.confirmed",
-        "turn.ended",
-        "run.completed",
-        "run.failed",
-        "turn.failed",
-        "stop_failure",
-        "run.cancelled"
+        "collector.heartbeat", "run.observed", "run.started", "turn.started", "tool.started",
+        "tool.finished", "tool.failed", "run.idle", "approval.requested", "approval.resolved",
+        "reply.requested", "reply.received", "activity.confirmed", "turn.ended", "run.completed",
+        "run.failed", "turn.failed", "stop_failure", "run.cancelled"
       ]
     },
     "MonitorEvent": {
@@ -257,16 +217,7 @@
         "is_replay": {"type": "boolean"},
         "payload": {}
       },
-      "required": [
-        "protocol_version",
-        "event_id",
-        "producer_id",
-        "producer_epoch",
-        "seq",
-        "observed_at",
-        "event_type",
-        "payload"
-      ],
+      "required": ["protocol_version", "event_id", "producer_id", "producer_epoch", "seq", "observed_at", "event_type", "payload"],
       "additionalProperties": false,
       "allOf": [
         {
@@ -323,21 +274,7 @@
         "last_tool_error": {"anyOf": [{"$ref": "#/$defs/ToolError"}, {"type": "null"}]},
         "state_observed_at": {"$ref": "#/$defs/UtcTime"}
       },
-      "required": [
-        "source",
-        "project_id",
-        "worktree_id",
-        "task_id",
-        "task_id_confirmed",
-        "run_id",
-        "parent_run_id",
-        "session_id",
-        "turn_id",
-        "work_state",
-        "capabilities",
-        "last_tool_error",
-        "state_observed_at"
-      ],
+      "required": ["source", "project_id", "worktree_id", "task_id", "task_id_confirmed", "run_id", "parent_run_id", "session_id", "turn_id", "work_state", "capabilities", "last_tool_error", "state_observed_at"],
       "additionalProperties": false,
       "allOf": [
         {
@@ -358,15 +295,7 @@
         "work_state": {"enum": ["approval_requested", "awaiting_reply"]},
         "waiting_since": {"$ref": "#/$defs/UtcTime"}
       },
-      "required": [
-        "project_id",
-        "run_id",
-        "session_id",
-        "turn_id",
-        "request_id",
-        "work_state",
-        "waiting_since"
-      ],
+      "required": ["project_id", "run_id", "session_id", "turn_id", "request_id", "work_state", "waiting_since"],
       "additionalProperties": false
     },
     "TaskGroup": {
@@ -431,13 +360,7 @@
             "recent_ended_count": {"$ref": "#/$defs/Count"},
             "total_runs": {"$ref": "#/$defs/Count"}
           },
-          "required": [
-            "pending_attention_count",
-            "running_count",
-            "failed_count",
-            "recent_ended_count",
-            "total_runs"
-          ],
+          "required": ["pending_attention_count", "running_count", "failed_count", "recent_ended_count", "total_runs"],
           "additionalProperties": false
         },
         "pending_items": {"type": "array", "items": {"$ref": "#/$defs/PendingItem"}},
@@ -453,21 +376,7 @@
           "additionalProperties": false
         }
       },
-      "required": [
-        "protocol_version",
-        "read_only",
-        "snapshot_version",
-        "generated_at",
-        "mac_last_seen_at",
-        "data_as_of",
-        "cursor_seq",
-        "link_health",
-        "summary",
-        "pending_items",
-        "projects",
-        "runs",
-        "capabilities_summary"
-      ],
+      "required": ["protocol_version", "read_only", "snapshot_version", "generated_at", "mac_last_seen_at", "data_as_of", "cursor_seq", "link_health", "summary", "pending_items", "projects", "runs", "capabilities_summary"],
       "additionalProperties": false
     },
     "FutureCommandRequest": {

@@ -15,6 +15,24 @@ TELEMETRY_FIELDS = ("activity", "activity_detail", "failure_reason")
 ACTIVITY_KINDS = tuple(_DEFS["ActivityKind"]["enum"])
 FAILURE_REASONS = tuple(_DEFS["FailureReason"]["enum"])
 SOURCES = tuple(_DEFS["Source"]["enum"])
+USAGE_SOURCE_V1_FIELDS = (
+    "source",
+    "window_5h_used_pct",
+    "window_5h_reset_at",
+    "window_7d_used_pct",
+    "window_7d_reset_at",
+    "today_total_tokens",
+    "today_input_tokens",
+    "today_output_tokens",
+    "today_cached_input_tokens",
+)
+USAGE_SOURCE_EXT_FIELDS = tuple(
+    key for key in _DEFS["UsageSourceSummary"]["properties"] if key not in USAGE_SOURCE_V1_FIELDS
+)
+QUOTA_KINDS = tuple(_DEFS["UsageSourceSummary"]["properties"]["quota_kind"]["anyOf"][0]["enum"])
+QUOTA_STATES = tuple(_DEFS["UsageSourceSummary"]["properties"]["quota_state"]["anyOf"][0]["enum"])
+BUCKET_WINDOW_KINDS = tuple(_DEFS["UsageBucket"]["properties"]["window_kind"]["enum"])
+CYCLE_WINDOW_KINDS = tuple(_DEFS["UsageSourceSummary"]["properties"]["cycle_window_kind"]["anyOf"][0]["enum"])
 FEATURE_DISPLAY_TITLES = "display_titles"
 FEATURE_LIVE_TELEMETRY = "live_telemetry"
 _LEGACY_SOURCE_FALLBACK = {
@@ -303,6 +321,45 @@ def _strip_telemetry_snapshot_inplace(snapshot: dict, *, compat_source: bool = T
         _remove_fields(run, TELEMETRY_FIELDS)
         if compat_source:
             _downgrade_source(run)
+
+
+def _strip_usage_extensions_summary_inplace(usage: object) -> None:
+    if not isinstance(usage, dict):
+        return
+    sources = usage.get("sources")
+    if not isinstance(sources, list):
+        return
+    for item in sources:
+        if isinstance(item, dict):
+            _remove_fields(item, USAGE_SOURCE_EXT_FIELDS)
+
+
+def has_usage_extensions_event(event: dict) -> bool:
+    """Return True when a heartbeat event carries post-V1.0 UsageSourceSummary extension keys."""
+    usage = event.get("payload", {}).get("usage_summary")
+    if not isinstance(usage, dict):
+        return False
+    sources = usage.get("sources")
+    if not isinstance(sources, list):
+        return False
+    return any(
+        isinstance(item, dict) and any(k in item for k in USAGE_SOURCE_EXT_FIELDS)
+        for item in sources
+    )
+
+
+def strip_usage_extensions_event(event: dict) -> dict:
+    """Return a detached event keeping the original 9 V1 UsageSourceSummary fields only."""
+    result = deepcopy(event)
+    _strip_usage_extensions_summary_inplace(result.get("payload", {}).get("usage_summary"))
+    return result
+
+
+def strip_usage_extensions_snapshot(snapshot: dict) -> dict:
+    """Return a detached snapshot keeping the original 9 V1 UsageSourceSummary fields only."""
+    result = deepcopy(snapshot)
+    _strip_usage_extensions_summary_inplace(result.get("usage_summary"))
+    return result
 
 
 def strip_display_fields_event(event: dict) -> dict:
