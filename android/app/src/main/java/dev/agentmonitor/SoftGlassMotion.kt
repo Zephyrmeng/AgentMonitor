@@ -1,30 +1,40 @@
 package dev.agentmonitor
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 internal object AgentMotionSprings {
     const val SCALE_PRESS: Float = 0.97f
@@ -77,22 +87,200 @@ internal object AgentMotionSprings {
     fun <T> numberSpec(): TweenSpec<T> = numberTween as TweenSpec<T>
 }
 
+internal class PressScaleIndication(private val pressedScale: Float) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        PressScaleNode(interactionSource, pressedScale, enabled = true)
+
+    override fun equals(other: Any?): Boolean =
+        other is PressScaleIndication && other.pressedScale == pressedScale
+
+    override fun hashCode(): Int = pressedScale.hashCode()
+
+    companion object {
+        val Press = PressScaleIndication(AgentMotionSprings.SCALE_PRESS)
+        val Choice = PressScaleIndication(AgentMotionSprings.SCALE_CHOICE)
+    }
+}
+
+internal data class PressScaleElement(
+    val interactionSource: InteractionSource,
+    val pressedScale: Float,
+    val enabled: Boolean,
+) : ModifierNodeElement<PressScaleNode>() {
+    override fun create(): PressScaleNode = PressScaleNode(interactionSource, pressedScale, enabled)
+
+    override fun update(node: PressScaleNode) {
+        node.update(interactionSource, pressedScale, enabled)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "pressScale"
+        properties["pressedScale"] = pressedScale
+        properties["enabled"] = enabled
+    }
+}
+
+internal class PressScaleController(
+    private var interactionSource: InteractionSource,
+    private var pressedScale: Float,
+    private var enabled: Boolean,
+    private val scopeProvider: () -> CoroutineScope,
+    private val isAttachedProvider: () -> Boolean,
+    private val onInvalidate: () -> Unit,
+    private val runAnimation: suspend (
+        anim: Animatable<Float, AnimationVector1D>,
+        target: Float,
+        onFrame: (Float) -> Unit,
+    ) -> Unit = { anim, target, onFrame ->
+        anim.animateTo(targetValue = target, animationSpec = AgentMotionSprings.press()) { onFrame(value) }
+    },
+) {
+    var currentScale: Float = 1f
+        private set
+    internal val hasAnimatable: Boolean get() = animatable != null
+    internal val hasActiveAnimation: Boolean get() = animJob?.isActive == true
+    private var pressCount: Int = 0
+    private var animatable: Animatable<Float, AnimationVector1D>? = null
+    private var collectJob: Job? = null
+    private var animJob: Job? = null
+    private var animGeneration: Long = 0L
+
+    fun onAttach() {
+        startCollecting()
+    }
+
+    fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        cancelScaleAnimation()
+        pressCount = 0
+        currentScale = 1f
+    }
+
+    fun update(source: InteractionSource, targetScale: Float, isEnabled: Boolean) {
+        val sourceChanged = interactionSource !== source
+        val enabledChanged = enabled != isEnabled
+        val scaleChanged = pressedScale != targetScale
+        interactionSource = source
+        pressedScale = targetScale
+        enabled = isEnabled
+        if (!isAttachedProvider()) return
+        if (sourceChanged || enabledChanged) {
+            pressCount = 0
+            startCollecting()
+            if (currentScale != 1f) {
+                animateScaleTo(1f)
+            } else {
+                cancelScaleAnimation()
+            }
+        } else if (scaleChanged && pressCount > 0 && enabled) {
+            animateScaleTo(pressedScale)
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob = null
+        if (!enabled || !isAttachedProvider()) return
+        val source = interactionSource
+        collectJob = scopeProvider().launch(start = CoroutineStart.UNDISPATCHED) {
+            source.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        val wasPressed = pressCount > 0
+                        pressCount++
+                        if (!wasPressed) animateScaleTo(pressedScale)
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        if (pressCount > 0) {
+                            pressCount--
+                            if (pressCount == 0) animateScaleTo(1f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelScaleAnimation() {
+        animGeneration++
+        animJob?.cancel()
+        animJob = null
+        animatable = null
+    }
+
+    private fun animateScaleTo(target: Float) {
+        if (!isAttachedProvider()) return
+        if (target == 1f && currentScale == 1f) {
+            cancelScaleAnimation()
+            return
+        }
+        val gen = ++animGeneration
+        animJob?.cancel()
+        val anim = animatable ?: Animatable(currentScale).also { animatable = it }
+        animJob = scopeProvider().launch {
+            runAnimation(anim, target) { value ->
+                if (isAttachedProvider() && animGeneration == gen && currentScale != value) {
+                    currentScale = value
+                    onInvalidate()
+                }
+            }
+            if (isAttachedProvider() && animGeneration == gen) {
+                animJob = null
+                if (target == 1f && pressCount == 0 && animatable === anim) {
+                    val changed = currentScale != 1f
+                    currentScale = 1f
+                    animatable = null
+                    if (changed) onInvalidate()
+                }
+            }
+        }
+    }
+}
+
+internal class PressScaleNode(
+    interactionSource: InteractionSource,
+    pressedScale: Float,
+    enabled: Boolean,
+) : Modifier.Node(), DrawModifierNode {
+    private val controller = PressScaleController(
+        interactionSource = interactionSource,
+        pressedScale = pressedScale,
+        enabled = enabled,
+        scopeProvider = { coroutineScope },
+        isAttachedProvider = { isAttached },
+        onInvalidate = { invalidateDraw() },
+    )
+
+    override fun onAttach() = controller.onAttach()
+
+    override fun onDetach() = controller.onDetach()
+
+    fun update(source: InteractionSource, targetScale: Float, isEnabled: Boolean) =
+        controller.update(source, targetScale, isEnabled)
+
+    override fun ContentDrawScope.draw() {
+        val s = controller.currentScale
+        if (s == 1f) {
+            drawContent()
+        } else {
+            scale(scaleX = s, scaleY = s, pivot = center) {
+                this@draw.drawContent()
+            }
+        }
+    }
+}
+
 @Composable
 internal fun Modifier.springPress(enabled: Boolean = true, onClick: () -> Unit): Modifier {
-    val interaction = remember { MutableInteractionSource() }
-    if (LocalResolvedEffect.current.reduceMotion) return clickable(
-        interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick,
+    val indication = if (!enabled || LocalResolvedEffect.current.reduceMotion) null else PressScaleIndication.Press
+    return clickable(
+        interactionSource = null,
+        indication = indication,
+        enabled = enabled,
+        role = Role.Button,
+        onClick = onClick,
     )
-    val pressed by interaction.collectIsPressedAsState()
-    val scale = animateFloatAsState(
-        targetValue = if (enabled && pressed) AgentMotionSprings.SCALE_PRESS else 1f,
-        animationSpec = AgentMotionSprings.press(),
-        label = "按压",
-    )
-    return graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
-    }.clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
 }
 
 @Composable

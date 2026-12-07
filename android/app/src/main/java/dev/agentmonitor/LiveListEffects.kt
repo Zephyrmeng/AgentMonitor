@@ -31,7 +31,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -39,6 +41,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.squircle.addSquircleRect
+import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
 
 // SideEffect publishes only to these plain holders after a successful composition.
 internal class CommittedValue<T>(initial: T) {
@@ -87,7 +91,7 @@ internal fun <T> ReadingAnchorList(
     var releasing by remember { mutableStateOf(false) }
     val scrolled by remember(list, threshold) {
         derivedStateOf {
-            list.isScrollInProgress || list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > threshold
+            list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > threshold
         }
     }
     var release by remember { mutableIntStateOf(0) }
@@ -174,7 +178,7 @@ internal fun Modifier.runHighlight(pulse: RunHighlight?): Modifier {
         WorkState.RUNNING -> colors.running to colors.runningSoft
         else -> colors.ended to colors.endedSoft
     }
-    val shape = monitorCardShape()
+    val squircle = isSquircleEnabled()
     val strengthState = remember(pulse) { mutableFloatStateOf(pulse.intensity(SystemClock.uptimeMillis())) }
     LaunchedEffect(pulse) {
         val end = pulse.startedAtMs + HIGHLIGHT_DURATION_MS
@@ -184,14 +188,21 @@ internal fun Modifier.runHighlight(pulse: RunHighlight?): Modifier {
         strengthState.floatValue = 0f
     }
     return drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
+        val radius = 18.dp.toPx()
+        val path = Path().apply {
+            if (squircle) {
+                addSquircleRect(size.width, size.height, radius)
+            } else {
+                addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius, radius)))
+            }
+        }
         val stroke = Stroke(2.dp.toPx())
         onDrawWithContent {
             drawContent()
             val strength = strengthState.floatValue
             if (strength > 0f) {
-                drawOutline(outline, soft, alpha = strength * .28f)
-                drawOutline(outline, accent, alpha = strength * .85f, style = stroke)
+                drawPath(path, soft, alpha = strength * .28f)
+                drawPath(path, accent, alpha = strength * .85f, style = stroke)
             }
         }
     }

@@ -86,6 +86,12 @@ private val collapsedProjectsSaver = listSaver<Set<String>, String>(save = { it.
 internal fun toggleCollapsedProject(collapsed: Set<String>, projectId: String): Set<String> =
     if (projectId in collapsed) collapsed - projectId else collapsed + projectId
 
+internal fun shouldShowOverviewConnectionCard(
+    sampleScenario: SampleScenario,
+    profile: ConnectionProfile?,
+    phase: ConnectionPhase,
+): Boolean = sampleScenario == SampleScenario.NONE && (profile == null || phase != ConnectionPhase.CONNECTED)
+
 enum class LiveUpdateNoticeKind { PERMISSION_REQUIRED, DISMISSED_SESSION }
 
 internal fun resolveOverviewLiveUpdateNotice(
@@ -126,6 +132,7 @@ internal fun OverviewScreen(
     onConnect: () -> Unit,
     onRetry: () -> Unit,
     onRun: (String) -> Unit,
+    effectiveSnapshot: MonitorSnapshot? = received?.snapshot,
     canSwitchToRemote: Boolean = false,
     switchingRemote: Boolean = false,
     switchError: String? = null,
@@ -138,21 +145,23 @@ internal fun OverviewScreen(
     onScrollCompactChange: (Boolean) -> Unit = {},
 ) {
     val snapshot = received?.snapshot
+    val displaySnapshot = effectiveSnapshot ?: snapshot
+    val treeSnapshot = if (filter == RunFilter.FAILED) snapshot else displaySnapshot
     val reduceMotion = LocalResolvedEffect.current.reduceMotion
     val collapsedProjectIdsState = rememberSaveable(sampleScenario, stateSaver = collapsedProjectsSaver) {
         mutableStateOf(emptySet<String>())
     }
     val collapsedProjectIds = collapsedProjectIdsState.value
-    val titles = remember(snapshot) { SnapshotTitles(snapshot?.runs.orEmpty(), snapshot?.projects.orEmpty()) }
-    val visibleRuns = remember(snapshot, filter) { filter.visibleRuns(snapshot) }
+    val titles = remember(treeSnapshot) { SnapshotTitles(treeSnapshot?.runs.orEmpty(), treeSnapshot?.projects.orEmpty()) }
+    val visibleRuns = remember(treeSnapshot, filter) { filter.visibleRuns(treeSnapshot) }
     val projectItems = remember(titles, visibleRuns, collapsedProjectIds) {
-        buildProjectTree(snapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, titles = titles)
+        buildProjectTree(treeSnapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, titles = titles)
     }
-    val childCounts = remember(snapshot?.runs) {
-        snapshot?.runs.orEmpty().mapNotNull { run -> run.parentRunId?.takeIf { it != run.runId } }
+    val childCounts = remember(treeSnapshot?.runs) {
+        treeSnapshot?.runs.orEmpty().mapNotNull { run -> run.parentRunId?.takeIf { it != run.runId } }
             .groupingBy { it }.eachCount()
     }
-    val highlights = rememberRunHighlights(snapshot, sampleScenario, visible)
+    val highlights = rememberRunHighlights(treeSnapshot, sampleScenario, visible)
     val latestOnRun by rememberUpdatedState(onRun)
     val stableOnRun = remember { { runId: String -> latestOnRun(runId) } }
     val onToggleProject = remember(collapsedProjectIdsState) {
@@ -162,9 +171,9 @@ internal fun OverviewScreen(
     }
 
     ReadingAnchorList(
-        projectItems, ReadingContext(snapshot?.authorityId, sampleScenario, filter, collapsedProjectIds),
+        projectItems, ReadingContext(treeSnapshot?.authorityId, sampleScenario, filter, collapsedProjectIds),
         contentPadding, ProjectTreeRow::key,
-        retainOrder = { order -> buildProjectTree(snapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, order, titles) },
+        retainOrder = { order -> buildProjectTree(treeSnapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, order, titles) },
         countInsertion = { it is ProjectTreeRow.RunItem || it is ProjectTreeRow.ProjectHeader && it.collapsed },
     ) { listState, presented ->
         ReportScrollCompact(
@@ -175,79 +184,91 @@ internal fun OverviewScreen(
         )
 
         val sections = remember(presented) { groupProjectTreeSections(presented) }
-        val uiSections = remember(sections, queue.pendingByRunId, snapshot?.dataAsOf, childCounts, titles, highlights) {
+        val uiSections = remember(sections, queue.pendingByRunId, treeSnapshot?.dataAsOf, childCounts, titles, highlights) {
             projectOverviewSections(
                 sections = sections,
                 pendingByRunId = queue.pendingByRunId,
-                dataAsOf = snapshot?.dataAsOf,
+                dataAsOf = treeSnapshot?.dataAsOf,
                 childCounts = childCounts,
                 titles = titles,
                 highlights = highlights,
             )
         }
+        val projectSegments = remember(uiSections) { flattenOverviewProjectSegments(uiSections) }
+        val showConnectionCard = shouldShowOverviewConnectionCard(sampleScenario, profile, phase)
+        val sectionGap = Modifier.padding(bottom = SoftGlassSpacing.sectionGap)
         LazyColumn(
             modifier = Modifier.fillMaxSize().statusBarScrollScrim(listState),
             state = listState,
             contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (sampleScenario != SampleScenario.NONE) item("sample", contentType = "sample-banner") {
-                SampleModeBanner(sampleScenario, onOpenPreview, onExitSample)
+                Column(sectionGap) { SampleModeBanner(sampleScenario, onOpenPreview, onExitSample) }
             }
-            if (sampleScenario == SampleScenario.NONE) item("connection", contentType = "connection") {
-                OverviewConnectionCard(
-                    profile = profile,
-                    status = ConnectionStatus(phase, received?.receivedAt),
-                    active = active,
-                    canSwitchToRemote = canSwitchToRemote,
-                    switchingRemote = switchingRemote,
-                    switchError = switchError,
-                    onConnect = onConnect,
-                    onRetry = onRetry,
-                    onSwitchRemote = onSwitchRemote,
-                    onConfigureRemote = onConfigureRemote,
-                    onLoadSample = onLoadSample,
-                )
-            }
-            if (profile != null || sampleScenario != SampleScenario.NONE) {
-                item("summary", contentType = "summary-deck") {
-                    OverviewSummary(
-                        snapshot = snapshot,
-                        transport = transport,
-                        queue = queue,
-                        filter = filter,
-                        onFilter = onFilter,
-                        onOpenAttention = onOpenAttention,
-                        onOpenDiagnostics = onOpenDiagnostics,
-                        activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
-                        onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
+            if (showConnectionCard) item("connection", contentType = "connection") {
+                Column(sectionGap) {
+                    OverviewConnectionCard(
+                        profile = profile,
+                        status = ConnectionStatus(phase, received?.receivedAt),
+                        active = active,
+                        canSwitchToRemote = canSwitchToRemote,
+                        switchingRemote = switchingRemote,
+                        switchError = switchError,
+                        onConnect = onConnect,
+                        onRetry = onRetry,
+                        onSwitchRemote = onSwitchRemote,
+                        onConfigureRemote = onConfigureRemote,
+                        onLoadSample = onLoadSample,
                     )
                 }
             }
+            if (profile != null || sampleScenario != SampleScenario.NONE) {
+                item("summary", contentType = "summary-deck") {
+                    Column(sectionGap) {
+                        OverviewSummary(
+                            snapshot = displaySnapshot,
+                            transport = transport,
+                            queue = queue,
+                            filter = filter,
+                            onFilter = onFilter,
+                            onOpenAttention = onOpenAttention,
+                            onOpenDiagnostics = onOpenDiagnostics,
+                            activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
+                            onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
+                        )
+                    }
+                }
+            }
             if (liveUpdateNotice != null) item("live-update-notice", contentType = "live-update-notice") {
-                OverviewLiveUpdateNoticeStrip(
-                    kind = liveUpdateNotice,
-                    onOpenPermission = onOpenLiveUpdatePermission,
-                    onRestore = onRestoreLiveUpdate,
-                )
+                Column(sectionGap) {
+                    OverviewLiveUpdateNoticeStrip(
+                        kind = liveUpdateNotice,
+                        onOpenPermission = onOpenLiveUpdatePermission,
+                        onRestore = onRestoreLiveUpdate,
+                    )
+                }
             }
             if (shouldShowUsageSummary(snapshot)) {
                 item("usage-summary", contentType = "usage-summary") {
-                    UsageSummaryCard(requireNotNull(snapshot?.usageSummary))
+                    UsageSummaryCard(requireNotNull(snapshot?.usageSummary), modifier = sectionGap)
                 }
             }
-            items(uiSections, key = { it.header.key }, contentType = { "project-card" }) { section ->
+            items(
+                projectSegments,
+                key = OverviewProjectListItem::key,
+                contentType = OverviewProjectListItem::contentType,
+            ) { segment ->
                 val placement = if (reduceMotion) Modifier else Modifier.animateItem(fadeOutSpec = null)
-                OverviewProjectCard(
-                    section = section,
+                OverviewProjectSegmentItem(
+                    item = segment,
                     modifier = placement,
                     onToggleProject = onToggleProject,
                     onRun = stableOnRun,
                 )
             }
-            if (snapshot != null && projectItems.isEmpty()) item("empty-filter", contentType = "empty-filter") {
+            if (treeSnapshot != null && projectItems.isEmpty()) item("empty-filter", contentType = "empty-filter") {
                 OverviewFilterEmptyCard(
-                    message = filter.emptyMessage(snapshot),
+                    message = filter.emptyMessage(treeSnapshot),
                     canResetFilter = filter != RunFilter.ALL,
                     onResetFilter = { onFilter(RunFilter.ALL) },
                 )

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sys
 from uuid import uuid4
@@ -117,12 +118,137 @@ def check_structure():
           and service.get(NS + "name") == ".MonitorForegroundService", "Incorrect foreground service declaration")
 
     check_widget_structure(manifest, SOURCE, KOTLIN, NS, check)
+    check_perf_invariants(KOTLIN, check)
 
     test_source = ANDROID / "app/src/test/java/dev/agentmonitor"
     for name in ("WidgetPaletteContrastTest", "SnapshotStoreTest", "UiAppearanceAndSampleTest",
-                 "UiV2ModelTest", "SampleSessionTest", "WidgetSingleRowPolicyTest"):
+                 "UiV2ModelTest", "SampleSessionTest", "WidgetSingleRowPolicyTest",
+                 "PerfGlassMotionTest", "OverviewV3Test"):
         check((test_source / f"{name}.kt").is_file(), f"Missing JVM tests in {name}")
-    print("Android source/Gradle/Manifest/widget structure: OK (static check)")
+    print("Android source/Gradle/Manifest/widget/perf structure: OK (static check)")
+
+
+_KT_STRIP_RE = re.compile(
+    r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*[\s\S]*?\*/|//[^\n]*'
+)
+_GENERIC_SHAPE_DECL_RE = re.compile(r"\b(?:class|object|fun|val)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_FOR_OR_EACH_RE = re.compile(r"\bfor\s*\(|\.(?:forEach|forEachIndexed)\s*(?:\(|\{)")
+
+
+def _strip_kotlin_comments(source: str) -> str:
+    return _KT_STRIP_RE.sub(
+        lambda m: "\n" * m.group(0).count("\n") if m.group(0).startswith(("//", "/*")) else m.group(0),
+        source,
+    )
+
+
+def _balanced_block(text: str, start: int, open_ch: str, close_ch: str) -> tuple[str, int]:
+    depth, idx, n, in_str = 0, start, len(text), None
+    while idx < n:
+        ch = text[idx]
+        if in_str:
+            if ch == "\\" and in_str != '"""':
+                idx += 2
+            elif text.startswith(in_str, idx):
+                idx, in_str = idx + len(in_str), None
+            else:
+                idx += 1
+            continue
+        if text.startswith('"""', idx):
+            idx, in_str = idx + 3, '"""'
+        elif ch in ('"', "'"):
+            idx, in_str = idx + 1, ch
+        else:
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    return text[start:idx + 1], idx + 1
+            idx += 1
+    return text[start:], n
+
+
+def _iter_call_blocks(text: str, pattern: str) -> list[str]:
+    blocks: list[str] = []
+    for m in re.finditer(pattern, text):
+        pos, parts = m.end() - 1, []
+        if text[pos] == "(":
+            paren, pos = _balanced_block(text, pos, "(", ")")
+            parts.append(paren)
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+        if pos < len(text) and text[pos] == "{":
+            parts.append(_balanced_block(text, pos, "{", "}")[0])
+        elif not parts or m.group(0).lstrip().startswith("for"):
+            end = text.find("\n", pos)
+            parts.append(text[pos:end if end != -1 else len(text)])
+        blocks.append(" ".join(parts))
+    return blocks
+
+
+def check_perf_invariants(kotlin_dir: Path, check_fn=check) -> None:
+    stripped = {
+        kt.name: _strip_kotlin_comments(kt.read_text(encoding="utf-8"))
+        for kt in sorted(kotlin_dir.glob("*.kt"))
+    }
+    generic_shapes: set[str] = {"Outline.Generic", "GenericShape", "G2SquircleShape", "monitorCardShape"}
+
+    for name, src in stripped.items():
+        check_fn("rememberInfiniteTransition" not in src, f"{name} must not use rememberInfiniteTransition")
+        check_fn(
+            not re.search(r"\b(?:G2SquircleShape|monitorCardShape)\b", src),
+            f"{name} must not reintroduce G2SquircleShape/monitorCardShape",
+        )
+        for m in _GENERIC_SHAPE_DECL_RE.finditer(src):
+            tail_nl = src.find("\n", m.end())
+            line_tail = src[m.end():tail_nl if tail_nl != -1 else len(src)]
+            brace = src.find("{", m.end())
+            if "Outline.Generic" in line_tail or "GenericShape" in line_tail:
+                generic_shapes.add(m.group(1))
+            elif brace != -1 and src[m.end():brace].count("\n") <= 4:
+                body = _balanced_block(src, brace, "{", "}")[0]
+                if "Outline.Generic" in body or "GenericShape" in body:
+                    generic_shapes.add(m.group(1))
+
+    for name, src in stripped.items():
+        for m in re.finditer(r"\bborder\s*\(", src):
+            args = _balanced_block(src, m.end() - 1, "(", ")")[0]
+            for bad in generic_shapes:
+                pat = re.escape(bad) if "." in bad else rf"\b{re.escape(bad)}\b"
+                check_fn(re.search(pat, args) is None, f"{name} must not pass {bad!r} into Modifier.border")
+
+    backdrop = stripped["SoftGlassBackdrop.kt"]
+    mc = re.search(r"\bfun\s+MonitorCard\s*\(", backdrop)
+    check_fn(mc is not None, "Missing MonitorCard in SoftGlassBackdrop.kt")
+    _, after_params = _balanced_block(backdrop, mc.end() - 1, "(", ")")
+    mc_body = _balanced_block(backdrop, backdrop.index("{", after_params), "{", "}")[0]
+    check_fn(".squircleBorder(" in mc_body and re.search(r"\bborder\s*\(", mc_body) is None,
+             "MonitorCard must use pure-vector squircleBorder instead of Modifier.border")
+
+    ov_screen, ov_comp = stripped["OverviewScreen.kt"], stripped["OverviewComponents.kt"]
+    rd_comp, rd_screen = stripped["RunDetailComponents.kt"], stripped["RunDetailScreen.kt"]
+    check_fn("flattenOverviewProjectSegments(" in ov_screen and "OverviewProjectSegmentItem(" in ov_screen,
+             "OverviewScreen.kt must flatten project rows into LazyColumn items")
+    check_fn("buildLineageListItems(" in rd_screen and "LineageSegmentItem(" in rd_screen,
+             "RunDetailScreen.kt must flatten lineage rows into LazyColumn items")
+
+    for name, src in (("OverviewScreen.kt", ov_screen), ("OverviewComponents.kt", ov_comp)):
+        check_fn(not re.search(r"\bOverviewProjectCard\b", src), f"{name} must not reintroduce OverviewProjectCard")
+        for body in _iter_call_blocks(src, _FOR_OR_EACH_RE.pattern):
+            check_fn("OverviewRunCard(" not in body and "OverviewGroupHeading(" not in body,
+                     f"{name} must not render OverviewRunCard/OverviewGroupHeading inside a non-lazy loop")
+        for box in _iter_call_blocks(src, r"\b(?:item|MonitorCard)\s*(?:\(|\{)"):
+            check_fn(not (_FOR_OR_EACH_RE.search(box) and ("OverviewRunCard(" in box or "OverviewGroupHeading(" in box)),
+                     f"{name} must not loop session rows inside a single LazyColumn item or MonitorCard")
+
+    for name, src in (("RunDetailComponents.kt", rd_comp), ("RunDetailScreen.kt", rd_screen)):
+        check_fn(not re.search(r"\bLineageCard\b", src), f"{name} must not reintroduce LineageCard")
+        for body in _iter_call_blocks(src, _FOR_OR_EACH_RE.pattern):
+            check_fn("LineageRow(" not in body, f"{name} must not render LineageRow inside a non-lazy loop")
+        for box in _iter_call_blocks(src, r"\b(?:item|MonitorCard)\s*(?:\(|\{)"):
+            check_fn(not (_FOR_OR_EACH_RE.search(box) and "LineageRow(" in box),
+                     f"{name} must not loop lineage rows inside a single LazyColumn item or MonitorCard")
 
 
 def auth(token):

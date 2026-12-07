@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -126,6 +128,7 @@ open class MainActivity : ComponentActivity() {
             val owner = remember { Any() }
             DisposableEffect(runtime, owner) { onDispose { runtime.updateActivitySignals(owner, null) } }
             LaunchedEffect(signals) { runtime.updateActivitySignals(owner, signals) }
+            LaunchedEffect(dark) { withContext(Dispatchers.IO) { AgentHaloBitmapCache.prewarm(applicationContext, dark) } }
             val colors = remember(dark) { if (dark) darkColorScheme() else lightColorScheme() }
             MiuixTheme(colors = colors) {
                 AgentMonitorTheme(dark, resolvedEffect) {
@@ -250,9 +253,13 @@ open class MainActivity : ComponentActivity() {
         BackHandler(previewBlocked) { previewMode = null }
 
         Box(Modifier.fillMaxSize().background(canvasBase)) {
-            Box(Modifier.fillMaxSize().then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)) {
+            val pageTransition = updateTransition(page, label = "页面")
+            val captureBackdrop = shouldCaptureBackdrop(
+                backdrop != null, pageTransition.currentState, pageTransition.targetState, previewBlocked,
+            )
+            val backdropMod = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier
+            Box(Modifier.fillMaxSize().then(backdropMod)) {
                 SoftGlassAmbientCanvas(Modifier.fillMaxSize())
-                val pageTransition = updateTransition(page, label = "页面")
                 val fromSecondary = pageTransition.segment.initialState !is MonitorPage.Primary
                 pageTransition.AnimatedContent(
                     modifier = Modifier.fillMaxSize().clipToBounds().then(backgroundSemantics),

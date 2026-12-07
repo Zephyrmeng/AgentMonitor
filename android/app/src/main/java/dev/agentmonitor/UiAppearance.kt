@@ -102,6 +102,24 @@ fun resolveEffect(mode: EffectMode, signals: SystemEffectSignals): ResolvedEffec
     }
 }
 
+internal fun shouldRefreshWidgetsOnBlurChange(lastObserved: Boolean?, current: Boolean?): Boolean =
+    lastObserved != null && current != null && lastObserved != current
+
+internal class CrossWindowBlurTracker {
+    private val observations = LinkedHashMap<Any, Boolean>()
+    private var lastObserved: Boolean? = null
+
+    /** Updates active window observation and returns (currentActiveBlur, shouldRefreshWidgets). */
+    fun update(owner: Any, signals: SystemEffectSignals?): Pair<Boolean?, Boolean> {
+        observations.remove(owner)
+        val observed = signals?.crossWindowBlurEnabled
+        if (observed != null) observations[owner] = observed
+        val shouldRefresh = shouldRefreshWidgetsOnBlurChange(lastObserved, observed)
+        if (observed != null) lastObserved = observed
+        return observations.values.lastOrNull() to shouldRefresh
+    }
+}
+
 @Immutable
 internal data class WidgetSystemSignals(
     val apiLevel: Int,

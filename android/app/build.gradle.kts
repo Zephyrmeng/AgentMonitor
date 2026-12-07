@@ -45,6 +45,21 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        create("benchmark") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
+    }
+
+    testOptions {
+        unitTests.all {
+            // Isolate JVM loopback TLS unit tests (127.0.0.1 / ::1) from host system proxy settings.
+            it.systemProperty("socksProxyHost", "")
+            it.systemProperty("http.proxyHost", "")
+            it.systemProperty("https.proxyHost", "")
+        }
     }
 
     buildFeatures {
@@ -65,6 +80,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.0")
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.camera:camera-core:1.4.2")
     implementation("androidx.camera:camera-camera2:1.4.2")

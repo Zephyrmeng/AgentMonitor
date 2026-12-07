@@ -433,4 +433,63 @@ class OverviewV3Test {
         assertEquals(WidgetAgentBrand.QODER, qoderModel.brand)
         assertEquals(WidgetAgentBrand.entries.size, WidgetAgentBrand.entries.map { it.iconRes }.distinct().size)
     }
+
+    @Test
+    fun flattenOverviewProjectSegmentsCoversCollapsedEmptySingleAndExpandedPositions() {
+        assertEquals(emptyList<OverviewProjectListItem>(), flattenOverviewProjectSegments(emptyList()))
+        fun uiRun(id: String): OverviewProjectUiRow.RunCard {
+            val row = ProjectTreeRow.RunItem(run(id), isLastChild = true, ancestorGuides = emptyList())
+            return OverviewProjectUiRow.RunCard(
+                buildOverviewRunUiModel(row, null, time(0), 0, SnapshotTitles(listOf(row.run), emptyList()), null, today, local),
+            )
+        }
+        val emptyHeader = ProjectTreeRow.ProjectHeader("p-empty", 0, 0, 0, 0, collapsed = false, title = "Empty")
+        val collapsedHeader = ProjectTreeRow.ProjectHeader("p-col", 2, 1, 0, 0, collapsed = true, title = "Collapsed")
+        val singleHeader = ProjectTreeRow.ProjectHeader("p-one", 1, 1, 0, 0, collapsed = false, title = "Single")
+        val multiHeader = ProjectTreeRow.ProjectHeader("p-multi", 2, 2, 0, 0, collapsed = false, title = "Multi")
+        val groupRow = OverviewProjectUiRow.GroupHeading(ProjectTreeRow.GroupHeader("group/p-multi/t1", "任务组"))
+        val segments = flattenOverviewProjectSegments(
+            listOf(
+                OverviewProjectUiSection(emptyHeader, emptyList()),
+                OverviewProjectUiSection(collapsedHeader, listOf(uiRun("hidden-1"), uiRun("hidden-2"))),
+                OverviewProjectUiSection(singleHeader, listOf(uiRun("solo-1"))),
+                OverviewProjectUiSection(multiHeader, listOf(groupRow, uiRun("m-1"), uiRun("m-2"))),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "project/p-empty" to (CardSegmentPosition.SINGLE to true),
+                "project/p-col" to (CardSegmentPosition.SINGLE to true),
+                "project/p-one" to (CardSegmentPosition.TOP to false),
+                "run/solo-1" to (CardSegmentPosition.BOTTOM to true),
+                "project/p-multi" to (CardSegmentPosition.TOP to false),
+                "group/p-multi/t1" to (CardSegmentPosition.MIDDLE to false),
+                "run/m-1" to (CardSegmentPosition.MIDDLE to false),
+                "run/m-2" to (CardSegmentPosition.BOTTOM to true),
+            ),
+            segments.map { it.key to (it.position to it.isLastInSection) },
+        )
+        val solo = segments[3] as OverviewProjectListItem.Run
+        assertTrue(solo.isFirstRow && solo.isLastInSection)
+        assertEquals("project-run", solo.contentType)
+        val group = segments[5] as OverviewProjectListItem.Group
+        assertTrue(group.isFirstRow && !group.isLastInSection)
+        assertEquals("project-group", group.contentType)
+        val midRun = segments[6] as OverviewProjectListItem.Run
+        assertFalse(midRun.isFirstRow || midRun.isLastInSection)
+    }
+
+    @Test
+    fun shouldShowOverviewConnectionCardSuppressesGhostItemWhenConnected() {
+        val profile = ConnectionProfile("lan-1", ConnectionMode.LAN, "MacStudio", "https://192.168.1.9:8765/")
+        assertFalse(shouldShowOverviewConnectionCard(SampleScenario.NONE, profile, ConnectionPhase.CONNECTED))
+        for (phase in ConnectionPhase.entries) {
+            assertTrue("null profile must show card in $phase", shouldShowOverviewConnectionCard(SampleScenario.NONE, null, phase))
+            assertFalse("sample mode must hide card in $phase", shouldShowOverviewConnectionCard(SampleScenario.RUNNING_ONLY, null, phase))
+            assertFalse("sample mode must hide card with profile in $phase", shouldShowOverviewConnectionCard(SampleScenario.RUNNING_AND_PENDING, profile, phase))
+            if (phase != ConnectionPhase.CONNECTED) {
+                assertTrue("non-connected phase $phase must show card", shouldShowOverviewConnectionCard(SampleScenario.NONE, profile, phase))
+            }
+        }
+    }
 }

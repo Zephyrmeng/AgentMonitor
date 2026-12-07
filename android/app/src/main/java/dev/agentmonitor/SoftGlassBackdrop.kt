@@ -43,19 +43,17 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -71,8 +69,7 @@ import top.yukonga.miuix.kmp.material.GlassMaterial
 import top.yukonga.miuix.kmp.material.GlassMaterials
 import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.material.GlassStyle
-import top.yukonga.miuix.kmp.squircle.addSquircleRect
-import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
+import top.yukonga.miuix.kmp.squircle.squircleBorder
 
 private const val RADIAL_GLOW_PAD_PX = 1f
 private val DefaultCardPadding = PaddingValues(SoftGlassSpacing.cardPadding)
@@ -186,6 +183,7 @@ internal fun FloatingGlassPanel(
     radius: Dp,
     modifier: Modifier = Modifier,
     navigationBar: Boolean = false,
+    shadowTargetWidth: Dp? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = LocalSoftGlassColors.current
@@ -216,24 +214,29 @@ internal fun FloatingGlassPanel(
                     }
                 }.glassShadow(shape, GlassShadows.Float)
             }
+            // Pin CachedGlassShadowDrawer to target width during compact-width transitions to avoid per-frame offscreen re-records.
+            val stableShadowLayout = if (shadowTargetWidth != null) {
+                Modifier.layout { measurable, constraints ->
+                    val currentWidth = constraints.maxWidth
+                    val targetPx = shadowTargetWidth.roundToPx().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(targetPx, constraints.maxHeight))
+                    val xOffset = (currentWidth - targetPx) / 2
+                    layout(currentWidth, placeable.height) {
+                        if (currentWidth == targetPx) {
+                            placeable.place(xOffset, 0)
+                        } else {
+                            placeable.placeWithLayer(xOffset, 0) {
+                                scaleX = currentWidth.toFloat() / targetPx.toFloat()
+                            }
+                        }
+                    }
+                }
+            } else Modifier
             // The Float shader paints its silhouette too. Keep only the elevation outside the glass.
-            Box(Modifier.matchParentSize().then(shadowModifier))
+            Box(Modifier.matchParentSize().then(stableShadowLayout).then(shadowModifier))
         }
         Box(Modifier.matchParentSize().then(material))
         content()
-    }
-}
-
-@Composable
-internal fun monitorCardShape(cornerRadius: Dp = 18.dp): Shape {
-    val squircle = isSquircleEnabled()
-    return remember(cornerRadius, squircle) {
-        if (squircle) object : Shape {
-            override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-                val radius = with(density) { cornerRadius.toPx() }
-                return Outline.Generic(Path().apply { addSquircleRect(size.width, size.height, radius) })
-            }
-        } else RoundedCornerShape(cornerRadius)
     }
 }
 
@@ -248,12 +251,11 @@ internal fun MonitorCard(
 ) {
     val colors = LocalSoftGlassColors.current
     val tint = LocalResolvedEffect.current.useLightSurfaceTint
-    val border = remember(colors, tint) {
-        if (tint) BorderStroke(.75.dp, colors.cardBorder) else BorderStroke(1.dp, colors.lowFxBorder)
-    }
+    val borderWidth = if (tint) 0.75.dp else 1.dp
+    val borderColor = if (tint) colors.cardBorder else colors.lowFxBorder
     Card(
-        // Card's squircleSurface clips its own content with the same radius and Miuix defaults.
-        modifier = modifier.fillMaxWidth().border(border, monitorCardShape(cornerRadius)),
+        // Card's squircleSurface clips its own content; squircleBorder draws pure-vector strokes with zero Alpha8 bitmaps.
+        modifier = modifier.fillMaxWidth().squircleBorder(borderWidth, borderColor, cornerRadius),
         cornerRadius = cornerRadius,
         insideMargin = insideMargin,
         colors = CardDefaults.defaultColors(color = if (tint) tintedFill else colors.cardFillLowFx, contentColor = colors.textPrimary),

@@ -2,16 +2,15 @@ package dev.agentmonitor
 
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +36,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -52,46 +50,69 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // Pre-rendered 02 Tinted Halo WebP assets embed a 40dp bare glyph inside a 64dp halo canvas.
 private const val HALO_CANVAS_RATIO = 64f / 40f
-private val haloBitmapCache = ConcurrentHashMap<Pair<Boolean, Int>, ImageBitmap>()
 
-private fun themedResourceContext(context: Context, dark: Boolean): Context {
-    val targetNight = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-    if ((context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == targetNight) return context
-    val config = Configuration(context.resources.configuration).apply {
-        uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or targetNight
+internal object AgentHaloBitmapCache {
+    private val themedResources = ConcurrentHashMap<Pair<Boolean, Int>, Resources>()
+    private val bitmaps = ConcurrentHashMap<Triple<Boolean, Int, Int>, ImageBitmap>()
+
+    private fun densityDpi(context: Context): Int = context.resources.configuration.densityDpi
+
+    private fun resourcesFor(context: Context, dark: Boolean): Resources {
+        val dpi = densityDpi(context)
+        val key = dark to dpi
+        themedResources[key]?.let { return it }
+        val appContext = context.applicationContext ?: context
+        val targetNight = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        val resolved = if ((appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == targetNight &&
+            appContext.resources.configuration.densityDpi == dpi
+        ) {
+            appContext.resources
+        } else {
+            val config = Configuration(context.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or targetNight
+            }
+            appContext.createConfigurationContext(config).resources
+        }
+        return themedResources.putIfAbsent(key, resolved) ?: resolved
     }
-    return context.createConfigurationContext(config)
-}
 
-private fun loadHaloBitmap(context: Context, dark: Boolean, resId: Int): ImageBitmap? {
-    val key = dark to resId
-    haloBitmapCache[key]?.let { return it }
-    val decoded = runCatching {
-        BitmapFactory.decodeResource(themedResourceContext(context, dark).resources, resId)?.asImageBitmap()
-    }.getOrNull() ?: return null
-    return haloBitmapCache.putIfAbsent(key, decoded) ?: decoded
+    fun peek(context: Context, dark: Boolean, resId: Int): ImageBitmap? =
+        bitmaps[Triple(dark, densityDpi(context), resId)]
+
+    fun loadBlocking(context: Context, dark: Boolean, resId: Int): ImageBitmap? {
+        val key = Triple(dark, densityDpi(context), resId)
+        bitmaps[key]?.let { return it }
+        val decoded = runCatching {
+            BitmapFactory.decodeResource(resourcesFor(context, dark), resId)?.asImageBitmap()
+        }.getOrNull() ?: return null
+        return bitmaps.putIfAbsent(key, decoded) ?: decoded
+    }
+
+    fun prewarm(context: Context, dark: Boolean) {
+        for (brand in WidgetAgentBrand.entries) {
+            loadBlocking(context, dark, brand.iconRes)
+        }
+    }
 }
 
 @Composable
 internal fun AgentBrandHaloIcon(brand: WidgetAgentBrand, visualSize: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val dark = LocalSoftGlassColors.current == darkColors
-    val bitmap = remember(context, dark, brand.iconRes) { loadHaloBitmap(context, dark, brand.iconRes) }
+    val dark = LocalDarkTheme.current
+    val cached = AgentHaloBitmapCache.peek(context, dark, brand.iconRes)
+    val bitmap = cached ?: produceState<ImageBitmap?>(initialValue = null, dark, brand.iconRes) {
+        value = withContext(Dispatchers.IO) { AgentHaloBitmapCache.loadBlocking(context, dark, brand.iconRes) }
+    }.value
     val canvasSize = visualSize * HALO_CANVAS_RATIO
     Box(modifier.size(visualSize), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(
                 bitmap = bitmap,
-                contentDescription = null,
-                modifier = Modifier.requiredSize(canvasSize),
-                contentScale = ContentScale.Fit,
-            )
-        } else {
-            Image(
-                painter = painterResource(brand.iconRes),
                 contentDescription = null,
                 modifier = Modifier.requiredSize(canvasSize),
                 contentScale = ContentScale.Fit,
@@ -244,12 +265,14 @@ internal fun projectOverviewSections(
 
 @Composable
 internal fun Modifier.choicePressScale(enabled: Boolean = true, onClick: () -> Unit): Modifier {
-    val interaction = remember { MutableInteractionSource() }
-    return animatePressScale(
-        pressedScale = AgentMotionSprings.SCALE_CHOICE,
+    val indication = if (!enabled || LocalResolvedEffect.current.reduceMotion) null else PressScaleIndication.Choice
+    return clickable(
+        interactionSource = null,
+        indication = indication,
         enabled = enabled,
-        interactionSource = interaction,
-    ).clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        role = Role.Button,
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -280,57 +303,59 @@ internal fun RunFilterBar(counts: MonitorSummary, filter: RunFilter, onFilter: (
     KpiSlidingFilterRail(counts, filter, onFilter)
 }
 
+private val ProjectRowFirstPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 0.dp, bottom = 0.dp)
+private val ProjectRowFirstLastPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 0.dp, bottom = 8.dp)
+private val ProjectRowMiddlePadding = PaddingValues(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 0.dp)
+private val ProjectRowLastPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 8.dp)
+
 @Composable
-internal fun OverviewProjectCard(
-    section: OverviewProjectUiSection,
+internal fun OverviewProjectSegmentItem(
+    item: OverviewProjectListItem,
     modifier: Modifier = Modifier,
     onToggleProject: (String) -> Unit,
     onRun: (String) -> Unit,
 ) {
-    val reduceMotion = LocalResolvedEffect.current.reduceMotion
-    val rowCache = remember(section.header.projectId) {
-        object {
-            var rows: List<OverviewProjectUiRow> = section.rows
-        }
-    }
-    if (!section.header.collapsed && section.rows.isNotEmpty()) {
-        rowCache.rows = section.rows
-    }
-    val displayRows = if (!section.header.collapsed) section.rows else rowCache.rows
-
-    MonitorCard(
-        modifier = modifier,
-        cornerRadius = 22.dp,
-        insideMargin = PaddingValues(0.dp),
-    ) {
-        OverviewProjectHeader(
-            row = section.header,
-            modifier = Modifier.fillMaxWidth(),
-            onToggle = { onToggleProject(section.header.projectId) },
-        )
-        AnimateCollapsible(
-            expanded = !section.header.collapsed && displayRows.isNotEmpty(),
-            reducedMotion = reduceMotion,
+    val segmentModifier = if (item.isLastInSection) modifier.padding(bottom = SoftGlassSpacing.sectionGap) else modifier
+    when (item) {
+        is OverviewProjectListItem.Header -> V3CardSegment(
+            position = item.position,
+            cornerRadius = 22.dp,
+            modifier = segmentModifier,
         ) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                for (row in displayRows) {
-                    key(row.key) {
-                        when (row) {
-                            is OverviewProjectUiRow.GroupHeading -> OverviewGroupHeading(row.row, Modifier.fillMaxWidth())
-                            is OverviewProjectUiRow.RunCard -> OverviewRunCard(
-                                model = row.model,
-                                modifier = Modifier.fillMaxWidth(),
-                                onRun = onRun,
-                            )
-                        }
-                    }
-                }
-            }
+            OverviewProjectHeader(
+                row = item.header,
+                modifier = Modifier.fillMaxWidth(),
+                onToggle = { onToggleProject(item.header.projectId) },
+            )
+        }
+        is OverviewProjectListItem.Group -> V3CardSegment(
+            position = item.position,
+            cornerRadius = 22.dp,
+            modifier = segmentModifier,
+            contentPadding = projectRowPadding(item.isFirstRow, item.isLastInSection),
+        ) {
+            OverviewGroupHeading(item.row, Modifier.fillMaxWidth())
+        }
+        is OverviewProjectListItem.Run -> V3CardSegment(
+            position = item.position,
+            cornerRadius = 22.dp,
+            modifier = segmentModifier,
+            contentPadding = projectRowPadding(item.isFirstRow, item.isLastInSection),
+        ) {
+            OverviewRunCard(
+                model = item.model,
+                modifier = Modifier.fillMaxWidth(),
+                onRun = onRun,
+            )
         }
     }
+}
+
+private fun projectRowPadding(isFirst: Boolean, isLast: Boolean): PaddingValues = when {
+    isFirst && isLast -> ProjectRowFirstLastPadding
+    isFirst -> ProjectRowFirstPadding
+    isLast -> ProjectRowLastPadding
+    else -> ProjectRowMiddlePadding
 }
 
 @Composable

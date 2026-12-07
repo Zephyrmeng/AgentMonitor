@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -93,7 +94,7 @@ internal class MonitorRuntime(private val app: Application) {
         sampleScope.launch { refreshOngoingSample() }
     }
 
-    private val blurObservations = mutableMapOf<Any, Boolean>()
+    private val blurTracker = CrossWindowBlurTracker()
     private val blurValue = MutableStateFlow<Boolean?>(null)
     val lastKnownCrossWindowBlur = blurValue.asStateFlow()
     // Glance can reuse an active composition even if no snapshot or preference changed.
@@ -134,7 +135,7 @@ internal class MonitorRuntime(private val app: Application) {
 
     init {
         record("进程启动 PID ${Process.myPid()}")
-        readCache()
+        readCache(asyncTimeline = true)
         scope.launch(Dispatchers.IO) {
             notices.ensureChannels()
             cancelStaleSampleStatus()
@@ -142,11 +143,12 @@ internal class MonitorRuntime(private val app: Application) {
         }
     }
 
-    @Synchronized
-    private fun cancelStaleSampleStatus() {
-        // A system notification can outlive the process that held the sample.
-        if (sampleGeneration == 0L) notices.cancelSampleStatus()
+    fun runDeferredStartupIo(delayMs: Long = 1_500L, block: () -> Unit) {
+        scope.launch(Dispatchers.IO) { if (delayMs > 0L) delay(delayMs); block() }
     }
+
+    @Synchronized
+    private fun cancelStaleSampleStatus() { if (sampleGeneration == 0L) notices.cancelSampleStatus() }
 
     fun config(): RelayConfig? {
         val index = profiles.value
@@ -403,45 +405,36 @@ internal class MonitorRuntime(private val app: Application) {
         }
     }
 
-    @Synchronized
-    fun cancelSampleStatus() { stopSampleTicker(); notices.cancelSampleStatus() }
+    @Synchronized fun cancelSampleStatus() { stopSampleTicker(); notices.cancelSampleStatus() }
 
     fun activeAlertScope(): String? =
         store.current.value?.snapshot?.authorityId?.let { "auth:$it" } ?: profiles.value.activeProfileId?.let { "profile:$it" }
 
-    @Synchronized
-    fun alert(event: MonitorEvent): Boolean = !serviceStopping && notices.alert(
+    @Synchronized fun alert(event: MonitorEvent): Boolean = !serviceStopping && notices.alert(
         event, appearance.turnEndedAlertLevel.value, appearance.taskCompletedAlertLevel.value,
         store.current.value?.snapshot, activeAlertScope(),
     )
 
-    @Synchronized
-    fun latency(surface: String, observedAt: String?) {
+    @Synchronized fun latency(surface: String, observedAt: String?) {
         val source = DisplayMapper.instant(observedAt) ?: return
         val delay = Duration.between(source, Instant.now())
         record(if (delay.isNegative) "$surface · 设备与源时钟有偏差" else "$surface · ${delay.toMillis()} ms")
     }
 
     // An Activity may be recreated or another window may still have a valid observation.
-    @Synchronized
-    fun updateActivitySignals(owner: Any, signals: SystemEffectSignals?) {
-        val previous = blurValue.value
-        blurObservations.remove(owner)
-        signals?.crossWindowBlurEnabled?.let { blurObservations[owner] = it }
-        blurValue.value = blurObservations.values.lastOrNull()
-        if (previous != blurValue.value) scope.launch { refreshWidget() }
+    @Synchronized fun updateActivitySignals(owner: Any, signals: SystemEffectSignals?) {
+        val (activeBlur, shouldRefresh) = blurTracker.update(owner, signals)
+        blurValue.value = activeBlur
+        if (shouldRefresh) scope.launch { refreshWidget() }
     }
 
-    @Synchronized
-    fun setConnection(state: TransportState) {
+    @Synchronized fun setConnection(state: TransportState) {
         if ((!serviceStopping || state == TransportState.DISCONNECTED) && connectionValue.value != state) {
-            connectionValue.value = state
-            record(state.label)
+            connectionValue.value = state; record(state.label)
         }
     }
 
-    @Synchronized
-    fun addReconnect() { reconnectValue.value += 1; record("重连 #${reconnectValue.value}") }
+    @Synchronized fun addReconnect() { reconnectValue.value += 1; record("重连 #${reconnectValue.value}") }
 
     private fun persistSnapshot(local: ReceivedSnapshot, outcome: MergeOutcome, changedAuthority: Boolean) {
         if (outcome == MergeOutcome.RESET_ACCEPTED) {
@@ -472,12 +465,22 @@ internal class MonitorRuntime(private val app: Application) {
         scope.launch(Dispatchers.IO) { job?.join(); finishServiceStop(); refreshWidget() }
     }
 
-    private fun readCache() {
+    private fun readCache(asyncTimeline: Boolean = false) {
         val id = profiles.value.activeProfileId ?: return
-        val cache = profileStore.readCache(id)
-        if (cache.snapshot == null && cache.receivedAt == null) return
-        if (store.restoreCache(cache.snapshot, cache.receivedAt, persist = false) == MergeOutcome.ACCEPTED) {
-            timelineValue.value = cache.timeline
-        } else record("本地快照无法恢复")
+        val (snapshotRaw, receivedAt) = profileStore.readSnapshotCache(id)
+        if (snapshotRaw == null && receivedAt == null) return
+        if (store.restoreCache(snapshotRaw, receivedAt, persist = false) != MergeOutcome.ACCEPTED) {
+            record("本地快照无法恢复"); return
+        }
+        val expectedAuthority = store.current.value?.snapshot?.authorityId
+        if (!asyncTimeline) { timelineValue.value = profileStore.readTimelineCache(id); return }
+        scope.launch(Dispatchers.IO) {
+            val cached = profileStore.readTimelineCache(id).takeIf { it.isNotEmpty() } ?: return@launch
+            synchronized(this@MonitorRuntime) {
+                if (profiles.value.activeProfileId == id && store.current.value?.snapshot?.authorityId == expectedAuthority) {
+                    timelineValue.value = mergeTimelineEntries(cached, timelineValue.value)
+                }
+            }
+        }
     }
 }

@@ -163,3 +163,68 @@ internal fun kpiSliderFill(dark: Boolean, tinted: Boolean): Color = when {
     tinted -> Color(0xF0222F44)
     else -> Color(0xFF222F44)
 }
+
+@Immutable
+internal sealed interface OverviewProjectListItem {
+    val key: String
+    val contentType: String
+    val position: CardSegmentPosition
+    val isLastInSection: Boolean
+
+    @Immutable
+    data class Header(
+        val header: ProjectTreeRow.ProjectHeader,
+        override val position: CardSegmentPosition,
+        override val isLastInSection: Boolean,
+    ) : OverviewProjectListItem {
+        override val key: String get() = header.key
+        override val contentType: String get() = "project-header"
+    }
+
+    @Immutable
+    data class Group(
+        val row: ProjectTreeRow.GroupHeader,
+        override val position: CardSegmentPosition,
+        val isFirstRow: Boolean,
+        override val isLastInSection: Boolean,
+    ) : OverviewProjectListItem {
+        override val key: String get() = row.key
+        override val contentType: String get() = "project-group"
+    }
+
+    @Immutable
+    data class Run(
+        val model: OverviewRunUiModel,
+        override val position: CardSegmentPosition,
+        val isFirstRow: Boolean,
+        override val isLastInSection: Boolean,
+    ) : OverviewProjectListItem {
+        override val key: String get() = model.key
+        override val contentType: String get() = "project-run"
+    }
+}
+
+internal fun flattenOverviewProjectSegments(
+    sections: List<OverviewProjectUiSection>,
+): List<OverviewProjectListItem> = buildList {
+    for (section in sections) {
+        val rows = if (section.header.collapsed) emptyList() else section.rows
+        if (rows.isEmpty()) {
+            add(OverviewProjectListItem.Header(section.header, CardSegmentPosition.SINGLE, isLastInSection = true))
+            continue
+        }
+        add(OverviewProjectListItem.Header(section.header, CardSegmentPosition.TOP, isLastInSection = false))
+        val lastIndex = rows.lastIndex
+        rows.forEachIndexed { index, row ->
+            val isFirst = index == 0
+            val isLast = index == lastIndex
+            val pos = if (isLast) CardSegmentPosition.BOTTOM else CardSegmentPosition.MIDDLE
+            when (row) {
+                is OverviewProjectUiRow.GroupHeading ->
+                    add(OverviewProjectListItem.Group(row.row, pos, isFirstRow = isFirst, isLastInSection = isLast))
+                is OverviewProjectUiRow.RunCard ->
+                    add(OverviewProjectListItem.Run(row.model, pos, isFirstRow = isFirst, isLastInSection = isLast))
+            }
+        }
+    }
+}

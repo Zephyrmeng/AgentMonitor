@@ -150,6 +150,7 @@ internal fun MonitorBottomNavigation(
                     }
                 },
             navigationBar = true,
+            shadowTargetWidth = targetWidth,
         ) {
             val selected = Tab.entries.firstOrNull { it.name == tab } ?: Tab.OVERVIEW
             val select by rememberUpdatedState(onSelect)

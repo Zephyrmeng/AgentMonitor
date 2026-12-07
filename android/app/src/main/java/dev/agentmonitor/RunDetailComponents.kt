@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -218,23 +219,105 @@ internal fun RunMetadataGrid(
     }
 }
 
-@Composable
-internal fun LineageCard(
+@Immutable
+internal sealed interface LineageListItem {
+    val key: String
+    val contentType: String
+    val position: CardSegmentPosition
+    val isLastInSection: Boolean
+
+    @Immutable
+    data class Header(
+        val totalCount: Int,
+        override val position: CardSegmentPosition,
+        override val isLastInSection: Boolean,
+    ) : LineageListItem {
+        override val key: String get() = "lineage-header"
+        override val contentType: String get() = "lineage-header"
+    }
+
+    @Immutable
+    data class Entry(
+        val relation: String,
+        val id: String,
+        val run: MonitorRun?,
+        val tag: String?,
+        override val position: CardSegmentPosition,
+        val isFirstRow: Boolean,
+        override val isLastInSection: Boolean,
+    ) : LineageListItem {
+        override val key: String get() = "lineage/$relation/$id"
+        override val contentType: String get() = "lineage-row"
+    }
+}
+
+internal fun buildLineageListItems(
     parentId: String?,
     children: List<MonitorRun>,
     runs: List<MonitorRun>,
     tags: Map<String, String>,
+): List<LineageListItem> {
+    val totalCount = (if (parentId != null) 1 else 0) + children.size
+    if (totalCount == 0) return emptyList()
+    val runsById = if (parentId != null) runs.associateBy { it.runId } else emptyMap()
+    return buildList(totalCount + 1) {
+        add(LineageListItem.Header(totalCount, CardSegmentPosition.TOP, isLastInSection = false))
+        var rowIndex = 0
+        if (parentId != null) {
+            val isLast = rowIndex == totalCount - 1
+            add(
+                LineageListItem.Entry(
+                    relation = "父实例",
+                    id = parentId,
+                    run = runsById[parentId],
+                    tag = tags[parentId],
+                    position = if (isLast) CardSegmentPosition.BOTTOM else CardSegmentPosition.MIDDLE,
+                    isFirstRow = true,
+                    isLastInSection = isLast,
+                ),
+            )
+            rowIndex++
+        }
+        for (child in children) {
+            val isFirst = rowIndex == 0
+            val isLast = rowIndex == totalCount - 1
+            add(
+                LineageListItem.Entry(
+                    relation = "子实例",
+                    id = child.runId,
+                    run = child,
+                    tag = tags[child.runId],
+                    position = if (isLast) CardSegmentPosition.BOTTOM else CardSegmentPosition.MIDDLE,
+                    isFirstRow = isFirst,
+                    isLastInSection = isLast,
+                ),
+            )
+            rowIndex++
+        }
+    }
+}
+
+private val LineageHeaderPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp)
+private val LineageRowFirstPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 0.dp, bottom = 0.dp)
+private val LineageRowFirstLastPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 0.dp, bottom = 14.dp)
+private val LineageRowMiddlePadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 0.dp)
+private val LineageRowLastPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp)
+
+@Composable
+internal fun LineageSegmentItem(
+    item: LineageListItem,
     onSelect: (String) -> Unit,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoftGlassColors.current
-    val totalCount = (if (parentId != null) 1 else 0) + children.size
-    MonitorCard(
-        modifier = modifier,
-        cornerRadius = 18.dp,
-        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val segmentModifier = if (item.isLastInSection) modifier.padding(bottom = SoftGlassSpacing.sectionGap) else modifier
+    when (item) {
+        is LineageListItem.Header -> V3CardSegment(
+            position = item.position,
+            cornerRadius = 18.dp,
+            modifier = segmentModifier,
+            contentPadding = LineageHeaderPadding,
+        ) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -248,18 +331,25 @@ internal fun LineageCard(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "$totalCount 项",
+                    "${item.totalCount} 项",
                     color = colors.textTertiary,
                     style = tabularStyle(MaterialTheme.typography.labelMedium),
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-            parentId?.let { id ->
-                LineageRow("父实例", id, runs.firstOrNull { it.runId == id }, tags[id], onSelect)
-            }
-            for (child in children) {
-                LineageRow("子实例", child.runId, child, tags[child.runId], onSelect)
-            }
+        }
+        is LineageListItem.Entry -> V3CardSegment(
+            position = item.position,
+            cornerRadius = 18.dp,
+            modifier = segmentModifier,
+            contentPadding = when {
+                item.isFirstRow && item.isLastInSection -> LineageRowFirstLastPadding
+                item.isFirstRow -> LineageRowFirstPadding
+                item.isLastInSection -> LineageRowLastPadding
+                else -> LineageRowMiddlePadding
+            },
+        ) {
+            LineageRow(item.relation, item.id, item.run, item.tag, onSelect)
         }
     }
 }
@@ -288,9 +378,9 @@ private fun LineageRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .springPress(enabled = run != null) { onSelect(id) }
             .clip(lineageRowShape)
             .background(rowFill, lineageRowShape)
-            .springPress(enabled = run != null) { onSelect(id) }
             .padding(horizontal = 10.dp, vertical = 9.dp)
             .drawWithCache {
                 val stroke = 3.dp.toPx()

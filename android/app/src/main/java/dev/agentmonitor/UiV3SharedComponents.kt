@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,10 +29,18 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.squircle.SquircleDefaults
+import top.yukonga.miuix.kmp.squircle.addSquircleRect
+import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
+import top.yukonga.miuix.kmp.squircle.squircleBorder
+import top.yukonga.miuix.kmp.squircle.squircleSurface
 
 private val V3ChipCompactShape = RoundedCornerShape(7.dp)
 private val V3ChipProminentShape = RoundedCornerShape(9.dp)
@@ -364,4 +373,106 @@ internal fun V3TimelineSegment(
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
     }
+}
+
+internal enum class CardSegmentPosition { SINGLE, TOP, MIDDLE, BOTTOM }
+
+/**
+ * Pure-vector segmented card container for LazyColumn rows.
+ * Renders seamless G2 squircle top/bottom caps and zero-shader rectangular middle rows without CPU Alpha8 bitmaps.
+ */
+@Composable
+internal fun V3CardSegment(
+    position: CardSegmentPosition,
+    cornerRadius: Dp = 22.dp,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = V3ZeroPadding,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val colors = LocalSoftGlassColors.current
+    val tint = LocalResolvedEffect.current.useLightSurfaceTint
+    val squircle = isSquircleEnabled()
+    val cardFill = if (tint) colors.cardFill else colors.cardFillLowFx
+    val borderColor = if (tint) colors.cardBorder else colors.lowFxBorder
+    val strokeWidth = if (tint) 0.75.dp else 1.dp
+    val borderColorState = rememberUpdatedState(borderColor)
+
+    val surfaceAndBorder = when (position) {
+        CardSegmentPosition.SINGLE -> Modifier
+            .squircleSurface(cardFill, cornerRadius)
+            .squircleBorder(strokeWidth, borderColor, cornerRadius)
+        CardSegmentPosition.MIDDLE -> Modifier
+            .background(cardFill)
+            .then(
+                remember(strokeWidth) {
+                    Modifier.drawWithCache {
+                        val strokePx = strokeWidth.toPx()
+                        val half = strokePx / 2f
+                        onDrawWithContent {
+                            drawContent()
+                            val ink = borderColorState.value
+                            drawLine(ink, Offset(half, 0f), Offset(half, size.height), strokePx)
+                            drawLine(ink, Offset(size.width - half, 0f), Offset(size.width - half, size.height), strokePx)
+                        }
+                    }
+                },
+            )
+        CardSegmentPosition.TOP -> Modifier
+            .squircleSurface(cardFill, topStart = cornerRadius, topEnd = cornerRadius, bottomEnd = 0.dp, bottomStart = 0.dp)
+            .then(
+                remember(cornerRadius, strokeWidth, squircle) {
+                    Modifier.drawWithCache {
+                        val strokePx = strokeWidth.toPx()
+                        val half = strokePx / 2f
+                        val r = (cornerRadius.toPx() - half).coerceAtLeast(0f)
+                        val extra = (cornerRadius.toPx() + strokePx * 2f).coerceAtLeast(4f)
+                        val w = (size.width - strokePx).coerceAtLeast(0f)
+                        val h = (size.height - half + extra).coerceAtLeast(0f)
+                        val borderStroke = Stroke(width = strokePx)
+                        val path = Path().apply {
+                            if (w > 0f && h > 0f) {
+                                addSquircleRect(w, h, r, r, 0f, 0f, SquircleDefaults.Extension, squircle)
+                            }
+                        }
+                        onDrawWithContent {
+                            drawContent()
+                            clipRect(0f, 0f, size.width, size.height) {
+                                translate(half, half) { drawPath(path, borderColorState.value, style = borderStroke) }
+                            }
+                        }
+                    }
+                },
+            )
+        CardSegmentPosition.BOTTOM -> Modifier
+            .squircleSurface(cardFill, topStart = 0.dp, topEnd = 0.dp, bottomEnd = cornerRadius, bottomStart = cornerRadius)
+            .then(
+                remember(cornerRadius, strokeWidth, squircle) {
+                    Modifier.drawWithCache {
+                        val strokePx = strokeWidth.toPx()
+                        val half = strokePx / 2f
+                        val r = (cornerRadius.toPx() - half).coerceAtLeast(0f)
+                        val extra = (cornerRadius.toPx() + strokePx * 2f).coerceAtLeast(4f)
+                        val w = (size.width - strokePx).coerceAtLeast(0f)
+                        val h = (size.height - half + extra).coerceAtLeast(0f)
+                        val borderStroke = Stroke(width = strokePx)
+                        val path = Path().apply {
+                            if (w > 0f && h > 0f) {
+                                addSquircleRect(w, h, 0f, 0f, r, r, SquircleDefaults.Extension, squircle)
+                            }
+                        }
+                        onDrawWithContent {
+                            drawContent()
+                            clipRect(0f, 0f, size.width, size.height) {
+                                translate(half, -extra) { drawPath(path, borderColorState.value, style = borderStroke) }
+                            }
+                        }
+                    }
+                },
+            )
+    }
+
+    Box(
+        modifier = modifier.fillMaxWidth().then(surfaceAndBorder).padding(contentPadding),
+        content = content,
+    )
 }

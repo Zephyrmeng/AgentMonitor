@@ -136,11 +136,18 @@ internal class ConnectionProfileStore(
     }
 
     @Synchronized
-    fun readCache(profileId: String): ProfileCache = ProfileCache(
-        storage.read(cacheKey(profileId, "snapshot")),
-        storage.read(cacheKey(profileId, "received_at")),
-        decode<List<TimelineEntry>>(storage.read(cacheKey(profileId, "timeline"))).orEmpty(),
-    )
+    fun readSnapshotCache(profileId: String): Pair<String?, String?> =
+        storage.read(cacheKey(profileId, "snapshot")) to storage.read(cacheKey(profileId, "received_at"))
+
+    @Synchronized
+    fun readTimelineCache(profileId: String): List<TimelineEntry> =
+        decode<List<TimelineEntry>>(storage.read(cacheKey(profileId, "timeline"))).orEmpty()
+
+    @Synchronized
+    fun readCache(profileId: String): ProfileCache {
+        val (snapshot, receivedAt) = readSnapshotCache(profileId)
+        return ProfileCache(snapshot, receivedAt, readTimelineCache(profileId))
+    }
 
     @Synchronized
     fun writeCache(

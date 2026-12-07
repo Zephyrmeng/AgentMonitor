@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +75,9 @@ internal fun RunDetailScreen(
     val titles = remember(runs, projects) { SnapshotTitles(runs, projects) }
     val run = runs.firstOrNull { it.runId == runId }
     val children = remember(runs, runId) { runs.filter { it.parentRunId == runId && it.runId != runId } }
+    val lineageItems = remember(run?.parentRunId, children, runs, titles.tags) {
+        if (run == null) emptyList() else buildLineageListItems(run.parentRunId, children, runs, titles.tags)
+    }
     val pending = remember(snapshot?.pendingItems, runId, requestKey) {
         detailPendingItem(snapshot?.pendingItems.orEmpty(), runId, requestKey)
     }
@@ -148,15 +152,15 @@ internal fun RunDetailScreen(
                     modifier = gap,
                 )
             }
-            if (run.parentRunId != null || children.isNotEmpty()) {
-                item("lineage", contentType = "run-lineage") {
-                    LineageCard(
-                        parentId = run.parentRunId,
-                        children = children,
-                        runs = runs,
-                        tags = titles.tags,
+            if (lineageItems.isNotEmpty()) {
+                items(
+                    lineageItems,
+                    key = LineageListItem::key,
+                    contentType = LineageListItem::contentType,
+                ) { lineageItem ->
+                    LineageSegmentItem(
+                        item = lineageItem,
                         onSelect = onSelect,
-                        modifier = gap,
                     )
                 }
             }

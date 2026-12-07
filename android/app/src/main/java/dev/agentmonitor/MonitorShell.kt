@@ -89,6 +89,17 @@ internal sealed interface MonitorPage {
     data object Diagnostics : MonitorPage
 }
 
+internal fun shouldCaptureBackdrop(
+    useBackdropBlur: Boolean,
+    currentPage: MonitorPage,
+    targetPage: MonitorPage,
+    previewVisible: Boolean,
+): Boolean = useBackdropBlur && (
+    currentPage is MonitorPage.Primary ||
+        targetPage is MonitorPage.Primary ||
+        previewVisible
+    )
+
 @Immutable
 internal data class ShellPadding(
     val primary: PaddingValues,
