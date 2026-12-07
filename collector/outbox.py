@@ -8,14 +8,17 @@ from uuid import uuid4
 
 from collector.redactor import UNMAPPED_PROJECT
 from desktop_runtime.outbox_paths import profile_outbox_path
-from shared.protocol import DISPLAY_FIELDS, TELEMETRY_FIELDS, run_identity, validate_event
+from shared.protocol import DISPLAY_FIELDS, FAILURE_REASONS, run_identity, validate_event
 
 # Preserve both sides of waits and all terminal outcomes, including cancellation.
 EVICTABLE = {"collector.heartbeat", "run.observed", "tool.started", "tool.finished",
              "tool.failed", "run.started", "turn.started", "run.idle"}
-_CORE_IDENTITY = ("source", "run_id", "session_id", "parent_run_id")
+_STRICT_CORE_IDENTITY = ("source", "run_id", "session_id")
 _TERMINAL_EVENTS = {"turn.ended", "run.completed", "run.failed", "turn.failed",
                     "stop_failure", "run.cancelled"}
+_FAILED_EVENTS = {"run.failed", "turn.failed", "stop_failure"}
+_ACTIVE_TELEMETRY_FIELDS = ("activity", "activity_detail")
+_RECONCILE_EVENTS = {"run.cancelled", "turn.ended", "run.idle"}
 _TERMINAL_STATES = {"turn_ended", "completed", "failed", "cancelled"}
 _HOOK_STATE_BY_KIND = {
     "run.started": "running", "turn.started": "running", "tool.started": "running",
@@ -200,6 +203,12 @@ class Outbox:
         with self.transaction():
             return event if self._insert(event, body) else None
 
+    def frozen_identity(self, run_id):
+        if not isinstance(run_id, str) or not run_id:
+            return None
+        row = self.db.execute("SELECT identity FROM hook_sessions WHERE run=?", (run_id,)).fetchone()
+        return json.loads(row[0]) if row and row[0] else None
+
     def _resolve_hook_payload(self, base_identity, ownership, display, telemetry, clean_raw_sid,
                               row, kind, turn, request, error, new_turn):
         ident = base_identity
@@ -210,10 +219,13 @@ class Outbox:
             frozen = json.loads(row[0])
             frozen_id = run_identity(frozen)
             if frozen_id != ownership:
-                if any(frozen_id[k] != ownership[k] for k in _CORE_IDENTITY):
+                strict_mismatch = any(frozen_id[k] != ownership[k] for k in _STRICT_CORE_IDENTITY)
+                fp, op = frozen_id["parent_run_id"], ownership["parent_run_id"]
+                if strict_mismatch or (op is not None and op != fp):
                     disp.clear()
-                    telem.clear()
-                    raw_sid = None
+                    if strict_mismatch or fp is not None:
+                        telem.clear()
+                        raw_sid = None
                 else:
                     same_mapped_project = (
                         frozen_id["project_id"] == ownership["project_id"]
@@ -242,15 +254,18 @@ class Outbox:
             payload["error_code"] = error
         return ident, resolved_turn, raw_sid, payload
 
-    def observe_hook(self, identity, kind, *, turn=None, request=None, error=None, new_turn=False,
-                     raw_session_id=None):
+    def observe_hook(self, identity, kind, *, turn=None, request=None, error=None, failure_reason=None,
+                     new_turn=False, raw_session_id=None):
         """Serialize fallback turn boundaries and freeze first-seen identity across CLI calls."""
         run = identity["run_id"]
         display = {k: identity[k] for k in DISPLAY_FIELDS if identity.get(k) is not None}
-        if kind in _TERMINAL_EVENTS or kind == "run.idle":
+        eff_reason = failure_reason if failure_reason is not None else identity.get("failure_reason")
+        if kind in _FAILED_EVENTS:
+            telemetry = {"failure_reason": eff_reason} if eff_reason in FAILURE_REASONS else {}
+        elif kind in _TERMINAL_EVENTS or kind == "run.idle":
             telemetry = {}
         else:
-            telemetry = {k: identity[k] for k in TELEMETRY_FIELDS if identity.get(k) is not None}
+            telemetry = {k: identity[k] for k in _ACTIVE_TELEMETRY_FIELDS if identity.get(k) is not None}
             if "activity" not in telemetry:
                 telemetry.pop("activity_detail", None)
         clean_raw_sid = (
@@ -306,8 +321,9 @@ class Outbox:
                 )
             return event
 
-    def open_codex_sessions(self):
-        """Return currently active non-terminal Codex hook sessions for liveness checks."""
+    def open_hook_sessions(self, *, sources=None):
+        """Return currently active non-terminal hook sessions for liveness and state reconciliation."""
+        allowed = set(sources) if sources is not None else None
         rows = self.db.execute(
             "SELECT run,identity,turn,closed,last_active_at,state,raw_session_id "
             "FROM hook_sessions WHERE closed=0"
@@ -321,32 +337,32 @@ class Outbox:
             except ValueError:
                 continue
             source = frozen.get("source") if isinstance(frozen, dict) else None
-            if source not in ("codex_cli", "codex_desktop"):
+            if not isinstance(source, str) or (allowed is not None and source not in allowed):
                 continue
-            sessions[run_id] = {
-                "identity": frozen,
-                "source": source,
-                "session_id": frozen.get("session_id"),
-                "raw_session_id": raw_sid,
-                "turn_id": turn,
-                "closed": False,
-                "work_state": state or "running",
-                "last_seen_at": last_active_at,
-            }
+            sessions[run_id] = dict(
+                identity=frozen, source=source, session_id=frozen.get("session_id"),
+                raw_session_id=raw_sid, turn_id=turn, closed=False,
+                work_state=state or "running", last_seen_at=last_active_at,
+            )
         return sessions
 
-    def cancel_stale_session(self, run_id, *, cutoff_epoch=None):
-        """Emit run.cancelled for an open Codex session and mark closed if still stale."""
+    def open_codex_sessions(self):
+        return self.open_hook_sessions(sources=("codex_cli", "codex_desktop"))
+
+    def reconcile_hook_session(self, run_id, kind="run.cancelled", *, cutoff_epoch=None, allowed_sources=None):
+        """Emit run.cancelled / turn.ended / run.idle if the session remains open and stale."""
+        if kind not in _RECONCILE_EVENTS:
+            raise ValueError("Unsupported reconciliation event")
+        allowed = set(allowed_sources) if allowed_sources is not None else None
         with self.transaction():
             row = self.db.execute(
-                "SELECT identity,turn,closed,last_active_at,state,raw_session_id "
-                "FROM hook_sessions WHERE run=?",
+                "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?",
                 (run_id,),
             ).fetchone()
-            if not row:
+            if not row or row[2] or row[4] in _TERMINAL_STATES:
                 return None
-            raw_identity, turn, closed, last_active_at, state, raw_sid = row
-            if closed or state in _TERMINAL_STATES:
+            raw_identity, turn, _, last_active_at, state, raw_sid = row
+            if kind == "run.idle" and (state or "running") != "running":
                 return None
             if cutoff_epoch is not None:
                 last_ts = _parse_utc_epoch(last_active_at)
@@ -356,17 +372,20 @@ class Outbox:
                 frozen = json.loads(raw_identity)
             except ValueError:
                 return None
-            if not isinstance(frozen, dict) or frozen.get("source") not in ("codex_cli", "codex_desktop"):
+            if not isinstance(frozen, dict) or (allowed is not None and frozen.get("source") not in allowed):
                 return None
-            payload = dict(frozen, turn_id=turn, request_id=None, activity=None)
-            event = self._emit("run.cancelled", payload)
+            event = self._emit(kind, dict(frozen, turn_id=turn, request_id=None, activity=None))
             if event is not None:
                 self.db.execute(
-                    "UPDATE hook_sessions SET closed=1, state='cancelled', last_active_at=?, raw_session_id=? "
-                    "WHERE run=?",
-                    (event["observed_at"], raw_sid, run_id),
+                    "UPDATE hook_sessions SET closed=?, state=?, last_active_at=?, raw_session_id=? WHERE run=?",
+                    (int(kind in _TERMINAL_EVENTS), _HOOK_STATE_BY_KIND[kind], event["observed_at"], raw_sid, run_id),
                 )
             return event
+
+    def cancel_stale_session(self, run_id, *, cutoff_epoch=None):
+        return self.reconcile_hook_session(
+            run_id, "run.cancelled", cutoff_epoch=cutoff_epoch, allowed_sources=("codex_cli", "codex_desktop"),
+        )
 
     def _decode_rows(self, rows):
         # Decode and check legacy envelopes outside the reservation transaction.

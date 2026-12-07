@@ -11,8 +11,8 @@ from test_display_protocol import LABELS, LEGACY_WIRE, TITLED_VIEWER, observatio
 from test_reducer import NOW, SCHEMA, WIRE, events, step, validator
 from test_relay import COLLECTOR, VIEWER, app, post
 from shared.protocol import (
-    ACTIVITY_KINDS, DISPLAY_FIELDS, TELEMETRY_FIELDS, Reducer, merge_remote_snapshot,
-    strip_display_fields_event, strip_display_fields_snapshot,
+    ACTIVITY_KINDS, DISPLAY_FIELDS, FAILURE_REASONS, TELEMETRY_FIELDS, Reducer,
+    merge_remote_snapshot, strip_display_fields_event, strip_display_fields_snapshot,
     strip_telemetry_fields_event, strip_telemetry_fields_snapshot, validate_event,
 )
 
@@ -64,7 +64,11 @@ def test_source_and_activity_schema_parity():
         "thinking", "reading", "searching", "editing",
         "executing", "testing", "browsing", "delegating",
     )
-    assert TELEMETRY_FIELDS == ("activity", "activity_detail")
+    assert FAILURE_REASONS == (
+        "tool_error", "rate_limited", "quota_exceeded", "max_turns",
+        "api_error", "context_overflow", "interrupted", "unknown",
+    )
+    assert TELEMETRY_FIELDS == ("activity", "activity_detail", "failure_reason")
 
     for src in (
         "codex_cli", "codex_desktop", "antigravity", "claude_code",
@@ -331,7 +335,7 @@ def test_four_way_feature_negotiation_and_sqlite_restart(tmp_path):
     failed = {
         **observation(
             3, source="claude_code", **{**LABELS, "run_title": "Claude 失败告警"},
-            activity="testing", activity_detail="终态归空",
+            activity="testing", activity_detail="终态归空", failure_reason="rate_limited",
         ),
         "event_type": "run.failed",
     }
@@ -355,6 +359,10 @@ def test_four_way_feature_negotiation_and_sqlite_restart(tmp_path):
         assert (run["source"] == "claude_code") is telemetry
         if telemetry and expect_active:
             assert "activity" in run and "activity_detail" in run
+            assert "failure_reason" not in run
+        elif telemetry and run["work_state"] == "failed":
+            assert run.get("failure_reason") == "rate_limited"
+            assert "activity" not in run and "activity_detail" not in run
         else:
             assert not any(k in run for k in TELEMETRY_FIELDS)
         for key in DISPLAY_FIELDS:
@@ -436,3 +444,51 @@ def test_four_way_feature_negotiation_and_sqlite_restart(tmp_path):
         assert restored["usage_summary"] == SAMPLE_USAGE
         assert restored["runs"][0]["source"] == "claude_code"
         assert restored["runs"][0]["work_state"] == "failed" and "activity" not in restored["runs"][0]
+        assert restored["runs"][0]["failure_reason"] == "rate_limited"
+
+
+def test_failure_reason_schema_validation_strip_and_422_sender_downgrade():
+    from collector.outbox import Outbox
+    from collector.redactor import Redactor
+    from collector.sender import Sender
+
+    base = events("parallel_projects")[0]
+    for reason in (None, *FAILURE_REASONS):
+        for kind in ("run.failed", "turn.failed", "stop_failure"):
+            ev = step(base, 1, kind, failure_reason=reason)
+            validate_event(ev)
+            WIRE.validate(ev)
+            r = Reducer()
+            r.apply_event(ev)
+            snap = r.build_snapshot(NOW)
+            WIRE.validate(snap)
+            assert snap["runs"][0].get("failure_reason") == reason
+            stripped_ev = strip_telemetry_fields_event(ev)
+            stripped_snap = strip_telemetry_fields_snapshot(snap)
+            V096_WIRE.validate(stripped_ev)
+            V096_WIRE.validate(stripped_snap)
+            assert "failure_reason" not in stripped_ev["payload"]
+            assert "failure_reason" not in stripped_snap["runs"][0]
+
+    for bad in ("", "RATE_LIMITED", "boom", 123, True, []):
+        bad_ev = step(base, 2, "turn.failed", failure_reason=bad)
+        assert not WIRE.is_valid(bad_ev)
+        with pytest.raises(ValueError):
+            validate_event(bad_ev)
+
+    posted: list[list[dict]] = []
+    statuses = iter([422, 200])
+
+    def old_relay(body: dict) -> int:
+        posted.append(body["events"])
+        return next(statuses)
+
+    with Outbox(":memory:") as q:
+        ident = Redactor().independent("antigravity", "ag-fail-compat", None)
+        q.observe_hook(ident, "turn.failed", failure_reason="max_turns")
+        sender = Sender(q, old_relay)
+        sender.next_heartbeat = float("inf")
+        assert sender.tick() is True and len(posted) == 2
+        assert posted[0][0]["payload"]["failure_reason"] == "max_turns"
+        assert "failure_reason" not in posted[1][0]["payload"]
+        V096_WIRE.validate(posted[1][0])

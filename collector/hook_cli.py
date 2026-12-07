@@ -63,7 +63,7 @@ def observe_record(record, source, redactor, queue):
         zcode_hook,
     )
     from collector.local_titles import (
-        lookup_antigravity_title,
+        lookup_antigravity_metadata,
         lookup_claude_title,
         lookup_codex_metadata,
         lookup_kimi_title,
@@ -81,7 +81,7 @@ def observe_record(record, source, redactor, queue):
         artifact_dir = record.get("artifactDirectoryPath")
         antigravity_hook.observe(
             record, redactor, queue,
-            title_lookup=lambda cid: lookup_antigravity_title(
+            metadata_lookup=lambda cid: lookup_antigravity_metadata(
                 cid, artifact_dir=artifact_dir, transcript_path=transcript,
             ),
             activity_classifier=classify_tool_activity,

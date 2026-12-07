@@ -151,7 +151,56 @@ def test_tool_error_retained_without_failing_task(kind):
     assert all(not result.should_alert for result in results)
     assert reducer.apply_event({**samples[3], "event_type": kind}).should_alert
     assert state(reducer) == "failed"
+    assert reducer.build_snapshot(NOW)["runs"][0]["last_tool_error"] is None
     assert reducer.build_snapshot(NOW)["summary"]["failed_count"] == 1
+
+
+def test_tool_error_self_heals_on_progress_turn_switch_and_resists_out_of_order():
+    base = events("tool_error")[0]
+    r = Reducer()
+
+    def emit(seq, sec, kind, *, stream="a", turn_id="turn-1", **payload):
+        ev = step(base, seq, kind, turn_id=turn_id, **payload)
+        ev.update(producer_id=stream, event_id=f"{stream}-{seq}-{kind}",
+                  observed_at=f"2026-12-04T04:00:{sec:02d}Z")
+        return r.apply_event(ev)
+
+    emit(1, 1, "turn.started")
+    emit(3, 3, "tool.failed", error_code="timeout")
+    assert r.build_snapshot(NOW)["runs"][0]["last_tool_error"]["error_code"] == "timeout"
+
+    # Out-of-order older tool.finished must NOT mark a newer tool.failed as healed.
+    emit(2, 2, "tool.finished")
+    emit(4, 4, "turn.failed")
+    assert r.build_snapshot(NOW)["runs"][0]["last_tool_error"]["error_code"] == "timeout"
+
+    # New turn clears prior unhealed last_tool_error; subsequent tool.finished heals transient error before terminal/idle.
+    emit(5, 5, "turn.started", turn_id="turn-2")
+    assert r.build_snapshot(NOW)["runs"][0]["last_tool_error"] is None
+    emit(6, 6, "tool.failed", turn_id="turn-2", error_code="unavailable")
+    emit(7, 7, "tool.finished", turn_id="turn-2")
+    assert not emit(1, 6, "tool.failed", stream="b", turn_id="turn-2", error_code="denied").applied
+    emit(8, 8, "run.idle", turn_id="turn-2")
+    assert r.build_snapshot(NOW)["runs"][0]["last_tool_error"] is None
+
+    # activity.confirmed also marks transient tool.failed healed upon terminal failure, while keeping failure_reason.
+    emit(9, 9, "turn.started", turn_id="turn-2")
+    emit(10, 10, "tool.failed", turn_id="turn-2", error_code="nonzero_exit")
+    emit(11, 11, "activity.confirmed", turn_id="turn-2")
+    emit(12, 12, "turn.failed", turn_id="turn-2", failure_reason="max_turns")
+    failed_run = r.build_snapshot(NOW)["runs"][0]
+    assert failed_run["work_state"] == "failed"
+    assert failed_run["failure_reason"] == "max_turns"
+    assert failed_run["last_tool_error"] is None
+
+    # Unhealed tool.failed (no subsequent tool.finished/activity.confirmed/turn.started) stays visible on terminal failure.
+    emit(13, 13, "turn.started", turn_id="turn-3")
+    assert "failure_reason" not in r.build_snapshot(NOW)["runs"][0]
+    emit(14, 14, "tool.failed", turn_id="turn-3", error_code="denied")
+    emit(15, 15, "turn.failed", turn_id="turn-3", failure_reason="tool_error")
+    unhealed_run = r.build_snapshot(NOW)["runs"][0]
+    assert unhealed_run["failure_reason"] == "tool_error"
+    assert unhealed_run["last_tool_error"]["error_code"] == "denied"
 
 
 def test_duplicate_old_turn_and_new_epoch():
@@ -396,6 +445,9 @@ def test_only_complete_schema_conforming_snapshot_replaces_local_state():
     ("tool.finished", {"error_code": "timeout"}), ("collector.heartbeat", {}),
     ("tool.started", {"wait_state": "approval_requested"}),
     ("activity.confirmed", {"wait_state": "running"}),
+    ("tool.started", {"failure_reason": "api_error"}),
+    ("turn.ended", {"failure_reason": "max_turns"}),
+    ("turn.failed", {"failure_reason": "raw-stacktrace"}),
 ])
 def test_payload_discriminator_and_redacted_error_categories(kind, extra):
     event = step(events("tool_error")[0], 1, kind, **extra)

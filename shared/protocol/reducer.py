@@ -179,6 +179,8 @@ class _Run:
         self.resolved_unkeyed = defaultdict(_Order)
         self.error_order = _Order()
         self.last_tool_error = None
+        self.error_healed = False
+        self.failure_reason = None
         self.activity = None
         self.activity_detail = None
 
@@ -234,10 +236,11 @@ class _Run:
         if turn.state_at is None:
             turn.state_at = stamp.at
 
-        changed = False
-        alert = False
-        if switched and self._clear_telemetry():
-            changed = True
+        changed = alert = False
+        if switched:
+            changed = self._clear_telemetry() or self.last_tool_error is not None or self.failure_reason is not None
+            self.last_tool_error = self.failure_reason = None
+            self.error_healed = False
         open_states = [state for state in _WAIT.values() if (*key, state) in self.pending]
         target, resolves = wait_effects(event, turn.state if was_ended else None, open_states)
         if kind in _TERMINAL:
@@ -246,8 +249,11 @@ class _Run:
             turn.state, turn.state_at = target, stamp.at
             if active:
                 self._clear_telemetry()
-            changed = True
-            alert = active and fresh
+                self.failure_reason = p.get("failure_reason") if target == "failed" else None
+                if self.error_healed:
+                    self.last_tool_error = None
+                self.error_healed = False
+            changed, alert = True, active and fresh
         for state in resolves:
             binding = (*key, state)
             if p["request_id"] is not None:
@@ -283,7 +289,11 @@ class _Run:
             if kind == "run.idle" or (turn.state == "idle" and not has_open_wait):
                 if self._clear_telemetry():
                     changed = True
-            elif any(k in p for k in TELEMETRY_FIELDS):
+                if self.error_healed and self.last_tool_error is not None:
+                    self.last_tool_error = None
+                    self.error_healed = False
+                    changed = True
+            elif "activity" in p or "activity_detail" in p:
                 new_act = p["activity"] if "activity" in p else self.activity
                 new_det = p["activity_detail"] if "activity_detail" in p else (
                     None if "activity" in p else self.activity_detail
@@ -292,13 +302,25 @@ class _Run:
                     self.activity, self.activity_detail = new_act, new_det
                     changed = True
 
-        if kind == "tool.failed" and active and not turn.ended and self.error_order.allows(stamp):
-            self.last_tool_error = {
-                "event_id": event["event_id"], "turn_id": tid, "observed_at": _wire_time(stamp.at),
-                "error_code": p["error_code"],
-            }
-            self.error_order.record(stamp)
-            changed = True
+        if active and not turn.ended and self.error_order.allows(stamp):
+            if kind == "tool.failed":
+                self.last_tool_error = {
+                    "event_id": event["event_id"], "turn_id": tid, "observed_at": _wire_time(stamp.at),
+                    "error_code": p["error_code"],
+                }
+                self.error_healed = False
+                self.error_order.record(stamp)
+                changed = True
+            elif kind == "turn.started":
+                self.error_order.record(stamp)
+                self.error_healed = False
+                if self.last_tool_error is not None:
+                    self.last_tool_error = None
+                    changed = True
+            elif kind in ("tool.finished", "activity.confirmed"):
+                self.error_order.record(stamp)
+                if self.last_tool_error is not None:
+                    self.error_healed = True
 
         # Historical and already-resolved observations must not move the active
         # watermark past a legitimate new turn. Capability-only observations count.
@@ -322,8 +344,10 @@ class _Run:
                 state, at = first["work_state"], _utc(first["waiting_since"])
         labels = {key: item.value for key, item in self.display.items()}
         telemetry = {
-            key: val for key, val in (("activity", self.activity), ("activity_detail", self.activity_detail))
-            if val is not None
+            k: v for k, v in (
+                ("activity", self.activity), ("activity_detail", self.activity_detail),
+                ("failure_reason", self.failure_reason if state == "failed" else None),
+            ) if v is not None
         }
         return {**self.identity, **labels, **telemetry, "turn_id": self.current, "work_state": state,
                 "state_observed_at": _wire_time(at), "capabilities": self.capabilities.copy(),

@@ -1,9 +1,12 @@
 """Codex stdin observation. No approvals or resolutions are returned to the caller."""
 from __future__ import annotations
 
+import inspect
+
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.local_titles import CodexLocalMetadata, classify_codex_source
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
+from shared.protocol.telemetry import classify_failure_reason
 
 _HOOK_EVENT_MAP = {
     "SessionStart": "run.started",
@@ -173,6 +176,25 @@ def observe(record, source, redactor, queue, *, metadata_lookup=None, activity_c
     turn = record.get("turn_id")
     turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
     extra = {"raw_session_id": session} if hasattr(queue, "open_codex_sessions") else {}
+    call_extra = dict(extra)
+    if kind == "stop_failure":
+        accept_reason = hasattr(queue, "open_hook_sessions")
+        if not accept_reason:
+            try:
+                params = inspect.signature(queue.observe_hook).parameters
+                accept_reason = "failure_reason" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                accept_reason = False
+        if accept_reason:
+            call_extra["failure_reason"] = classify_failure_reason(
+                record.get("error") if "error" in record else record.get("error_details"),
+                reason=record.get("reason"),
+                error_type=record.get("error_type"),
+                is_interrupt=record.get("is_interrupt") is True,
+                status_code=record.get("status_code"),
+            )
 
     # Resolve any open unkeyed PermissionRequest wait once execution demonstrably resumes.
     is_progress_after_approval = (
@@ -205,7 +227,7 @@ def observe(record, source, redactor, queue, *, metadata_lookup=None, activity_c
         request=request_alias,
         error=error,
         new_turn=name == "UserPromptSubmit",
-        **extra,
+        **call_extra,
     )
     if (event is not None and name == "SessionStart" and not is_subagent and turn_alias is None
             and record.get("source") in (None, *_DEFERRED_START_SOURCES)):

@@ -1,10 +1,13 @@
 """Antigravity 2.38 protojson. Invocation boundaries need not be conversation turns."""
 from __future__ import annotations
 
+import inspect
 import re
 
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
+from collector.local_titles import AntigravityLocalMetadata
 from collector.redactor import alias, sanitize_display_text
+from shared.protocol.telemetry import classify_failure_reason
 
 _VALID_TOOL_ERROR_CODES = ("timeout", "nonzero_exit", "denied", "unavailable", "other")
 _FAILED_STOP_REASONS = frozenset({
@@ -12,7 +15,6 @@ _FAILED_STOP_REASONS = frozenset({
     "MAX_INVOCATIONS",
     "MAX_FORCED_INVOCATIONS",
     "MAX_TOKEN_BUDGET_EXCEEDED",
-    "TERMINAL_CUSTOM_HOOK",
 })
 _TIMEOUT_RE = re.compile(r"\b(?:timed?\s*out|timeout|deadline\s+exceeded)\b", re.I)
 _NONZERO_EXIT_RE = re.compile(
@@ -90,26 +92,61 @@ def classify_antigravity_error(raw_error: object) -> str | None:
     return "other"
 
 
-def _resolve_stop_kind(record: dict) -> str:
+def _has_stop_error(raw_error: object) -> bool:
+    if raw_error is None or isinstance(raw_error, bool):
+        return False
+    if isinstance(raw_error, str):
+        return bool(raw_error.strip())
+    if isinstance(raw_error, dict):
+        for val in raw_error.values():
+            if _has_stop_error(val):
+                return True
+        return False
+    if isinstance(raw_error, (list, tuple, set)):
+        return any(_has_stop_error(item) for item in raw_error)
+    return True
+
+
+def _resolve_stop_outcome(record: dict) -> tuple[str, str | None]:
     raw_reason = record.get("terminationReason")
     reason = ""
     if isinstance(raw_reason, str) and raw_reason.strip():
         reason = raw_reason.strip().upper().removeprefix("EXECUTOR_TERMINATION_REASON_")
     if reason == "USER_CANCELED":
-        return "run.cancelled"
+        return "run.cancelled", None
     raw_error = record.get("error")
-    has_error = (isinstance(raw_error, str) and bool(raw_error.strip())) or (
-        raw_error is not None and not isinstance(raw_error, (str, bool))
-    )
+    has_error = _has_stop_error(raw_error)
     if reason in _FAILED_STOP_REASONS or has_error:
-        return "turn.failed"
+        return "turn.failed", classify_failure_reason(
+            raw_error if has_error else None,
+            reason=reason or None,
+            error_type=record.get("errorType") or record.get("error_type"),
+            status_code=record.get("statusCode") or record.get("status_code"),
+        )
+    if reason == "TERMINAL_CUSTOM_HOOK":
+        return "run.idle", None
     fully_idle = record.get("fullyIdle")
     continuation_active = record.get("continuationActive") is True
     if fully_idle is False:
-        return "run.observed"
+        return ("run.observed", None) if continuation_active else ("run.idle", None)
     if fully_idle is None and continuation_active:
-        return "run.observed"
-    return "turn.ended"
+        return "run.observed", None
+    return "turn.ended", None
+
+
+def _resolve_stop_kind(record: dict) -> str:
+    return _resolve_stop_outcome(record)[0]
+
+
+def _accepted_hook_kwargs(queue) -> tuple[bool, bool]:
+    if hasattr(queue, "open_hook_sessions"):
+        return True, True
+    try:
+        params = inspect.signature(queue.observe_hook).parameters
+    except (TypeError, ValueError):
+        return False, False
+    has_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return (has_var or "raw_session_id" in params), (has_var or "failure_reason" in params)
 
 
 def _apply_activity(identity: dict, record: dict, name: str, kind: str, activity_classifier) -> None:
@@ -133,7 +170,9 @@ def _apply_activity(identity: dict, record: dict, name: str, kind: str, activity
         identity["activity"] = "thinking"
 
 
-def observe(record, redactor, queue, *, title_lookup=None, activity_classifier=classify_tool_activity):
+def observe(
+    record, redactor, queue, *, title_lookup=None, metadata_lookup=None, activity_classifier=classify_tool_activity,
+):
     if not isinstance(record, dict):
         return None
     name = record.get("hookEventName")
@@ -151,27 +190,68 @@ def observe(record, redactor, queue, *, title_lookup=None, activity_classifier=c
     if not kind:
         return None
 
+    failure_reason = None
     if name == "Stop":
-        kind = _resolve_stop_kind(record)
+        kind, failure_reason = _resolve_stop_outcome(record)
+
+    meta_loaded = False
+    cached_meta = AntigravityLocalMetadata()
+
+    def local_meta() -> AntigravityLocalMetadata:
+        nonlocal meta_loaded, cached_meta
+        if not meta_loaded:
+            meta_loaded = True
+            if metadata_lookup is not None:
+                res = metadata_lookup(session)
+                if isinstance(res, AntigravityLocalMetadata):
+                    cached_meta = res
+        return cached_meta
 
     identity, project_name = redactor.independent_with_project_name("antigravity", session, _extract_cwd(record))
     identity["project_name"] = project_name
+
+    raw_parent = record.get("parentConversationId") or record.get("parent_conversation_id")
+    frozen = queue.frozen_identity(identity["run_id"]) if hasattr(queue, "frozen_identity") else None
+    if isinstance(raw_parent, str) and raw_parent.strip() and raw_parent.strip() != session:
+        identity["parent_run_id"] = alias("run", "antigravity", raw_parent.strip())
+        identity["capabilities"]["parent_relation"] = "supported"
+    elif isinstance(frozen, dict):
+        if frozen.get("parent_run_id"):
+            identity["parent_run_id"] = frozen["parent_run_id"]
+            identity["capabilities"]["parent_relation"] = "supported"
+    else:
+        meta_parent = local_meta().parent_conversation_id
+        if isinstance(meta_parent, str) and meta_parent.strip() and meta_parent.strip() != session:
+            identity["parent_run_id"] = alias("run", "antigravity", meta_parent.strip())
+            identity["capabilities"]["parent_relation"] = "supported"
+
     for key in ("runTitle", "conversationTitle", "taskTitle", "title"):
         title = sanitize_display_text(record.get(key), max_len=80)
         if title:
             identity["run_title"] = title
             break
-    if "run_title" not in identity and title_lookup is not None:
-        title = sanitize_display_text(title_lookup(session), max_len=80)
-        if title:
-            identity["run_title"] = title
+    if "run_title" not in identity:
+        meta_title = sanitize_display_text(local_meta().title, max_len=80)
+        if meta_title:
+            identity["run_title"] = meta_title
+        elif title_lookup is not None:
+            title = sanitize_display_text(title_lookup(session), max_len=80)
+            if title:
+                identity["run_title"] = title
 
     error = classify_antigravity_error(record.get("error")) if name == "PostToolUse" else None
     if error is not None:
         kind = "tool.failed"
+        failure_reason = None
 
     _apply_activity(identity, record, name, kind, activity_classifier)
     # A tool named ask_question is evidence of a tool call only.
     turn = record.get("turnId")
     turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
-    return queue.observe_hook(identity, kind, turn=turn_alias, error=error)
+    accept_raw_sid, accept_failure_reason = _accepted_hook_kwargs(queue)
+    extra = {}
+    if accept_raw_sid:
+        extra["raw_session_id"] = session
+    if accept_failure_reason and failure_reason is not None:
+        extra["failure_reason"] = failure_reason
+    return queue.observe_hook(identity, kind, turn=turn_alias, error=error, **extra)

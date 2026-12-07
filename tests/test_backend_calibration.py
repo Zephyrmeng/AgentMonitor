@@ -88,7 +88,7 @@ def test_antigravity_stop_reasons_posttool_activity_error_and_workspace_fallback
             {"hookEventName": "Stop", "conversationId": "ag-cal", "terminationReason": "NO_TOOL_CALL", "fullyIdle": False},
             redactor, q,
         )
-        assert ev_bg["event_type"] == "run.observed"
+        assert ev_bg["event_type"] == "run.idle"
         ev_cont = antigravity_hook.observe(
             {"hookEventName": "Stop", "conversationId": "ag-cal", "continuationActive": True},
             redactor, q,

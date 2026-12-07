@@ -117,6 +117,21 @@
     "ToolErrorCode": {
       "enum": ["timeout", "nonzero_exit", "denied", "unavailable", "other"]
     },
+    "FailureReason": {
+      "enum": [
+        "tool_error",
+        "rate_limited",
+        "quota_exceeded",
+        "max_turns",
+        "api_error",
+        "context_overflow",
+        "interrupted",
+        "unknown"
+      ]
+    },
+    "NullableFailureReason": {
+      "anyOf": [{"$ref": "#/$defs/FailureReason"}, {"type": "null"}]
+    },
     "UsageSourceSummary": {
       "type": "object",
       "properties": {
@@ -157,6 +172,7 @@
         "run_title": {"$ref": "#/$defs/NullableDisplayTitle"},
         "activity": {"$ref": "#/$defs/NullableActivityKind"},
         "activity_detail": {"$ref": "#/$defs/NullableDisplayTitle"},
+        "failure_reason": {"$ref": "#/$defs/NullableFailureReason"},
         "source": {"$ref": "#/$defs/Source"},
         "project_id": {"$ref": "#/$defs/Id"},
         "worktree_id": {"$ref": "#/$defs/NullableId"},
@@ -266,6 +282,10 @@
           "if": {"properties": {"event_type": {"const": "tool.failed"}}},
           "then": {"properties": {"payload": {"required": ["error_code"]}}},
           "else": {"properties": {"payload": {"not": {"required": ["error_code"]}}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["run.failed", "turn.failed", "stop_failure"]}}},
+          "else": {"properties": {"payload": {"properties": {"failure_reason": {"type": "null"}}}}}
         }
       ]
     },
@@ -288,6 +308,7 @@
         "run_title": {"$ref": "#/$defs/NullableDisplayTitle"},
         "activity": {"$ref": "#/$defs/NullableActivityKind"},
         "activity_detail": {"$ref": "#/$defs/NullableDisplayTitle"},
+        "failure_reason": {"$ref": "#/$defs/NullableFailureReason"},
         "source": {"$ref": "#/$defs/Source"},
         "project_id": {"$ref": "#/$defs/Id"},
         "worktree_id": {"$ref": "#/$defs/NullableId"},

@@ -6,6 +6,7 @@ import math
 import time
 
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
+from .reconciler import CLI_PROCESS_SOURCES, find_reconcilable_sessions, probe_live_cli_sources
 from .usage_probe import probe_codex_usage
 
 
@@ -28,12 +29,20 @@ class TelemetryLoop:
         liveness_interval: float = 30.0,
         stale_grace_seconds: float = 45.0,
         codex_dir=None,
+        antigravity_dir=None,
+        kimi_dir=None,
+        workbuddy_dir=None,
+        process_probe=None,
+        enable_reconciler: bool | None = None,
         clock=time.time,
     ):
         self.usage_interval = _validate_positive_finite(usage_interval, "usage_interval")
         self.liveness_interval = _validate_positive_finite(liveness_interval, "liveness_interval")
         self.stale_grace_seconds = _validate_positive_finite(stale_grace_seconds, "stale_grace_seconds")
         self.codex_dir = codex_dir
+        self.antigravity_dir = antigravity_dir
+        self.kimi_dir = kimi_dir
+        self.workbuddy_dir = workbuddy_dir
         self.clock = clock
 
         if usage_probe is not None:
@@ -49,6 +58,24 @@ class TelemetryLoop:
             self.liveness_probe = probe_live_codex_jsonl
         else:
             self.liveness_probe = None
+
+        self.enable_reconciler = (
+            bool(enable_reconciler)
+            if enable_reconciler is not None
+            else bool(
+                enable_default_probes
+                or process_probe is not None
+                or antigravity_dir is not None
+                or kimi_dir is not None
+                or workbuddy_dir is not None
+            )
+        )
+        if process_probe is not None:
+            self.process_probe = process_probe
+        elif self.enable_reconciler:
+            self.process_probe = probe_live_cli_sources
+        else:
+            self.process_probe = None
 
         self._next_usage_at: float | None = None
         self._cached_usage: dict | None = None
@@ -75,35 +102,63 @@ class TelemetryLoop:
             return {"status": "alive", "usage_summary": deepcopy(self._cached_usage)}
         return {"status": "alive"}
 
+    def _reconcile_non_codex(self, outbox, now_ts: float, cutoff: float) -> list[dict]:
+        if not self.enable_reconciler or not hasattr(outbox, "open_hook_sessions"):
+            return []
+        open_all = outbox.open_hook_sessions()
+        non_codex = {
+            rid: info for rid, info in open_all.items()
+            if info.get("source") not in ("codex_cli", "codex_desktop")
+        }
+        if not non_codex:
+            return []
+        needs_ps = any(info.get("source") in CLI_PROCESS_SOURCES for info in non_codex.values())
+        live_cli = self.process_probe() if (needs_ps and self.process_probe is not None) else None
+        actions = find_reconcilable_sessions(
+            non_codex,
+            now=now_ts,
+            grace_seconds=self.stale_grace_seconds,
+            antigravity_dir=self.antigravity_dir,
+            kimi_dir=self.kimi_dir,
+            workbuddy_dir=self.workbuddy_dir,
+            live_cli_sources=live_cli,
+        )
+        emitted: list[dict] = []
+        for run_id, kind in actions:
+            event = outbox.reconcile_hook_session(run_id, kind, cutoff_epoch=cutoff)
+            if event is not None:
+                emitted.append(event)
+        return emitted
+
     def sweep_stale_codex(self, outbox, now_monotonic: float) -> list[dict]:
-        """Cancel open Codex sessions past grace_seconds only when lsof positively proves absence."""
-        if self.liveness_probe is None:
+        """Reconcile stale open Codex and multi-agent sessions on the throttled liveness cadence."""
+        if self.liveness_probe is None and not self.enable_reconciler:
             return []
         if self._next_liveness_at is not None and now_monotonic < self._next_liveness_at:
             return []
         self._next_liveness_at = now_monotonic + self.liveness_interval
+        emitted: list[dict] = []
         try:
-            open_sessions = outbox.open_codex_sessions()
-            if not open_sessions:
-                return []
-            live_paths = self.liveness_probe()
-            # Fail-safe invariant: None means lsof failed/timed out/errored — never cancel anything.
-            if live_paths is None:
-                return []
             now_ts = float(self.clock())
-            stale_runs = find_stale_codex_sessions(
-                open_sessions,
-                live_paths,
-                codex_dir=self.codex_dir,
-                now=now_ts,
-                grace_seconds=self.stale_grace_seconds,
-            )
             cutoff = now_ts - self.stale_grace_seconds
-            cancelled: list[dict] = []
-            for run_id in stale_runs:
-                event = outbox.cancel_stale_session(run_id, cutoff_epoch=cutoff)
-                if event is not None:
-                    cancelled.append(event)
-            return cancelled
+            if self.liveness_probe is not None:
+                open_sessions = outbox.open_codex_sessions()
+                if open_sessions:
+                    live_paths = self.liveness_probe()
+                    # Fail-safe invariant: None means lsof failed/timed out/errored — never cancel anything.
+                    if live_paths is not None:
+                        stale_runs = find_stale_codex_sessions(
+                            open_sessions,
+                            live_paths,
+                            codex_dir=self.codex_dir,
+                            now=now_ts,
+                            grace_seconds=self.stale_grace_seconds,
+                        )
+                        for run_id in stale_runs:
+                            event = outbox.cancel_stale_session(run_id, cutoff_epoch=cutoff)
+                            if event is not None:
+                                emitted.append(event)
+            emitted.extend(self._reconcile_non_codex(outbox, now_ts, cutoff))
+            return emitted
         except Exception:
-            return []
+            return emitted

@@ -11,8 +11,9 @@ import re
 
 _DEFS = json.loads(Path(__file__).with_name("schema.json").read_text(encoding="utf-8"))["$defs"]
 DISPLAY_FIELDS = ("project_name", "task_title", "run_title")
-TELEMETRY_FIELDS = ("activity", "activity_detail")
+TELEMETRY_FIELDS = ("activity", "activity_detail", "failure_reason")
 ACTIVITY_KINDS = tuple(_DEFS["ActivityKind"]["enum"])
+FAILURE_REASONS = tuple(_DEFS["FailureReason"]["enum"])
 SOURCES = tuple(_DEFS["Source"]["enum"])
 FEATURE_DISPLAY_TITLES = "display_titles"
 FEATURE_LIVE_TELEMETRY = "live_telemetry"
@@ -38,6 +39,142 @@ _TYPES = {
 _UTC_RE = re.compile(
     r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,6}))?Z\Z"
 )
+_CONTEXT_OVERFLOW_RE = re.compile(
+    r"(?:context[_\s-]*(?:length|window|overflow|limit)|prompt\s+is\s+too\s+long|"
+    r"maximum\s+context|too\s+many\s+tokens)",
+    re.I,
+)
+_QUOTA_EXCEEDED_RE = re.compile(
+    r"(?:insufficient[_\s-]*quota|quota[_\s-]*exceeded|usage[_\s-]*limit|credit\s+balance|"
+    r"billing|budget[_\s-]*exceeded|plan\s+limit)",
+    re.I,
+)
+_RATE_LIMITED_RE = re.compile(
+    r"(?:rate[_\s-]*limit|too\s+many\s+requests|\b429\b|\b529\b|\boverloaded\b)",
+    re.I,
+)
+_MAX_TURNS_RE = re.compile(
+    r"(?:max[_\s-]*(?:turns|invocations|forced[_\s-]*invocations|iterations|steps)|"
+    r"turn\s+limit|loop[_\s-]*detected)",
+    re.I,
+)
+_INTERRUPTED_RE = re.compile(
+    r"\b(?:interrupted|aborted|user[_\s-]*cancel(?:led|ed)?)\b",
+    re.I,
+)
+_TOOL_ERROR_RE = re.compile(r"\btool[_\s-]*(?:error|failed|failure)\b", re.I)
+_API_ERROR_RE = re.compile(
+    r"(?:\bapi[_\s-]*error\b|auth(?:entication)?[_\s-]*(?:error|failed)|invalid[_\s-]*api[_\s-]*key|"
+    r"\bunauthorized\b|\bforbidden\b|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|"
+    r"gateway\s+timeout|connection\s+(?:error|refused|reset)|network\s+error|\b(?:401|403|500|502|503|504)\b)",
+    re.I,
+)
+_REASON_MAP = {
+    "MAX_INVOCATIONS": "max_turns",
+    "MAX_FORCED_INVOCATIONS": "max_turns",
+    "MAX_TURNS": "max_turns",
+    "MAX_ITERATIONS": "max_turns",
+    "LOOP_DETECTED": "max_turns",
+    "MAX_TOKEN_BUDGET_EXCEEDED": "quota_exceeded",
+    "QUOTA_EXCEEDED": "quota_exceeded",
+    "INSUFFICIENT_QUOTA": "quota_exceeded",
+    "BILLING_ERROR": "quota_exceeded",
+    "CONTEXT_OVERFLOW": "context_overflow",
+    "CONTEXT_LENGTH_EXCEEDED": "context_overflow",
+    "PROMPT_TOO_LONG": "context_overflow",
+    "RATE_LIMIT": "rate_limited",
+    "RATE_LIMITED": "rate_limited",
+    "RATE_LIMIT_EXCEEDED": "rate_limited",
+    "OVERLOADED": "rate_limited",
+    "INTERRUPTED": "interrupted",
+    "ABORTED": "interrupted",
+    "USER_CANCELED": "interrupted",
+    "CANCELLED": "interrupted",
+    "TOOL_ERROR": "tool_error",
+    "API_ERROR": "api_error",
+    "AUTH_ERROR": "api_error",
+    "AUTHENTICATION_FAILED": "api_error",
+    "SERVER_ERROR": "api_error",
+}
+
+
+def classify_failure_reason(
+    raw_error: object = None,
+    *,
+    reason: object = None,
+    error_type: object = None,
+    is_interrupt: bool = False,
+    status_code: object = None,
+) -> str:
+    """Map terminal failure metadata into a closed V1 FailureReason without leaking raw text."""
+    if is_interrupt is True:
+        return "interrupted"
+
+    texts: list[str] = []
+    for candidate in (reason, error_type):
+        if isinstance(candidate, str) and candidate.strip():
+            norm = candidate.strip()
+            low = norm.lower()
+            if low in FAILURE_REASONS:
+                return low
+            mapped = _REASON_MAP.get(norm.upper().removeprefix("EXECUTOR_TERMINATION_REASON_"))
+            if mapped:
+                return mapped
+            texts.append(norm)
+
+    if isinstance(raw_error, dict):
+        if raw_error.get("is_interrupt") is True or raw_error.get("isInterrupt") is True:
+            return "interrupted"
+        if status_code is None:
+            status_code = raw_error.get("status_code", raw_error.get("statusCode", raw_error.get("status")))
+        for key in ("failure_reason", "error_type", "type", "error_code", "code", "name", "message", "error"):
+            val = raw_error.get(key)
+            if isinstance(val, str) and val.strip():
+                low = val.strip().lower()
+                if low in FAILURE_REASONS:
+                    return low
+                mapped = _REASON_MAP.get(val.strip().upper())
+                if mapped:
+                    return mapped
+                texts.append(val.strip())
+    elif isinstance(raw_error, str) and raw_error.strip():
+        low = raw_error.strip().lower()
+        if low in FAILURE_REASONS:
+            return low
+        mapped = _REASON_MAP.get(raw_error.strip().upper())
+        if mapped:
+            return mapped
+        texts.append(raw_error.strip())
+
+    if type(status_code) is int:
+        if status_code in (429, 529):
+            return "rate_limited"
+        if status_code == 402:
+            return "quota_exceeded"
+        if status_code == 413:
+            return "context_overflow"
+        if status_code in (401, 403, 500, 502, 503, 504):
+            return "api_error"
+
+    for text in texts:
+        if _CONTEXT_OVERFLOW_RE.search(text):
+            return "context_overflow"
+        if _QUOTA_EXCEEDED_RE.search(text):
+            return "quota_exceeded"
+        if _RATE_LIMITED_RE.search(text):
+            return "rate_limited"
+        if _MAX_TURNS_RE.search(text):
+            return "max_turns"
+        if _INTERRUPTED_RE.search(text):
+            return "interrupted"
+        if _TOOL_ERROR_RE.search(text):
+            return "tool_error"
+        if _API_ERROR_RE.search(text):
+            return "api_error"
+
+    if isinstance(reason, str) and reason.strip().upper().removeprefix("EXECUTOR_TERMINATION_REASON_") == "ERROR":
+        return "api_error"
+    return "unknown"
 
 
 def _parse_iso_utc(value: str) -> datetime:

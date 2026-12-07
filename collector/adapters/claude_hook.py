@@ -6,6 +6,7 @@ import re
 
 from collector.activity import ACTIVITY_KINDS, sanitize_activity_detail
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
+from shared.protocol.telemetry import classify_failure_reason
 
 CLAUDE_SOURCE = "claude_code"
 
@@ -109,14 +110,16 @@ def _pending_hook_state(queue, run_id: str, expected_turn: str | None) -> str | 
     return row[2]
 
 
-def _supports_raw_session_id(queue) -> bool:
-    if hasattr(queue, "open_codex_sessions"):
-        return True
+def _accepted_hook_kwargs(queue) -> tuple[bool, bool]:
+    if hasattr(queue, "open_hook_sessions"):
+        return True, True
+    has_raw = hasattr(queue, "open_codex_sessions")
     try:
         params = inspect.signature(queue.observe_hook).parameters
     except (TypeError, ValueError):
-        return False
-    return "raw_session_id" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        return has_raw, False
+    has_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return (has_raw or has_var or "raw_session_id" in params), (has_var or "failure_reason" in params)
 
 
 def _resolve_title(record: dict, name: str, session: str, *, is_subagent: bool, title_lookup) -> str | None:
@@ -235,7 +238,17 @@ def observe(record, redactor, queue, *, activity_classifier=None, title_lookup=N
         if error:
             kind = "tool.failed"
 
-    extra = {"raw_session_id": session} if _supports_raw_session_id(queue) else {}
+    accept_raw_sid, accept_failure_reason = _accepted_hook_kwargs(queue)
+    extra = {"raw_session_id": session} if accept_raw_sid else {}
+    call_extra = dict(extra)
+    if kind == "stop_failure" and accept_failure_reason:
+        call_extra["failure_reason"] = classify_failure_reason(
+            record.get("error") if "error" in record else record.get("error_details"),
+            reason=record.get("reason"),
+            error_type=record.get("error_type"),
+            is_interrupt=record.get("is_interrupt") is True,
+            status_code=record.get("status_code"),
+        )
 
     # Clear unkeyed PermissionRequest / permission_prompt wait once execution resumes.
     is_progress = (
@@ -271,5 +284,5 @@ def observe(record, redactor, queue, *, activity_classifier=None, title_lookup=N
         request=request_alias,
         error=error,
         new_turn=name == "UserPromptSubmit",
-        **extra,
+        **call_extra,
     )
