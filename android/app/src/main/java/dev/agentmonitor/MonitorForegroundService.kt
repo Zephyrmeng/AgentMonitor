@@ -147,14 +147,27 @@ class MonitorForegroundService : Service() {
                         result.active
                     }
                     if (notified) monitor.latency("持续卡已提交", observedAt)
+                    if (transport == TransportState.CONNECTED && status.phase == ConnectionPhase.CONNECTED) {
+                        monitor.evaluateAndNotifyQuotaLowAlerts(snapshot)
+                    }
                 }
         }
         serviceScope.launch {
             var previous = monitor.effectiveLiveSnapshot()
-            source
-                .map { (snapshot, transport, status) ->
-                    WidgetRefreshSignal(snapshot, buildWidgetProjection(snapshot, transport), status)
-                }
+            combine(source, monitor.profiles) { (snapshot, transport, status), profilesState ->
+                val activeProfile = profilesState.active
+                val hostShort = resolveWidgetHostShortName(
+                    displayName = activeProfile?.displayName,
+                    endpoint = activeProfile?.endpoint,
+                    profileCount = profilesState.profiles.size,
+                    isSample = false,
+                )
+                WidgetRefreshSignal(
+                    snapshot = snapshot,
+                    projection = buildWidgetProjection(snapshot, transport, hostShortName = hostShort),
+                    status = status,
+                )
+            }
                 .distinctUntilChangedBy { Triple(it.projection, it.status.phase, it.status.lastUpdateLabel()) }
                 .coalesceWidgetUpdates(
                     debounceMs = 450L,

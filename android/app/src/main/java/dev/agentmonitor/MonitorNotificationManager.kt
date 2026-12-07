@@ -443,6 +443,21 @@ internal class MonitorNotificationManager(private val context: Context) {
         return posted
     }
 
+    internal fun publishQuotaLowAlert(tag: String, title: String, body: String): Boolean {
+        ensureChannels()
+        if (system.getNotificationChannel(OUTCOME_SILENT_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val notification = NotificationCompat.Builder(context, OUTCOME_SILENT_CHANNEL)
+            .setSmallIcon(R.drawable.ic_agent_monitor)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(openRoute(MonitorRoute.Overview, QUOTA_LOW_ALERT_ID, tag))
+            .setAutoCancel(true)
+            .build()
+        return publish(QUOTA_LOW_ALERT_ID, notification, tag)
+    }
+
     private fun publish(id: Int, notification: Notification, tag: String? = null): Boolean {
         if (!notifications.areNotificationsEnabled()) return false
         return try {
@@ -465,6 +480,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         private const val PAUSED_STATUS_ID = 103
         private const val STATUS_TAP_OVERRIDE_ID = 104
         private const val SAMPLE_TAP_OVERRIDE_ID = 105
+        private const val QUOTA_LOW_ALERT_ID = 106
         private const val LEGACY_STATUS_CHANNEL = "monitor_status"
         private const val STATUS_CHANNEL = "monitor_status_live"
         private const val FOREGROUND_NOTICE_CHANNEL = "monitor_foreground_notice"

@@ -1,17 +1,12 @@
 package dev.agentmonitor
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,27 +14,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 
 private val lineageRowShape = RoundedCornerShape(12.dp)
 
@@ -134,90 +120,6 @@ internal fun RunHeroCard(
                             style = tabularStyle(MaterialTheme.typography.labelMedium),
                         )
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun RunMetadataGrid(
-    run: MonitorRun,
-    projectLabel: String,
-    optionalTiles: List<DetailMetaTile>,
-    modifier: Modifier,
-) {
-    val context = LocalContext.current
-    val colors = LocalSoftGlassColors.current
-    val reduceMotion = LocalResolvedEffect.current.reduceMotion
-    var copyGeneration by remember(run.sessionId) { mutableIntStateOf(0) }
-    val copied = copyGeneration > 0
-    LaunchedEffect(run.sessionId, copyGeneration) {
-        if (copyGeneration > 0) {
-            delay(COPY_FEEDBACK_DURATION_MS)
-            copyGeneration = 0
-        }
-    }
-    val copySession: () -> Unit = {
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
-        if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("AgentMonitor 会话别名", run.sessionId))
-            copyGeneration++
-        }
-    }
-
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            V3MetaTile("归属项目", projectLabel, Modifier.weight(1f).fillMaxHeight())
-            V3MetaTile("Git 工作树", detailWorktreeDisplay(run), Modifier.weight(1f).fillMaxHeight(), monospace = true)
-        }
-        Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            V3MetaTile(
-                label = if (copied) "会话别名 · 已复制" else "会话别名",
-                value = DisplayMapper.alias(run.sessionId),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .springPress(onClick = copySession)
-                    .semantics {
-                        contentDescription = if (copied) "已复制会话别名" else "复制会话别名 ${DisplayMapper.alias(run.sessionId)}"
-                        if (copied) liveRegion = LiveRegionMode.Polite
-                    },
-                monospace = true,
-                trailing = {
-                    AnimateCopyButton(
-                        textToCopy = run.sessionId,
-                        contentDescription = "复制会话别名 ${DisplayMapper.alias(run.sessionId)}",
-                        reducedMotion = reduceMotion,
-                        copiedOverride = copied,
-                    )
-                },
-            )
-            V3MetaTile(
-                label = "控制权限",
-                value = "V1 严格只读",
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                trailing = { V3LockIcon(colors.textTertiary, size = 14.dp) },
-            )
-        }
-        if (optionalTiles.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (tile in optionalTiles) {
-                    V3MetaTile(
-                        label = tile.label,
-                        value = tile.value,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        monospace = tile.monospace,
-                    )
                 }
             }
         }
@@ -379,6 +281,7 @@ private fun LineageRow(
     val observedTime = remember(run?.stateObservedAt) {
         if (run == null) "等待观察" else compactObservedTime(run.stateObservedAt)
     }
+    val brand = remember(run?.source) { run?.source?.let(WidgetAgentBrand::from) ?: WidgetAgentBrand.UNKNOWN }
     Row(
         Modifier
             .fillMaxWidth()
@@ -396,10 +299,11 @@ private fun LineageRow(
                     drawLine(railColor, startOffset, endOffset, stroke, StrokeCap.Round)
                 }
             }
-            .padding(start = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(start = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        AgentBrandHaloIcon(brand = brand, visualSize = 24.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -428,7 +332,12 @@ private fun LineageRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    V3StatusChip(state)
+                    if (run.isAcknowledgedFailed) {
+                        V3ToneChip("✕ 失败 · 已读", V3Tone.MUTED)
+                    } else {
+                        V3StatusChip(state)
+                    }
+                    V3MetaChip(DisplayMapper.source(run.source))
                     tag?.let { V3MetaChip(it) }
                 }
             }

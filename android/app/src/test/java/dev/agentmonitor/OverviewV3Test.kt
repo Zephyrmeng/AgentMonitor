@@ -72,11 +72,12 @@ class OverviewV3Test {
                 DeckKpiCell(RunFilter.PENDING, "▲ 待处理", 2, KpiCellTone.WARN),
                 DeckKpiCell(RunFilter.RUNNING, "● 运行", 1, KpiCellTone.RUN),
                 DeckKpiCell(RunFilter.FAILED, "✕ 失败", 1, KpiCellTone.FAIL),
+                DeckKpiCell(RunFilter.ENDED, "最近结束", 1, KpiCellTone.NEUTRAL),
             ),
             cells,
         )
         assertEquals(RunFilter.PENDING, activeDeckFilter(RunFilter.PENDING))
-        assertEquals(RunFilter.ALL, activeDeckFilter(RunFilter.ENDED))
+        assertEquals(RunFilter.ENDED, activeDeckFilter(RunFilter.ENDED))
         assertEquals(RunFilter.RUNNING, RunFilter.ALL.toggle(RunFilter.RUNNING))
         assertEquals(RunFilter.ALL, RunFilter.RUNNING.toggle(RunFilter.RUNNING))
         assertEquals(RunFilter.ALL, RunFilter.FAILED.toggle(RunFilter.ALL))
@@ -180,17 +181,18 @@ class OverviewV3Test {
         val expandedRows = buildProjectTree(projects, runsMap, emptySet())
         val sections = groupProjectTreeSections(expandedRows)
 
-        assertEquals(listOf("AgentMonitor", "demo_web"), sections.map { it.header.title })
-        assertEquals(listOf("ag-1", "ag-2"), sections[0].rows.filterIsInstance<ProjectTreeRow.RunItem>().map { it.run.runId })
-        assertEquals(listOf(0, 1), sections[0].rows.filterIsInstance<ProjectTreeRow.RunItem>().map { it.depth })
-        assertEquals(listOf("demo-1", "demo-2"), sections[1].rows.filterIsInstance<ProjectTreeRow.RunItem>().map { it.run.runId })
+        // Urgent project with unread failure ("demo_web") automatically ranks ahead of running-only project ("AgentMonitor").
+        assertEquals(listOf("demo_web", "AgentMonitor"), sections.map { it.header.title })
+        assertEquals(listOf("demo-1", "demo-2"), sections[0].rows.filterIsInstance<ProjectTreeRow.RunItem>().map { it.run.runId })
+        assertEquals(listOf("ag-1", "ag-2"), sections[1].rows.filterIsInstance<ProjectTreeRow.RunItem>().map { it.run.runId })
+        assertEquals(listOf(0, 1), sections[1].rows.filterIsInstance<ProjectTreeRow.RunItem>().map { it.depth })
 
-        val collapsedId = sections[1].header.projectId
+        val collapsedId = sections[0].header.projectId
         val collapsedSections = groupProjectTreeSections(buildProjectTree(projects, runsMap, setOf(collapsedId)))
         assertEquals(2, collapsedSections.size)
-        assertTrue(collapsedSections[1].header.collapsed)
-        assertTrue(collapsedSections[1].rows.isEmpty())
-        assertEquals(2, collapsedSections[1].header.totalCount)
+        assertTrue(collapsedSections[0].header.collapsed)
+        assertTrue(collapsedSections[0].rows.isEmpty())
+        assertEquals(2, collapsedSections[0].header.totalCount)
     }
 
     @Test

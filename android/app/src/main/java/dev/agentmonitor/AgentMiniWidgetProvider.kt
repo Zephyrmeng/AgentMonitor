@@ -68,7 +68,7 @@ class AgentMiniWidgetProvider : AppWidgetProvider() {
         ): Boolean {
             val metrics = readSingleRowMetrics(context, options, status.fontScale, DEFAULT_MINI_2X1_WIDTH_DP)
             val state = planMini2x1(status, metrics)
-            val fingerprint = StampedWidgetFingerprint(state, WidgetEnvironmentStamp.from(context, status.fontScale))
+            val fingerprint = StampedWidgetFingerprint(state, WidgetEnvironmentStamp.from(context, status.fontScale), status.hostShortName)
             if (cache.shouldSkip(appWidgetId, WidgetFormat.MINI_2X1, fingerprint, force)) return false
             manager.updateAppWidget(appWidgetId, renderMini2x1(context, appWidgetId, state))
             cache.record(appWidgetId, WidgetFormat.MINI_2X1, fingerprint)

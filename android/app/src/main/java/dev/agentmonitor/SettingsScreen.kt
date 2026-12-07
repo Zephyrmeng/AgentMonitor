@@ -1,13 +1,17 @@
 package dev.agentmonitor
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,8 +23,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -211,6 +217,7 @@ internal fun SettingsScreen(
         }
         item("alerts-heading", contentType = "group-heading") { SettingsGroupHeading("提醒分级", "哪些事情需要提醒我？") }
         item("alerts", contentType = "alert-settings") { SettingsAlertSection(appearance) }
+        item("quota-low-alert", contentType = "quota-low-alert") { SettingsQuotaLowAlertCard(appearance) }
         item("status-heading", contentType = "group-heading") { SettingsGroupHeading("状态显示", "锁屏持续卡、超级岛与桌面小组件") }
         item("live-preview", contentType = "live-preview") {
             V3GroupedCard {
@@ -234,10 +241,18 @@ internal fun SettingsScreen(
                 notificationSettingsUnavailable = !openNotificationSettings(context)
             }
         }
-        item("appearance-heading", contentType = "group-heading") { SettingsGroupHeading("外观与演练", "主题、柔光玻璃与样张") }
+        item("appearance-heading", contentType = "group-heading") {
+            SettingsGroupHeading("外观主题", "主题模式、柔光玻璃与系统材质状态")
+        }
         item("appearance", contentType = "appearance-card") { SettingsAppearanceCard(appearance, sampleActive) }
         item("material", contentType = "system-material") {
-            SystemMaterialSettings(signals, materialExpanded, { materialExpanded = !materialExpanded }, onOpenPreview)
+            SystemMaterialSettings(signals, materialExpanded) { materialExpanded = !materialExpanded }
+        }
+        item("demo-heading", contentType = "group-heading") {
+            SettingsGroupHeading("体验演示", "离线浏览多 Agent 运行、待审批与配额演示场景")
+        }
+        item("demo-card", contentType = "demo-card") {
+            SettingsDemoExperienceCard(runtime, sampleActive, active, onOpenPreview)
         }
         item("version-footer", contentType = "version-footer") {
             Text(
@@ -324,5 +339,114 @@ private fun SettingsAppearanceCard(appearance: AppearanceController, sampleActiv
             if (resolved.reduceMotion) "已开启减弱动态效果" else "跟随系统动效节奏",
             resolvedEffectSummary(resolved),
         )
+    }
+}
+
+@Composable
+private fun SettingsQuotaLowAlertCard(appearance: AppearanceController) {
+    val enabled by appearance.quotaLowAlertEnabled.collectAsStateWithLifecycle()
+    val threshold by appearance.quotaLowAlertThreshold.collectAsStateWithLifecycle()
+    val colors = LocalSoftGlassColors.current
+    val reduceMotion = LocalResolvedEffect.current.reduceMotion
+    val toggleMod = if (reduceMotion) {
+        Modifier.toggleable(
+            value = enabled,
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            role = Role.Switch,
+            onValueChange = appearance::setQuotaLowAlertEnabled,
+        )
+    } else {
+        Modifier.toggleable(
+            value = enabled,
+            role = Role.Switch,
+            onValueChange = appearance::setQuotaLowAlertEnabled,
+        )
+    }
+    V3GroupedCard {
+        Row(
+            Modifier.fillMaxWidth().then(toggleMod).heightIn(min = 52.dp).padding(horizontal = 15.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("配额低余量提醒", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "默认关闭；开启后任一有效额度池跌破阈值时本地提醒 1 次，窗口重置或回升后复位。",
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            WidgetCountsSwitch(enabled)
+        }
+        AnimateCollapsible(expanded = enabled, reducedMotion = reduceMotion) {
+            Column(Modifier.fillMaxWidth()) {
+                SettingsGroupDivider()
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("低余量提醒线", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    SegmentedChoiceTrack(
+                        QuotaLowAlertThreshold.entries,
+                        threshold,
+                        QuotaLowAlertThreshold::label,
+                        appearance::setQuotaLowAlertThreshold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDemoExperienceCard(
+    runtime: MonitorRuntime,
+    sampleActive: Boolean,
+    monitoringActive: Boolean,
+    onOpenPreview: () -> Unit,
+) {
+    val colors = LocalSoftGlassColors.current
+    val sampleBundle by runtime.appearance.sampleBundle.collectAsStateWithLifecycle()
+    val currentLabel = sampleBundle?.scenario?.label ?: "未开启演示"
+    V3GroupedCard {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                if (sampleActive) "当前正在浏览 · $currentLabel" else "离线体验演示场景",
+                color = colors.textPrimary,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "无需连接电脑即可预览多 Agent 并行运行、待审批阻塞、多池配额预警与超级岛样式，不会覆盖已保存的电脑连接。",
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (sampleActive) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MonitorActionButton("切换演示场景", onClick = onOpenPreview, modifier = Modifier.weight(1f), primary = false)
+                    MonitorActionButton(
+                        "退出演示",
+                        onClick = { runtime.setSampleScenario(SampleScenario.NONE) },
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                    )
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MonitorActionButton(
+                        "体验演示",
+                        onClick = { runtime.setSampleScenario(SampleScenario.RUNNING_AND_PENDING) },
+                        modifier = Modifier.weight(1f),
+                        primary = false,
+                        enabled = !monitoringActive,
+                    )
+                    MonitorActionButton("外观与场景面板", onClick = onOpenPreview, modifier = Modifier.weight(1f), primary = false)
+                }
+            }
+        }
     }
 }

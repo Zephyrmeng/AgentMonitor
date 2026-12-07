@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -24,7 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -322,10 +325,10 @@ private fun AttentionEmptyCard(
         ) {
             if (snapshot == null) {
                 Box(
-                    Modifier.size(44.dp).background(colors.staleSoft, CircleShape),
+                    Modifier.size(44.dp).background(colors.runningSoft, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    V3LockIcon(colors.stale, size = 20.dp)
+                    AttentionConnectPromptIcon(colors.running, size = 22.dp)
                 }
                 Text(
                     "尚无监控快照",
@@ -334,7 +337,7 @@ private fun AttentionEmptyCard(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    "连接电脑后，待审批、待答复与失败实例会按优先级汇总在这里。",
+                    "连接电脑后，待审批、待答复与未读失败实例会按优先级实时汇总在这里（严格只读，不干预电脑端运行）。",
                     color = colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
@@ -345,7 +348,7 @@ private fun AttentionEmptyCard(
                 ) {
                     MonitorActionButton("连接电脑", onClick = onConnect, modifier = Modifier.weight(1f))
                     MonitorActionButton(
-                        "加载演示样张",
+                        "体验演示",
                         onClick = onLoadSample,
                         modifier = Modifier.weight(1f),
                         primary = false,
@@ -381,4 +384,28 @@ private fun AttentionEmptyCard(
             }
         }
     }
+}
+
+@Composable
+private fun AttentionConnectPromptIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
+    Spacer(
+        Modifier.size(size).drawWithCache {
+            val strokeW = 1.8.dp.toPx()
+            val stroke = Stroke(strokeW, cap = StrokeCap.Round)
+            val leftCenter = Offset(this.size.width * 0.27f, this.size.height * 0.62f)
+            val rightCenter = Offset(this.size.width * 0.73f, this.size.height * 0.38f)
+            val nodeR = this.size.minDimension * 0.14f
+            onDrawBehind {
+                drawCircle(color, radius = nodeR, center = leftCenter, style = stroke)
+                drawCircle(color, radius = nodeR, center = rightCenter, style = stroke)
+                drawLine(
+                    color = color,
+                    start = Offset(leftCenter.x + nodeR * 0.75f, leftCenter.y - nodeR * 0.55f),
+                    end = Offset(rightCenter.x - nodeR * 0.75f, rightCenter.y + nodeR * 0.55f),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+            }
+        },
+    )
 }

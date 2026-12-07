@@ -290,13 +290,14 @@ internal fun OverviewSummary(
     onOpenDiagnostics: () -> Unit,
     activeProfile: ConnectionProfile? = null,
     onProfileClick: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
     hasAttachedQuotaDock: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     OverviewCommandDeck(
         snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics,
         activeProfile = activeProfile, onProfileClick = onProfileClick,
-        hasAttachedQuotaDock = hasAttachedQuotaDock, modifier = modifier,
+        onRetry = onRetry, hasAttachedQuotaDock = hasAttachedQuotaDock, modifier = modifier,
     )
 }
 
@@ -413,11 +414,12 @@ internal fun OverviewProjectHeader(row: ProjectTreeRow.ProjectHeader, modifier: 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ProjectAgentBadges(row.brands)
+        val displayTitle = remember(row.title) { formatBreakableProjectTitle(row.title) }
         Text(
-            row.title,
+            displayTitle,
             Modifier.weight(1f),
             color = colors.textPrimary,
-            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp).withFriendlyHyphenBreak(),
             fontWeight = FontWeight.Bold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

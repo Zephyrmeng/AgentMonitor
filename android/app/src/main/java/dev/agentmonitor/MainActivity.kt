@@ -345,7 +345,7 @@ open class MainActivity : ComponentActivity() {
                                                     if (!runtime.phase.value.requiresPairingAction) requestMonitoring()
                                                 },
                                                 onConfigureRemote = { settingsDraft.remoteExpanded = true; tab = Tab.SETTINGS.name },
-                                                onProfileClick = { if (profiles.profiles.size > 1) tab = Tab.SETTINGS.name else openConnect() },
+                                                onProfileClick = { tab = Tab.SETTINGS.name },
                                                 onRun = { openRun(it) },
                                                 onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
                                             )

@@ -5,6 +5,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 
 @Immutable
 internal data class PendingAttention(val item: PendingItem, val run: MonitorRun) {
@@ -325,17 +326,32 @@ private fun expandDisplayProjects(
     }
 }
 
+internal fun projectUrgencyTier(members: Collection<MonitorRun>): Int = when {
+    members.any {
+        it.workState == WorkState.APPROVAL_REQUESTED ||
+            it.workState == WorkState.AWAITING_REPLY ||
+            it.isUnreadFailed
+    } -> 0
+    members.any { it.workState == WorkState.RUNNING } -> 1
+    else -> 2
+}
+
+internal fun projectLatestObservedInstant(members: Collection<MonitorRun>): Instant =
+    members.maxOfOrNull { DisplayMapper.instant(it.stateObservedAt) ?: Instant.MIN } ?: Instant.MIN
+
+private data class PreparedDisplayProject(
+    val project: DisplayProject,
+    val groups: List<Pair<ProjectTreeRow.GroupHeader, List<MonitorRun>>>,
+    val members: List<MonitorRun>,
+)
+
 internal fun buildProjectTree(
     projects: List<MonitorProject>, runs: Map<String, MonitorRun>, collapsedProjectIds: Set<String>,
     readingOrder: Map<String, Int>? = null,
     titles: SnapshotTitles = SnapshotTitles(runs.values, projects),
 ): List<ProjectTreeRow> = buildList {
     // Rebuild headings and branch guides around retained runs, including a run that changed groups.
-    val expandedProjects = expandDisplayProjects(projects, runs, titles)
-    val orderedProjects = readingOrder?.let { order ->
-        expandedProjects.sortedBy { order["project/${it.projectId}"] ?: Int.MAX_VALUE }
-    } ?: expandedProjects
-    for (project in orderedProjects) {
+    val preparedProjects = expandDisplayProjects(projects, runs, titles).mapNotNull { project ->
         val groups = buildList {
             fun group(key: String, label: String, ids: List<String>) {
                 val members = ids.mapNotNull(runs::get)
@@ -345,8 +361,19 @@ internal fun buildProjectTree(
             val sessionRunIds = project.independentSessions.flatMap { it.runIds }
             if (sessionRunIds.isNotEmpty()) group("sessions", sessionGroupLabel(), sessionRunIds)
         }
-        if (groups.isEmpty()) continue
-        val members = groups.flatMap { it.second }
+        if (groups.isEmpty()) null else PreparedDisplayProject(project, groups, groups.flatMap { it.second })
+    }
+    val orderedProjects = if (readingOrder != null) {
+        preparedProjects.sortedBy { readingOrder["project/${it.project.projectId}"] ?: Int.MAX_VALUE }
+    } else {
+        preparedProjects.sortedWith(
+            compareBy<PreparedDisplayProject> { projectUrgencyTier(it.members) }
+                .thenByDescending { projectLatestObservedInstant(it.members) }
+                .thenBy { visualTitleKey(it.project.title).lowercase(Locale.ROOT) }
+                .thenBy { it.project.projectId },
+        )
+    }
+    for ((project, groups, members) in orderedProjects) {
         val collapsed = project.projectId in collapsedProjectIds
         val presented = readingOrder?.let { order ->
             members.filter { "run/${it.runId}" in order }.sortedBy { order.getValue("run/${it.runId}") }

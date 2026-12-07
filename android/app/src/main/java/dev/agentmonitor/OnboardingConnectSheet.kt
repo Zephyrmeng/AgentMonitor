@@ -145,7 +145,7 @@ internal fun OnboardingConnectSheet(
             if (selected != null) state.selection = selected
             else if (state.services.isEmpty()) {
                 runtime.notePairingAuthorizationRequired()
-                state.error = "未选到可用电脑。请确认电脑端已点「开启监控」，且手机与电脑在同一局域网。"
+                state.error = "未选到可用电脑。请确认电脑端已点「开启监控」。$LAN_MDNS_FIREWALL_TROUBLESHOOT_HINT"
             }
         } catch (_: NoSuchElementException) {
             runtime.notePairingAuthorizationRequired()
@@ -292,15 +292,20 @@ internal fun OnboardingConnectSheet(
                         ) {
 
                         if (needsSystemSelection) {
-                            StepOneSelectMacCard(
-                                selected = selected,
-                                discovering = state.discovering,
-                                busy = state.busy,
-                                reduceMotion = reduceMotion,
-                                onDiscover = { scope.launch { discover() } },
-                            )
+                            AnimateCollapsible(
+                                expanded = shouldShowLanSelectionStep(needsSystemSelection, draft),
+                                reducedMotion = reduceMotion,
+                            ) {
+                                StepOneSelectMacCard(
+                                    selected = selected,
+                                    discovering = state.discovering,
+                                    busy = state.busy,
+                                    reduceMotion = reduceMotion,
+                                    onDiscover = { scope.launch { discover() } },
+                                )
+                            }
                             StepTwoScanQrCard(
-                                stepOneDone = selected != null,
+                                stepOneDone = selected != null || draft is PairingDraft.Remote,
                                 hasDraft = draft != null,
                                 busy = state.busy,
                                 onOpenScanner = { state.scannerOpen = true },
@@ -311,23 +316,28 @@ internal fun OnboardingConnectSheet(
                                 busy = state.busy,
                                 onOpenScanner = { state.scannerOpen = true },
                             )
-                            LegacyLanDiscoveryDisclosure(
-                                expanded = state.lanListExpanded,
-                                discovering = state.discovering,
-                                busy = state.busy,
-                                services = state.services,
-                                selected = selected,
-                                hasDraft = draft != null,
-                                reduceMotion = reduceMotion,
-                                onToggle = {
-                                    state.lanListExpanded = !state.lanListExpanded
-                                    if (state.lanListExpanded && state.services.isEmpty() && !state.discovering) {
-                                        scope.launch { discover() }
-                                    }
-                                },
-                                onDiscover = { scope.launch { discover() } },
-                                onSelect = { state.selection = it },
-                            )
+                            AnimateCollapsible(
+                                expanded = shouldShowLegacyLanDisclosure(needsSystemSelection, draft),
+                                reducedMotion = reduceMotion,
+                            ) {
+                                LegacyLanDiscoveryDisclosure(
+                                    expanded = state.lanListExpanded,
+                                    discovering = state.discovering,
+                                    busy = state.busy,
+                                    services = state.services,
+                                    selected = selected,
+                                    hasDraft = draft != null,
+                                    reduceMotion = reduceMotion,
+                                    onToggle = {
+                                        state.lanListExpanded = !state.lanListExpanded
+                                        if (state.lanListExpanded && state.services.isEmpty() && !state.discovering) {
+                                            scope.launch { discover() }
+                                        }
+                                    },
+                                    onDiscover = { scope.launch { discover() } },
+                                    onSelect = { state.selection = it },
+                                )
+                            }
                         }
 
                         AnimateCollapsible(expanded = draft != null || canAuthorize, reducedMotion = reduceMotion) {

@@ -15,7 +15,7 @@ internal const val QUOTA_VISIBLE_CHIP_TARGET = 4
 internal enum class QuotaSeverity(val symbolPrefix: String) {
     NORMAL(""),
     WARN("▲"),
-    CRITICAL("✕");
+    CRITICAL("!");
 
     companion object {
         fun fromRemainingPct(remainingPct: Int): QuotaSeverity = when {
@@ -43,6 +43,7 @@ internal data class QuotaWindowUiModel(
     val progressFraction: Float,
     val isPrimaryPool: Boolean = false,
     val wasExpiredReset: Boolean = false,
+    val resetAt: String? = null,
 )
 
 @Immutable
@@ -61,6 +62,7 @@ internal data class QuotaSourceUiModel(
     val windows: List<QuotaWindowUiModel>,
     val detailLine: String?,
     val isAuthExpired: Boolean = false,
+    val stateBadge: QuotaStateBadge? = null,
 )
 
 @Immutable
@@ -128,7 +130,7 @@ internal fun computeEffectiveRemaining(
 
 internal fun formatRemainingChipText(remainingPct: Int, severity: QuotaSeverity = QuotaSeverity.fromRemainingPct(remainingPct)): String {
     val clamped = remainingPct.coerceIn(0, 100)
-    return if (severity.symbolPrefix.isEmpty()) "${clamped}%" else "${severity.symbolPrefix}${clamped}%"
+    return if (severity.symbolPrefix.isEmpty()) "${clamped}%" else "${severity.symbolPrefix}剩${clamped}%"
 }
 
 internal fun formatRemainingWindowMeta(
@@ -139,7 +141,7 @@ internal fun formatRemainingWindowMeta(
     today: LocalDate = LocalDate.now(zone),
 ): String {
     val clamped = remainingPct.coerceIn(0, 100)
-    val pctPart = if (severity.symbolPrefix.isEmpty()) "${clamped}%" else "${severity.symbolPrefix} ${clamped}%"
+    val pctPart = if (severity.symbolPrefix.isEmpty()) "剩 ${clamped}%" else "${severity.symbolPrefix} 剩 ${clamped}%"
     val resetPart = effectiveResetAt?.let { DisplayMapper.displayMinutes(it, zone, today) }?.takeIf { it != "—" }
     return if (resetPart != null) "$pctPart · $resetPart" else pctPart
 }
@@ -249,6 +251,7 @@ private fun buildWindowUiModel(
         progressFraction = (rem / 100f).coerceIn(0f, 1f),
         isPrimaryPool = isPrimaryPool,
         wasExpiredReset = effective.wasExpiredReset,
+        resetAt = effective.effectiveResetAt,
     )
 }
 
@@ -259,7 +262,7 @@ private fun cycleWindowLabel(cycleWindowKind: String?): String = when (cycleWind
     else -> "周期剩余"
 }
 
-private fun extractQuotaWindows(
+internal fun extractQuotaWindows(
     item: UsageSourceSummary,
     referenceNow: Instant?,
     zone: ZoneId,
@@ -308,7 +311,7 @@ private fun extractQuotaWindows(
                 null
             } else {
                 val sev = QuotaSeverity.fromRemainingPct(eff.remainingPct)
-                val pctText = if (sev.symbolPrefix.isEmpty()) "${eff.remainingPct}%" else "${sev.symbolPrefix} ${eff.remainingPct}%"
+                val pctText = if (sev.symbolPrefix.isEmpty()) "剩 ${eff.remainingPct}%" else "${sev.symbolPrefix} 剩 ${eff.remainingPct}%"
                 "$pctText · ${formatCreditsAmount(item.creditsRemaining)}/${formatCreditsAmount(item.creditsTotal)}"
             }
             windows += buildWindowUiModel("credits", "Credits 余量", eff, zone, today, customMeta = meta)
@@ -317,16 +320,8 @@ private fun extractQuotaWindows(
     return windows
 }
 
-internal fun selectPrimaryRemainingPct(source: Source, windows: List<QuotaWindowUiModel>): Int? {
-    if (windows.isEmpty()) return null
-    if (source == Source.ANTIGRAVITY) {
-        val primaryPools = windows.filter { it.isPrimaryPool }
-        if (primaryPools.isNotEmpty()) {
-            return primaryPools.minOf { it.remainingPct }
-        }
-    }
-    return windows.minOf { it.remainingPct }
-}
+internal fun selectPrimaryRemainingPct(source: Source, windows: List<QuotaWindowUiModel>): Int? =
+    windows.minOfOrNull { it.remainingPct }
 
 private fun formatQuotaDetailLine(item: UsageSourceSummary, windows: List<QuotaWindowUiModel>): String? {
     val parts = buildList {
@@ -378,7 +373,9 @@ internal fun deriveQuotaSourceUiModel(
 ): QuotaSourceUiModel {
     val brand = WidgetAgentBrand.from(item.source)
     val displayName = quotaSourceDisplayName(item.source)
-    val isAuthExpired = item.quotaState == "auth_expired"
+    val stateBadge = QuotaStateBadge.fromQuotaState(item.quotaState)
+    val isAuthExpired = stateBadge == QuotaStateBadge.AUTH_EXPIRED
+    val isProbeError = stateBadge == QuotaStateBadge.PROBE_ERROR
     val windows = if (isAuthExpired) emptyList() else extractQuotaWindows(item, referenceNow, zone, today)
     val primaryRemainingPct = selectPrimaryRemainingPct(item.source, windows)
     val severity = primaryRemainingPct?.let(QuotaSeverity::fromRemainingPct)
@@ -387,7 +384,8 @@ internal fun deriveQuotaSourceUiModel(
     val hasPositiveTokens = totalTokens != null && totalTokens > 0L
 
     val compactChipText = when {
-        isAuthExpired -> "需授权"
+        isAuthExpired -> QuotaStateBadge.AUTH_EXPIRED.label
+        isProbeError && primaryRemainingPct == null -> QuotaStateBadge.PROBE_ERROR.label
         primaryRemainingPct != null && severity != null -> formatRemainingChipText(primaryRemainingPct, severity)
         hasPositiveUsedCredits -> "${formatChipCompactCredits(item.todayUsedCredits)}Cr"
         item.creditsRemaining != null -> {
@@ -396,7 +394,8 @@ internal fun deriveQuotaSourceUiModel(
             else "${formatChipCompactCredits(item.creditsRemaining)}Cr"
         }
         hasPositiveTokens -> formatChipCompactTokens(totalTokens)
-        item.quotaState == "stale" -> "待刷新"
+        stateBadge == QuotaStateBadge.CACHED -> QuotaStateBadge.CACHED.label
+        isProbeError -> QuotaStateBadge.PROBE_ERROR.label
         item.todayUsedCredits != null -> "${formatChipCompactCredits(item.todayUsedCredits)}Cr"
         totalTokens != null -> formatChipCompactTokens(totalTokens)
         else -> "—"
@@ -425,10 +424,11 @@ internal fun deriveQuotaSourceUiModel(
         windows = windows,
         detailLine = formatQuotaDetailLine(item, windows),
         isAuthExpired = isAuthExpired,
+        stateBadge = stateBadge,
     )
 }
 
-private fun deduplicateQuotaSources(sources: List<UsageSourceSummary>): List<UsageSourceSummary> {
+internal fun deduplicateQuotaSources(sources: List<UsageSourceSummary>): List<UsageSourceSummary> {
     val codexItems = sources.filter { it.source == Source.CODEX_CLI || it.source == Source.CODEX_DESKTOP }
     if (codexItems.size <= 1) return sources
     val bestCodex = codexItems.maxWith(

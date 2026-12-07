@@ -24,9 +24,9 @@ class UsageQuotaModelsTest {
     }
 
     @Test
-    fun antigravityPrefersGeminiPrimaryBucketOverLowerClaudeGptBucketAndOrdersGeminiFirst() {
-        // Even when Claude/GPT pool appears first in wire order and has much lower remaining % (30% vs 85%),
-        // Antigravity collapsed chip MUST show Gemini primary pool (85%), and expanded drawer MUST list Gemini first.
+    fun antigravityUsesBottleneckAcrossAllSubPoolsForCollapsedDockAndOrdersGeminiFirstInDrawer() {
+        // v1.1.0: When Claude/GPT pool has lower remaining % (30% vs 85%), collapsed dock uses the lowest valid sub-pool (30%)
+        // so low-remaining sub-pools are never masked by a 100% Gemini pool, while expanded drawer still lists Gemini first.
         val agDualBuckets = UsageSourceSummary(
             source = Source.ANTIGRAVITY,
             quotaKind = "multi_bucket",
@@ -55,25 +55,25 @@ class UsageQuotaModelsTest {
         val model = deriveQuotaSourceUiModel(agDualBuckets, referenceNow = now, zone = shanghai, today = today)
         assertEquals("Antigravity", model.displayName)
         assertEquals(WidgetAgentBrand.ANTIGRAVITY, model.brand)
-        assertEquals(85, model.primaryRemainingPct)
+        assertEquals(30, model.primaryRemainingPct)
         assertEquals(QuotaSeverity.NORMAL, model.severity)
-        assertEquals("85%", model.compactChipText)
+        assertEquals("30%", model.compactChipText)
         assertTrue(model.showProgressBar)
-        assertEquals(0.85f, model.progressFraction, 0.001f)
+        assertEquals(0.30f, model.progressFraction, 0.001f)
 
-        // Expanded windows: Gemini pool MUST be first and clearly labeled "Gemini 池".
+        // Expanded windows: Gemini pool remains first and clearly labeled "Gemini 池".
         assertEquals(2, model.windows.size)
         assertEquals("Gemini 池", model.windows[0].label)
         assertEquals(85, model.windows[0].remainingPct)
         assertTrue(model.windows[0].isPrimaryPool)
-        assertEquals("85% · 18:30", model.windows[0].metaText)
+        assertEquals("剩 85% · 18:30", model.windows[0].metaText)
 
         assertEquals("Claude/GPT 池", model.windows[1].label)
         assertEquals(30, model.windows[1].remainingPct)
         assertFalse(model.windows[1].isPrimaryPool)
-        assertEquals("30% · 18:30", model.windows[1].metaText)
+        assertEquals("剩 30% · 18:30", model.windows[1].metaText)
 
-        // Case-insensitive "gemini" in bucketId/bucketLabel without explicit isPrimaryBucket flag still wins over 8% Claude pool.
+        // Critical 8% Claude sub-pool surfaces immediately on collapsed chip ("!剩8%") while expanded drawer orders Gemini first.
         val agImplicitGemini = agDualBuckets.copy(
             buckets = listOf(
                 UsageBucket("claude_sonnet", "Claude/GPT 池", "5h", isPrimaryBucket = false, usedPct = 92.0),
@@ -81,12 +81,12 @@ class UsageQuotaModelsTest {
             ),
         )
         val implicitModel = deriveQuotaSourceUiModel(agImplicitGemini, referenceNow = now, zone = shanghai, today = today)
-        assertEquals(85, implicitModel.primaryRemainingPct)
-        assertEquals("85%", implicitModel.compactChipText)
+        assertEquals(8, implicitModel.primaryRemainingPct)
+        assertEquals("!剩8%", implicitModel.compactChipText)
         assertEquals("Gemini Pro 池", implicitModel.windows[0].label)
         assertEquals("Claude/GPT 池", implicitModel.windows[1].label)
 
-        // Pure Gemini bucket STILL wins even if a non-Gemini bucket was mis-flagged isPrimaryBucket=true.
+        // Pure Gemini bucket still leads expanded drawer ordering even if a non-Gemini bucket was mis-flagged isPrimaryBucket=true.
         val agMisflaggedNonGemini = agDualBuckets.copy(
             buckets = listOf(
                 UsageBucket("claude_gpt", "Claude/GPT", "5h", isPrimaryBucket = true, usedPct = 70.0), // 30%
@@ -94,12 +94,11 @@ class UsageQuotaModelsTest {
             ),
         )
         val pureGeminiWin = deriveQuotaSourceUiModel(agMisflaggedNonGemini, referenceNow = now, zone = shanghai, today = today)
-        assertEquals(85, pureGeminiWin.primaryRemainingPct)
+        assertEquals(30, pureGeminiWin.primaryRemainingPct)
         assertEquals("Gemini 池", pureGeminiWin.windows[0].label)
         assertTrue(pureGeminiWin.windows[0].isPrimaryPool)
         assertFalse(pureGeminiWin.windows[1].isPrimaryPool)
 
-        // When no pure Gemini bucket exists, fall back to explicit isPrimaryBucket=true first, then bottleneck min %.
         val agExplicitPrimaryFallback = agDualBuckets.copy(
             buckets = listOf(
                 UsageBucket("tier_b", "Pool B", "5h", isPrimaryBucket = false, usedPct = 60.0), // 40%
@@ -107,7 +106,7 @@ class UsageQuotaModelsTest {
             ),
         )
         val explicitPrimaryModel = deriveQuotaSourceUiModel(agExplicitPrimaryFallback, referenceNow = now, zone = shanghai, today = today)
-        assertEquals(80, explicitPrimaryModel.primaryRemainingPct)
+        assertEquals(40, explicitPrimaryModel.primaryRemainingPct)
         assertEquals("Pool A 池", explicitPrimaryModel.windows[0].label)
 
         val agNoGemini = agDualBuckets.copy(
@@ -143,17 +142,17 @@ class UsageQuotaModelsTest {
         assertEquals(WidgetAgentBrand.CODEX, bottleneckUi.brand)
         assertEquals(18, bottleneckUi.primaryRemainingPct)
         assertEquals(QuotaSeverity.WARN, bottleneckUi.severity)
-        assertEquals("▲18%", bottleneckUi.compactChipText)
+        assertEquals("▲剩18%", bottleneckUi.compactChipText)
         assertTrue(bottleneckUi.showProgressBar)
         assertEquals("Plus · 今日 1.24M", bottleneckUi.todayBadgeText)
         assertEquals(2, bottleneckUi.windows.size)
-        assertEquals("58% · 17:00", bottleneckUi.windows[0].metaText)
-        assertEquals("▲ 18% · 12-10 08:00", bottleneckUi.windows[1].metaText)
+        assertEquals("剩 58% · 17:00", bottleneckUi.windows[0].metaText)
+        assertEquals("▲ 剩 18% · 12-10 08:00", bottleneckUi.windows[1].metaText)
         assertTrue(bottleneckUi.detailLine.orEmpty().contains("Credits 120"))
         assertTrue(bottleneckUi.detailLine.orEmpty().contains("输入 310.0K"))
 
         // 2. Expired resetAt fallback: 5h had 95% used last night, resetAt is 01:00Z (earlier than now 06:00Z).
-        // Client must treat 5h as reset (100% remaining) instead of false-alarming ✕5%!
+        // Client must treat 5h as reset (100% remaining) instead of false-alarming !剩5%!
         val codexStale5h = codexBottleneck.copy(
             source = Source.CODEX_CLI,
             window5hUsedPct = 95.0,
@@ -168,9 +167,9 @@ class UsageQuotaModelsTest {
         assertEquals("74%", guardedUi.compactChipText)
         assertEquals(100, guardedUi.windows[0].remainingPct)
         assertTrue(guardedUi.windows[0].wasExpiredReset)
-        assertEquals("100%", guardedUi.windows[0].metaText)
+        assertEquals("剩 100%", guardedUi.windows[0].metaText)
 
-        // 3. Exact three-tier threshold boundaries (>25% NORMAL, 11%..25% WARN ▲, <=10% CRITICAL ✕).
+        // 3. Exact three-tier threshold boundaries (>25% NORMAL, 11%..25% WARN ▲剩, <=10% CRITICAL !剩).
         fun tierForUsed(used: Double) = deriveQuotaSourceUiModel(
             UsageSourceSummary(source = Source.CODEX_CLI, window5hUsedPct = used),
             referenceNow = now,
@@ -183,22 +182,22 @@ class UsageQuotaModelsTest {
         val tier25 = tierForUsed(75.0)
         assertEquals(25, tier25.primaryRemainingPct)
         assertEquals(QuotaSeverity.WARN, tier25.severity)
-        assertEquals("▲25%", tier25.compactChipText)
+        assertEquals("▲剩25%", tier25.compactChipText)
 
         val tier11 = tierForUsed(89.0)
         assertEquals(11, tier11.primaryRemainingPct)
         assertEquals(QuotaSeverity.WARN, tier11.severity)
-        assertEquals("▲11%", tier11.compactChipText)
+        assertEquals("▲剩11%", tier11.compactChipText)
 
         val tier10 = tierForUsed(90.0)
         assertEquals(10, tier10.primaryRemainingPct)
         assertEquals(QuotaSeverity.CRITICAL, tier10.severity)
-        assertEquals("✕10%", tier10.compactChipText)
+        assertEquals("!剩10%", tier10.compactChipText)
 
         val tier0 = tierForUsed(100.0)
         assertEquals(0, tier0.primaryRemainingPct)
         assertEquals(QuotaSeverity.CRITICAL, tier0.severity)
-        assertEquals("✕0%", tier0.compactChipText)
+        assertEquals("!剩0%", tier0.compactChipText)
     }
 
     @Test
@@ -267,10 +266,10 @@ class UsageQuotaModelsTest {
         assertEquals(7, dock.items.size)
         assertEquals(3, dock.overflowCount)
         assertEquals(
-            listOf("Claude Code", "Qoder", "Codex", "Antigravity", "Kimi Code", "Qwen Code", "WorkBuddy"),
+            listOf("Claude Code", "Antigravity", "Qoder", "Codex", "Kimi Code", "Qwen Code", "WorkBuddy"),
             dock.items.map { it.displayName },
         )
-        assertEquals(listOf("▲18%", "45%", "58%", "85%", "420K", "95K", "12.5Cr"), dock.items.map { it.compactChipText })
+        assertEquals(listOf("▲剩18%", "30%", "45%", "58%", "420K", "95K", "12.5Cr"), dock.items.map { it.compactChipText })
     }
 
     @Test
@@ -318,14 +317,14 @@ class UsageQuotaModelsTest {
         val resetCreditsUi = deriveQuotaSourceUiModel(expiredCreditsOnly, referenceNow = now, zone = shanghai, today = today)
         assertEquals(100, resetCreditsUi.primaryRemainingPct)
         assertEquals("100%", resetCreditsUi.compactChipText)
-        assertEquals("100%", resetCreditsUi.windows.single().metaText)
+        assertEquals("剩 100%", resetCreditsUi.windows.single().metaText)
         assertFalse(resetCreditsUi.windows.single().metaText.contains("120"))
         assertFalse(resetCreditsUi.detailLine.orEmpty().contains("120"))
 
         val expiredCycleWithCredits = expiredCreditsOnly.copy(cycleUsedPct = 94.0, cycleWindowKind = "monthly")
         val resetCycleUi = deriveQuotaSourceUiModel(expiredCycleWithCredits, referenceNow = now, zone = shanghai, today = today)
         assertEquals(100, resetCycleUi.primaryRemainingPct)
-        assertEquals("100%", resetCycleUi.windows.single().metaText)
+        assertEquals("剩 100%", resetCycleUi.windows.single().metaText)
         assertFalse(resetCycleUi.detailLine.orEmpty().contains("120"))
 
         // Wide screen without horizontal overflow (maxValue == 0) never shows +N badge.
@@ -469,12 +468,13 @@ class UsageQuotaModelsTest {
             assertNull(coldUi.severity)
             assertFalse(coldUi.showProgressBar)
             assertFalse(coldUi.isAuthExpired)
-            assertEquals("待刷新", coldUi.compactChipText)
+            assertEquals("缓存", coldUi.compactChipText)
+            assertEquals(QuotaStateBadge.CACHED, coldUi.stateBadge)
             assertNull(coldUi.todayBadgeText)
             assertEquals("OAuth 闲置已过期 · 下次对话或配置长效 Key 后自动刷新", coldUi.detailLine)
         }
 
-        // 3. True HTTP 401/403 auth_expired: shows explicit "需授权" and re-auth hint even when local tokens exist.
+        // 3. True HTTP 401/403 auth_expired: shows explicit "登录过期" badge and re-auth hint even when local tokens exist.
         val kimiTrue401 = UsageSourceSummary(
             source = Source.KIMI_CODE,
             quotaKind = "rolling_windows",
@@ -484,9 +484,10 @@ class UsageQuotaModelsTest {
         assertTrue(isActiveQuotaSource(kimiTrue401))
         val authUi = deriveQuotaSourceUiModel(kimiTrue401, referenceNow = now, zone = shanghai, today = today)
         assertTrue(authUi.isAuthExpired)
+        assertEquals(QuotaStateBadge.AUTH_EXPIRED, authUi.stateBadge)
         assertNull(authUi.primaryRemainingPct)
         assertFalse(authUi.showProgressBar)
-        assertEquals("需授权", authUi.compactChipText)
+        assertEquals("登录过期", authUi.compactChipText)
         assertEquals("今日 420K", authUi.todayBadgeText)
         assertEquals("配额凭证已过期 · 请重新授权或检查长效 Key", authUi.detailLine)
     }

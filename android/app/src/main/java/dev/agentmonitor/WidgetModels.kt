@@ -109,6 +109,7 @@ internal data class WidgetStatus(
     val showCounts: Boolean, val fontScale: Float, val connection: ConnectionStatus?,
     val surfaceStyle: WidgetSurfaceStyle = WidgetSurfaceStyle.SOFT_GLASS_STATIC,
     val backdropStyle: WidgetBackdropStyle = WidgetBackdropStyle.PURE_WHITE,
+    val hostShortName: String? = null,
 ) {
     val singleRowBackgroundRes: Int get() = resolveSingleRowBackdropRes(backdropStyle, surfaceStyle)
     val metricBgColorRes: Int get() = resolveWidgetMetricBgColorRes(backdropStyle, surfaceStyle)
@@ -121,6 +122,7 @@ private fun buildWidgetStatus(
     forcedBackdrop: WidgetBackdropStyle? = null,
     acks: FailureAckState = FailureAckState(),
     activeProfileId: String? = null,
+    hostShortName: String? = null,
 ): WidgetStatus {
     val display = sample.display(current, transport)
     val rawSnapshot = display.received?.snapshot
@@ -132,24 +134,34 @@ private fun buildWidgetStatus(
     return WidgetStatus(
         snapshot, DisplayMapper.link(display.transport, snapshot), sample != null,
         resolveWidgetBackdropRes(effectiveStyle, surface), showCounts, fontScale,
-        if (sample == null) ConnectionStatus(phase, resolveConnectionSnapshotInstant(current)) else null, surface, effectiveStyle,
+        if (sample == null) ConnectionStatus(phase, resolveConnectionSnapshotInstant(current)) else null,
+        surface, effectiveStyle, if (sample == null) hostShortName else null,
     )
 }
 
 internal fun readWidgetStatus(context: Context, forcedBackdrop: WidgetBackdropStyle? = null): WidgetStatus {
     val monitor = context.monitor
     val signals = readWidgetSystemSignals(context, lastKnownCrossWindowBlur = monitor.lastKnownCrossWindowBlur.value)
+    val profilesState = monitor.profiles.value
+    val activeProfile = profilesState.active
+    val sample = monitor.appearance.sampleBundle.value
+    val hostShortName = resolveWidgetHostShortName(
+        displayName = activeProfile?.displayName,
+        endpoint = activeProfile?.endpoint,
+        profileCount = profilesState.profiles.size,
+        isSample = sample != null,
+    )
     return buildWidgetStatus(
-        monitor.appearance.sampleBundle.value, monitor.store.current.value, monitor.connection.value,
+        sample, monitor.store.current.value, monitor.connection.value,
         monitor.phase.value, monitor.appearance.effectiveEffectMode.value, monitor.appearance.widgetBackdropStyle.value,
         monitor.appearance.widgetShowCounts.value, signals, context.resources.configuration.fontScale, forcedBackdrop,
-        monitor.failureAcks.value, monitor.profiles.value.activeProfileId,
+        monitor.failureAcks.value, profilesState.activeProfileId, hostShortName,
     )
 }
 
 internal data class OfflineWidgetBanner(val health: String, val times: WidgetTimes, val badge: WidgetBadge)
 
-internal fun offlineWidgetBanner(status: ConnectionStatus): OfflineWidgetBanner {
+internal fun offlineWidgetBanner(status: ConnectionStatus, hostShortName: String? = null): OfflineWidgetBanner {
     val resume = status.phase == ConnectionPhase.STOPPED_TIMEOUT
     val label = when {
         resume && status.stale -> "已过期 · 恢复"
@@ -157,8 +169,10 @@ internal fun offlineWidgetBanner(status: ConnectionStatus): OfflineWidgetBanner 
         status.stale -> "数据已过期"
         else -> "打开应用"
     }
+    val host = hostShortName?.trim()?.takeIf { it.isNotEmpty() }
+    val healthLabel = if (host != null) "○ $host · ${status.phase.badge.removePrefix("○ ").trim()}" else status.phase.badge
     return OfflineWidgetBanner(
-        status.phase.badge,
+        healthLabel,
         WidgetTimes(DisplayMapper.displayMinutes(status.lastVerifiedAt?.toString()), "—", sameMinute = true, verified = true),
         WidgetBadge(label, R.color.stale, if (resume) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview),
     )

@@ -2,6 +2,9 @@ package dev.agentmonitor
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
@@ -15,7 +18,13 @@ internal fun shouldShowOverviewTopDeckItem(
     showSummaryDeck: Boolean,
 ): Boolean = sampleScenario != SampleScenario.NONE || showConnectionCard || showSummaryDeck
 
-internal val DECK_KPI_FILTERS = listOf(RunFilter.ALL, RunFilter.PENDING, RunFilter.RUNNING, RunFilter.FAILED)
+internal val DECK_KPI_FILTERS = listOf(
+    RunFilter.ALL,
+    RunFilter.PENDING,
+    RunFilter.RUNNING,
+    RunFilter.FAILED,
+    RunFilter.ENDED,
+)
 
 internal enum class KpiCellTone { NEUTRAL, WARN, RUN, FAIL, MUTED }
 
@@ -55,10 +64,62 @@ internal fun buildDeckKpiCells(counts: MonitorSummary): List<DeckKpiCell> = list
         counts.failedCount,
         if (counts.failedCount > 0) KpiCellTone.FAIL else KpiCellTone.MUTED,
     ),
+    DeckKpiCell(
+        RunFilter.ENDED,
+        "最近结束",
+        counts.recentEndedCount,
+        if (counts.recentEndedCount > 0) KpiCellTone.NEUTRAL else KpiCellTone.MUTED,
+    ),
 )
+
+internal fun formatBreakableProjectTitle(title: String): String {
+    if (title.isEmpty()) return title
+    val out = StringBuilder(title.length + 8)
+    for (i in title.indices) {
+        val ch = title[i]
+        out.append(ch)
+        if ((ch == '-' || ch == '/' || ch == '_') && i + 1 < title.length) {
+            val next = title[i + 1]
+            if (!next.isWhitespace() && next != '\u200B' && next != ch) {
+                out.append('\u200B')
+            }
+        }
+    }
+    return out.toString()
+}
+
+internal fun TextStyle.withFriendlyHyphenBreak(): TextStyle =
+    copy(lineBreak = LineBreak.Simple, hyphens = Hyphens.None)
 
 internal fun activeDeckFilter(filter: RunFilter): RunFilter =
     if (filter in DECK_KPI_FILTERS) filter else RunFilter.ALL
+
+internal fun shouldUseMultiRowKpiRail(
+    railWidthDp: Float,
+    fontScale: Float,
+    naturalWidthsPx: IntArray,
+    gapPx: Int,
+    innerMaxWidthPx: Int,
+): Boolean {
+    if (railWidthDp < 310f || fontScale >= 1.2f) return true
+    if (naturalWidthsPx.isEmpty() || innerMaxWidthPx <= 0) return false
+    val required = naturalWidthsPx.sum() + gapPx * (naturalWidthsPx.size - 1)
+    return required > innerMaxWidthPx
+}
+
+internal fun allocateKpiRowSlotWidths(naturalWidthsPx: IntArray, slotSpacePx: Int): IntArray {
+    val count = naturalWidthsPx.size
+    if (count == 0) return IntArray(0)
+    if (slotSpacePx <= 0) return IntArray(count)
+    val naturalSum = naturalWidthsPx.sum()
+    if (naturalSum <= 0 || naturalSum >= slotSpacePx) {
+        return IntArray(count) { col -> slotSpacePx / count + if (col < slotSpacePx % count) 1 else 0 }
+    }
+    val extra = slotSpacePx - naturalSum
+    val baseExtra = extra / count
+    val remExtra = extra % count
+    return IntArray(count) { col -> naturalWidthsPx[col] + baseExtra + if (col < remExtra) 1 else 0 }
+}
 
 internal fun commandDeckSyncTime(
     snapshot: MonitorSnapshot?,

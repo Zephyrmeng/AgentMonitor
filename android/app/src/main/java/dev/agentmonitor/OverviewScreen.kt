@@ -1,17 +1,12 @@
 package dev.agentmonitor
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,11 +16,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import java.time.Duration
 import java.time.Instant
 
@@ -262,6 +253,7 @@ internal fun OverviewScreen(
                                 switchError = switchError,
                                 onConnect = onConnect,
                                 onRetry = onRetry,
+                                onOpenDiagnostics = onOpenDiagnostics,
                                 onSwitchRemote = onSwitchRemote,
                                 onConfigureRemote = onConfigureRemote,
                                 onLoadSample = onLoadSample,
@@ -282,6 +274,7 @@ internal fun OverviewScreen(
                             onOpenDiagnostics = onOpenDiagnostics,
                             activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
                             onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
+                            onRetry = onRetry.takeIf { sampleScenario == SampleScenario.NONE },
                             hasAttachedQuotaDock = showUsageDock,
                             modifier = if (showUsageDock) Modifier else sectionGap,
                         )
@@ -329,157 +322,6 @@ internal fun OverviewScreen(
                     onResetFilter = { onFilter(RunFilter.ALL) },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun OverviewFilterEmptyCard(
-    message: String,
-    canResetFilter: Boolean,
-    onResetFilter: () -> Unit,
-) {
-    val colors = LocalSoftGlassColors.current
-    MonitorCard(
-        cornerRadius = 22.dp,
-        insideMargin = PaddingValues(horizontal = 18.dp, vertical = 22.dp),
-    ) {
-        Column(
-            Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                if (canResetFilter) "✓" else "○",
-                color = if (canResetFilter) colors.ended else colors.textTertiary,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                message,
-                color = colors.textSecondary,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-            )
-            if (canResetFilter) {
-                MonitorActionButton(
-                    label = "显示全部会话",
-                    onClick = onResetFilter,
-                    modifier = Modifier.padding(top = 2.dp),
-                    primary = false,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OverviewLiveUpdateNoticeStrip(
-    kind: LiveUpdateNoticeKind,
-    onOpenPermission: () -> Unit,
-    onRestore: () -> Unit,
-) {
-    val colors = LocalSoftGlassColors.current
-    val (message, actionLabel, action) = when (kind) {
-        LiveUpdateNoticeKind.PERMISSION_REQUIRED -> Triple(
-            "未开启系统实时更新权限，锁屏与状态栏胶囊暂未显示。",
-            "开启实时通知权限",
-            onOpenPermission,
-        )
-        LiveUpdateNoticeKind.DISMISSED_SESSION -> Triple(
-            "实时状态胶囊已在本次会话中收起。",
-            "恢复实时胶囊",
-            onRestore,
-        )
-    }
-    V3GroupedCard {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                message,
-                Modifier.weight(1f),
-                color = colors.textSecondary,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            MonitorActionButton(
-                label = actionLabel,
-                onClick = action,
-                primary = false,
-            )
-        }
-    }
-}
-
-@Composable
-private fun OverviewConnectionCard(
-    profile: ConnectionProfile?,
-    status: ConnectionStatus,
-    snapshot: MonitorSnapshot?,
-    active: Boolean,
-    canSwitchToRemote: Boolean,
-    switchingRemote: Boolean,
-    switchError: String?,
-    onConnect: () -> Unit,
-    onRetry: () -> Unit,
-    onSwitchRemote: () -> Unit,
-    onConfigureRemote: () -> Unit,
-    onLoadSample: () -> Unit,
-) {
-    if (profile == null) {
-        MonitorSection("连接你的电脑") {
-            Text("查看电脑上的项目、任务和待处理提醒。")
-            if (status.phase == ConnectionPhase.AWAITING_AUTHORIZATION) Text(status.phase.label)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MonitorActionButton("连接电脑", onConnect, Modifier.weight(1f))
-                MonitorActionButton("体验演示", onLoadSample, Modifier.weight(1f), primary = false)
-            }
-        }
-    } else if (status.phase != ConnectionPhase.CONNECTED) {
-        MonitorSection("${profile.displayName} · ${profile.mode.label}") {
-            Text(status.phase.label)
-            Text(listOfNotNull("数据已过期".takeIf { status.stale }, status.snapshotAlignedUpdateLabel(snapshot)).joinToString(" · "))
-            if (canSwitchToRemote) {
-                MonitorActionButton(
-                    if (switchingRemote) "正在切换…" else "切换到远程中继",
-                    onSwitchRemote,
-                    Modifier.fillMaxWidth(),
-                    enabled = !switchingRemote,
-                )
-                if (status.phase == ConnectionPhase.AWAITING_AUTHORIZATION) {
-                    MonitorActionButton(
-                        "重新选择电脑", onConnect, Modifier.fillMaxWidth(),
-                        primary = false, enabled = !switchingRemote,
-                    )
-                } else if (!active && status.phase in setOf(
-                        ConnectionPhase.STOPPED_TIMEOUT, ConnectionPhase.UNREACHABLE, ConnectionPhase.LEFT_LAN_NO_REMOTE,
-                    )
-                ) {
-                    MonitorActionButton(
-                        "恢复监控", onRetry, Modifier.fillMaxWidth(),
-                        primary = false, enabled = !switchingRemote,
-                    )
-                }
-            } else {
-                when (status.phase) {
-                    ConnectionPhase.LEFT_LAN_NO_REMOTE -> {
-                        MonitorActionButton("配置远程中继", onConfigureRemote, Modifier.fillMaxWidth())
-                        if (!active) {
-                            MonitorActionButton("恢复监控", onRetry, Modifier.fillMaxWidth(), primary = false)
-                        }
-                    }
-                    ConnectionPhase.AWAITING_AUTHORIZATION ->
-                        MonitorActionButton("重新选择电脑", onConnect, Modifier.fillMaxWidth())
-                    ConnectionPhase.IDENTITY_CHANGED, ConnectionPhase.CREDENTIAL_REVOKED ->
-                        MonitorActionButton("重新配对", onConnect, Modifier.fillMaxWidth())
-                    ConnectionPhase.STOPPED_TIMEOUT, ConnectionPhase.UNREACHABLE ->
-                        if (!active) MonitorActionButton("恢复监控", onRetry, Modifier.fillMaxWidth())
-                    else -> Unit
-                }
-            }
-            switchError?.let { V3ErrorBannerBox(it, maxLines = 3) }
         }
     }
 }

@@ -9,6 +9,7 @@ import android.text.TextPaint
 import android.util.TypedValue
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 import kotlin.math.ceil
 
 internal data class WidgetTimes(
@@ -41,12 +42,47 @@ internal fun widgetTimes(
     return WidgetTimes(data, mac, sameMinute)
 }
 
-internal fun widgetHealth(link: LinkHealth, sample: Boolean): String {
-    val label = when (link) {
-        LinkHealth.ONLINE -> "电脑在线"
-        LinkHealth.RELAY_DISCONNECTED -> "○ 中继断开"
-        LinkHealth.COLLECTOR_STALE -> "○ 心跳过期"
-        LinkHealth.UNSYNCED -> "○ 同步中"
+private val DEFAULT_WIDGET_HOST_LABELS = setOf(
+    "电脑", "我的电脑", "默认电脑", "默认远程", "远程中继", "局域网电脑",
+    "default-remote", "localhost", "127.0.0.1",
+)
+
+internal fun resolveWidgetHostShortName(
+    displayName: String?,
+    endpoint: String? = null,
+    profileCount: Int = 1,
+    isSample: Boolean = false,
+): String? {
+    if (isSample || displayName.isNullOrBlank()) return null
+    val trimmed = displayName.trim()
+        .removeSuffix(".local")
+        .removeSuffix(".lan")
+        .trim()
+    if (trimmed.isEmpty() || trimmed.lowercase(Locale.ROOT) in DEFAULT_WIDGET_HOST_LABELS) return null
+    val endpointSummary = endpoint?.let(::summarizeProfileEndpoint)
+    if (profileCount <= 1 && endpointSummary != null && trimmed.equals(endpointSummary, ignoreCase = true)) {
+        return null
+    }
+    val withoutParen = trimmed.substringBefore(" (").substringBefore("（").trim().ifEmpty { trimmed }
+    return if (withoutParen.length <= 10) withoutParen else "${withoutParen.take(9)}…"
+}
+
+internal fun widgetHealth(link: LinkHealth, sample: Boolean, hostShortName: String? = null): String {
+    val host = hostShortName?.trim()?.takeIf { it.isNotEmpty() }
+    val label = if (host == null) {
+        when (link) {
+            LinkHealth.ONLINE -> "电脑在线"
+            LinkHealth.RELAY_DISCONNECTED -> "○ 中继断开"
+            LinkHealth.COLLECTOR_STALE -> "○ 心跳过期"
+            LinkHealth.UNSYNCED -> "○ 同步中"
+        }
+    } else {
+        when (link) {
+            LinkHealth.ONLINE -> "$host · 在线"
+            LinkHealth.RELAY_DISCONNECTED -> "○ $host · 断开"
+            LinkHealth.COLLECTOR_STALE -> "○ $host · 过期"
+            LinkHealth.UNSYNCED -> "○ $host · 同步中"
+        }
     }
     return if (sample) "$label · 样张" else label
 }

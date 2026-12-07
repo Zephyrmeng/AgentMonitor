@@ -281,7 +281,15 @@ internal fun OverviewRouteHost(
     val remoteTarget = remember(profiles, phase) { findQuickRemoteSwitchTarget(profiles, phase) }
     var switchingRemote by remember(runtime) { mutableStateOf(false) }
     var switchError by remember(runtime) { mutableStateOf<String?>(null) }
+    var hostSwitcherOpen by remember { mutableStateOf(false) }
     LaunchedEffect(profiles.activeProfileId, phase) { switchError = null }
+    LaunchedEffect(scenario) { if (scenario != SampleScenario.NONE) hostSwitcherOpen = false }
+    val explicitRetry = remember(runtime, onRetry) {
+        {
+            runtime.requestImmediateReconnect()
+            onRetry()
+        }
+    }
 
     OverviewScreen(
         received = received,
@@ -302,7 +310,7 @@ internal fun OverviewRouteHost(
         profile = profiles.active,
         phase = phase,
         onConnect = onConnect,
-        onRetry = onRetry,
+        onRetry = explicitRetry,
         onRun = onRun,
         canSwitchToRemote = remoteTarget != null,
         switchingRemote = switchingRemote,
@@ -332,12 +340,26 @@ internal fun OverviewRouteHost(
             }
         },
         onConfigureRemote = onConfigureRemote,
-        onProfileClick = onProfileClick,
+        onProfileClick = {
+            if (profiles.profiles.isNotEmpty()) hostSwitcherOpen = true else onConnect()
+        },
         liveUpdateNotice = liveNotice,
         onOpenLiveUpdatePermission = {
             openNotificationSettings(context, runtime.notices.promotionSettingsIntent())
         },
         onRestoreLiveUpdate = runtime::restoreLiveUpdate,
         onScrollCompactChange = onScrollCompactChange,
+    )
+    HostQuickSwitcherSheet(
+        open = hostSwitcherOpen && scenario == SampleScenario.NONE,
+        runtime = runtime,
+        profiles = profiles,
+        activePhase = phase,
+        activeLink = DisplayMapper.link(transport, effectiveSnapshot ?: received?.snapshot),
+        onDismiss = { hostSwitcherOpen = false },
+        onStop = onStop,
+        onProfileSwitched = onRemoteActivated,
+        onAddComputer = onConnect,
+        onManageConnections = onProfileClick,
     )
 }

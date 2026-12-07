@@ -252,6 +252,7 @@ internal data class WidgetDisplayProjection(
     val urgentPendingKeys: Set<String>,
     val failedRunIds: Set<String>,
     val singleRowGroups: List<WidgetProjectGroupProjection> = emptyList(),
+    val hostShortName: String? = null,
 )
 
 internal fun buildWidgetProjection(
@@ -259,6 +260,7 @@ internal fun buildWidgetProjection(
     transport: TransportState,
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = LocalDate.now(zone),
+    hostShortName: String? = null,
 ): WidgetDisplayProjection {
     val link = DisplayMapper.link(transport, snapshot)
     val counts = snapshot?.let(::effectiveSnapshotCounts)
@@ -287,6 +289,7 @@ internal fun buildWidgetProjection(
         urgentPendingKeys = pendingKeys,
         failedRunIds = failedIds,
         singleRowGroups = singleRowGroups,
+        hostShortName = hostShortName,
     )
 }
 
@@ -295,6 +298,7 @@ internal fun shouldFlushWidgetImmediately(
     current: WidgetDisplayProjection,
 ): Boolean {
     if (previous == null) return true
+    if (current.hostShortName != previous.hostShortName) return true
     if (current.link != previous.link &&
         (current.link == LinkHealth.RELAY_DISCONNECTED || current.link == LinkHealth.COLLECTOR_STALE)
     ) return true

@@ -97,10 +97,12 @@ internal class MonitorRuntime(private val app: Application) {
         persistAsync = { task -> sampleScope.launch { task() } },
     )
     val failureAcks get() = failureAckStore.state
+    internal val quotaLowAlertStore = QuotaLowAlertStore(PreferenceStrings(preferences))
     private val diagnostics = Diagnostics(preferences, scope)
     val log = diagnostics.records
     private val connectionValue = MutableStateFlow(TransportState.DISCONNECTED)
     val connection = connectionValue.asStateFlow()
+    internal val manualRetrySignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val reconnectValue = MutableStateFlow(0)
     val reconnects = reconnectValue.asStateFlow()
     private val timelineValue = MutableStateFlow<List<TimelineEntry>>(emptyList())

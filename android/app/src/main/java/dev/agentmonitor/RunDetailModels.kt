@@ -160,6 +160,9 @@ internal fun detailHeroTimeLabel(
 internal fun detailWorktreeDisplay(run: MonitorRun): String =
     run.worktreeId?.takeIf { it.isNotBlank() }?.let(DisplayMapper::alias) ?: "主仓库根目录"
 
+internal fun detailFullWorktreeDisplay(run: MonitorRun): String =
+    run.worktreeId?.trim()?.takeIf { it.isNotEmpty() } ?: "主仓库根目录"
+
 internal fun detailOptionalContextTiles(run: MonitorRun, project: MonitorProject?): List<DetailMetaTile> = buildList {
     val taskId = run.taskId?.takeIf { run.taskIdConfirmed && it.isNotBlank() }
     if (taskId != null) {

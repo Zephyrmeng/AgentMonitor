@@ -31,6 +31,10 @@ internal class AppearanceController(
     val liveUpdateRotateInterval = savedLiveUpdateRotateInterval.asStateFlow()
     private val savedLiveUpdateStyleMode = MutableStateFlow(preferences.liveUpdateStyleMode)
     val liveUpdateStyleMode = savedLiveUpdateStyleMode.asStateFlow()
+    private val savedQuotaLowAlertEnabled = MutableStateFlow(preferences.quotaLowAlertEnabled)
+    val quotaLowAlertEnabled = savedQuotaLowAlertEnabled.asStateFlow()
+    private val savedQuotaLowAlertThreshold = MutableStateFlow(preferences.quotaLowAlertThreshold)
+    val quotaLowAlertThreshold = savedQuotaLowAlertThreshold.asStateFlow()
 
     private val previewThemeOverride = MutableStateFlow<ThemeMode?>(null)
     private val previewEffectOverride = MutableStateFlow<EffectMode?>(null)
@@ -132,6 +136,18 @@ internal class AppearanceController(
         preferences.liveUpdateStyleMode = value
         savedLiveUpdateStyleMode.value = value
         refreshStatusNotification(false)
+    }
+
+    @Synchronized
+    fun setQuotaLowAlertEnabled(value: Boolean) {
+        preferences.quotaLowAlertEnabled = value
+        savedQuotaLowAlertEnabled.value = value
+    }
+
+    @Synchronized
+    fun setQuotaLowAlertThreshold(value: QuotaLowAlertThreshold) {
+        preferences.quotaLowAlertThreshold = value
+        savedQuotaLowAlertThreshold.value = value
     }
 
     @Synchronized

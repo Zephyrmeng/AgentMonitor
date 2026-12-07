@@ -29,6 +29,7 @@ internal data class WidgetEnvironmentStamp(
 internal data class StampedWidgetFingerprint<T>(
     val state: T,
     val env: WidgetEnvironmentStamp,
+    val hostShortName: String? = null,
 )
 
 /**

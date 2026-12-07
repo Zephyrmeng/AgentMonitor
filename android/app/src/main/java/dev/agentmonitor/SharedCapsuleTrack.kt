@@ -81,8 +81,13 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-internal fun <T> capsuleRows(choices: List<T>, twoColumns: Boolean): List<List<T>> =
-    if (twoColumns && choices.size == 4) choices.chunked(2) else listOf(choices)
+internal fun <T> capsuleRows(choices: List<T>, twoColumns: Boolean): List<List<T>> = when {
+    !twoColumns -> listOf(choices)
+    choices.size == 4 -> choices.chunked(2)
+    choices.size == 5 -> listOf(choices.subList(0, 3), choices.subList(3, 5))
+    choices.size > 3 -> choices.chunked(3)
+    else -> listOf(choices)
+}
 
 internal fun capsuleLabelLines(lines: List<String>): String {
     val last = lines.lastOrNull()?.trimEnd().orEmpty()

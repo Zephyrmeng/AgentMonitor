@@ -299,7 +299,7 @@ internal object WidgetBoardUpdater {
     ): Boolean {
         val (hostW, hostH) = readBoardHostDimensionsDp(context, options, format)
         val state = planBoardWidget(status, format, hostW, hostH, density, measure)
-        val fingerprint = StampedWidgetFingerprint(state, env)
+        val fingerprint = StampedWidgetFingerprint(state, env, status.hostShortName)
         if (cache.shouldSkip(appWidgetId, format, fingerprint, force)) return false
         manager.updateAppWidget(appWidgetId, renderBoardWidget(context, appWidgetId, state))
         cache.record(appWidgetId, format, fingerprint)

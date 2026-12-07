@@ -328,10 +328,10 @@ private fun NotificationSettingsButton(label: String, unavailable: Boolean, onCl
 
 @Composable
 internal fun SystemMaterialSettings(
-    signals: SystemEffectSignals, expanded: Boolean, onToggle: () -> Unit, onOpenPreview: () -> Unit,
+    signals: SystemEffectSignals, expanded: Boolean, onToggle: () -> Unit,
 ) {
     val effect = LocalResolvedEffect.current
-    MonitorDisclosure("系统材质状态与样张演练", "当前：${resolvedEffectSummary(effect)}", expanded, onToggle) {
+    MonitorDisclosure("系统材质环境参数", "当前：${resolvedEffectSummary(effect)}", expanded, onToggle) {
         val power = if (signals.powerSaveMode) "开启" else "关闭"
         val blur = when (signals.crossWindowBlurEnabled) {
             true -> "开启"
@@ -349,12 +349,11 @@ internal fun SystemMaterialSettings(
             color = LocalSoftGlassColors.current.textSecondary,
             style = MaterialTheme.typography.bodySmall,
         )
-        MonitorActionButton("打开样张演练", modifier = Modifier.fillMaxWidth(), primary = false, onClick = onOpenPreview)
     }
 }
 
 @Composable
-private fun WidgetCountsSwitch(checked: Boolean) {
+internal fun WidgetCountsSwitch(checked: Boolean) {
     // Miuix emits Switch semantics even with a null callback. The surrounding row owns the control.
     Box(Modifier.clearAndSetSemantics {}) {
         if (LocalResolvedEffect.current.reduceMotion) {

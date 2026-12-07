@@ -60,8 +60,6 @@ import kotlin.math.roundToInt
 
 private val kpiRailShape = RoundedCornerShape(13.dp)
 private val kpiCellShape = RoundedCornerShape(10.dp)
-private val deckBannerShape = RoundedCornerShape(10.dp)
-private val deckStripShape = RoundedCornerShape(13.dp)
 
 @Composable
 internal fun OverviewCommandDeck(
@@ -74,6 +72,7 @@ internal fun OverviewCommandDeck(
     onOpenDiagnostics: () -> Unit,
     activeProfile: ConnectionProfile? = null,
     onProfileClick: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
     hasAttachedQuotaDock: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -90,7 +89,7 @@ internal fun OverviewCommandDeck(
                 onOpenAttention = onOpenAttention, onOpenDiagnostics = onOpenDiagnostics,
             )
             AnimateCollapsible(expanded = showOffline, reducedMotion = reduceMotion) {
-                DeckOfflineBanner(link, snapshot, onOpenDiagnostics)
+                DeckOfflineBanner(link, snapshot, onOpenDiagnostics, onRetry = onRetry)
             }
             if (snapshot != null) {
                 val counts = remember(snapshot) { overviewCounts(snapshot) }
@@ -245,8 +244,8 @@ internal fun KpiSlidingFilterRail(
     DisposableEffect(motion) { onDispose { motion.cancelAnimation() } }
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val twoColumns = maxWidth < 300.dp || density.fontScale >= 1.25f
-        val rows = remember(twoColumns) { capsuleRows(DECK_KPI_FILTERS, twoColumns) }
+        val railWidthDp = maxWidth.value
+        val presetMultiRow = maxWidth < 310.dp || density.fontScale >= 1.2f
         val trackFill = if (tint) colors.textPrimary.copy(alpha = 0.038f) else colors.staleSoft
 
         @Suppress("DEPRECATION")
@@ -263,7 +262,7 @@ internal fun KpiSlidingFilterRail(
                     KpiRailCellView(
                         cell = cell,
                         selected = cell.filter == selected,
-                        twoColumns = twoColumns,
+                        twoColumns = presetMultiRow,
                         reduceMotion = reduceMotion,
                         interaction = interactions.getValue(cell.filter),
                         onClick = { onFilter(filter.toggle(cell.filter)) },
@@ -273,8 +272,20 @@ internal fun KpiSlidingFilterRail(
         ) { measurables, constraints ->
             val padPx = 3.dp.roundToPx()
             val gapPx = 2.dp.roundToPx()
-            val touchInsetY = if (twoColumns) 0 else 5.dp.roundToPx()
             val inner = constraints.offset(-2 * padPx, 0)
+            val probeHeight = if (inner.hasBoundedHeight) inner.maxHeight else Constraints.Infinity
+            val naturalAll = IntArray(cells.size) { idx ->
+                measurables[2 + idx].maxIntrinsicWidth(probeHeight) + 2
+            }
+            val multiRow = shouldUseMultiRowKpiRail(
+                railWidthDp = railWidthDp,
+                fontScale = density.fontScale,
+                naturalWidthsPx = naturalAll,
+                gapPx = gapPx,
+                innerMaxWidthPx = if (inner.hasBoundedWidth) inner.maxWidth else Int.MAX_VALUE / 2,
+            )
+            val rows = capsuleRows(DECK_KPI_FILTERS, multiRow)
+            val touchInsetY = if (multiRow) 0 else 5.dp.roundToPx()
             val placed = ArrayList<MeasuredKpiCell>(cells.size)
             var contentWidth = 0
             var rowTop = 0
@@ -283,9 +294,12 @@ internal fun KpiSlidingFilterRail(
                 val rowGap = if (inner.hasBoundedWidth && row.size > 1) minOf(gapPx, inner.maxWidth / (row.size - 1)) else gapPx
                 val slotSpace = if (inner.hasBoundedWidth) inner.maxWidth - (row.size - 1) * rowGap else 0
                 val maxHeight = if (inner.hasBoundedHeight) (inner.maxHeight - rowTop).coerceAtLeast(0) else Constraints.Infinity
-                val firstSlot = 2 + placed.size
+                val startIdx = placed.size
+                val firstSlot = 2 + startIdx
+                val rowNaturals = IntArray(row.size) { col -> naturalAll[startIdx + col] }
+                val allocatedWidths = allocateKpiRowSlotWidths(rowNaturals, slotSpace)
                 val naturalRow = row.indices.map { col ->
-                    val width = slotSpace / row.size + if (col < slotSpace % row.size) 1 else 0
+                    val width = allocatedWidths[col]
                     val slotConstraints = if (inner.hasBoundedWidth) Constraints(width, width, maxHeight = maxHeight)
                     else Constraints(maxHeight = maxHeight)
                     measurables[firstSlot + col].measure(slotConstraints)
@@ -378,7 +392,7 @@ private fun KpiRailCellView(
             .then(if (focused) Modifier.border(1.dp, colors.accentPrimary, kpiCellShape) else Modifier)
             .selectable(selected, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
             .semantics { contentDescription = "${cell.label} ${cell.count}" }
-            .padding(horizontal = if (twoColumns) 8.dp else 3.dp),
+            .padding(horizontal = if (twoColumns) 8.dp else 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -387,99 +401,21 @@ private fun KpiRailCellView(
                 reducedMotion = reduceMotion,
                 interactionSource = interaction,
             ),
-            horizontalArrangement = Arrangement.spacedBy(3.5.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(if (twoColumns) 3.5.dp else 2.5.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 cell.label, Modifier.weight(1f, fill = false),
                 color = if (selected) colors.textPrimary else colors.textSecondary,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = if (twoColumns) 11.sp else 10.5.sp),
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 cell.count.toString(), color = numColor, fontWeight = FontWeight.Bold,
-                style = tabularStyle(MaterialTheme.typography.labelMedium).copy(fontSize = 12.5.sp),
+                style = tabularStyle(MaterialTheme.typography.labelMedium).copy(fontSize = if (twoColumns) 12.sp else 11.5.sp),
                 maxLines = 1, softWrap = false,
             )
         }
-    }
-}
-
-@Composable
-private fun DeckOfflineBanner(
-    link: LinkHealth,
-    snapshot: MonitorSnapshot?,
-    onOpenDiagnostics: () -> Unit,
-) {
-    val colors = LocalSoftGlassColors.current
-    val tint = LocalResolvedEffect.current.useLightSurfaceTint
-    val fg = if (link == LinkHealth.COLLECTOR_STALE) colors.attention else colors.textPrimary
-    val fill = if (link == LinkHealth.COLLECTOR_STALE) colors.attentionSoft else colors.staleSoft
-    val label = remember(link, snapshot?.dataAsOf, snapshot?.generatedAt) { offlineBannerLabel(link, snapshot) }
-    Box(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 10.dp)
-            .heightIn(min = 48.dp)
-            .choicePressScale(onClick = onOpenDiagnostics),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(deckBannerShape)
-                .background(fill, deckBannerShape)
-                .then(if (!tint) Modifier.border(0.75.dp, colors.lowFxBorder, deckBannerShape) else Modifier)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                label, Modifier.weight(1f), color = fg, fontWeight = FontWeight.SemiBold,
-                style = tabularStyle(MaterialTheme.typography.labelSmall).copy(fontSize = 11.sp),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "诊断 →", color = colors.accentPrimary, fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                maxLines = 1, softWrap = false,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun DeckAttentionStrip(queue: AttentionQueue, onOpenAttention: () -> Unit) {
-    val text = remember(queue) { attentionStripText(queue) } ?: return
-    val colors = LocalSoftGlassColors.current
-    val tint = LocalResolvedEffect.current.useLightSurfaceTint
-    val foreground = if (queue.hasFailure) colors.failed else colors.attention
-    val background = if (queue.hasFailure) colors.failedSoft else colors.attentionSoft
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(deckStripShape)
-            .background(background, deckStripShape)
-            .border(1.dp, if (tint) foreground.copy(alpha = 0.28f) else foreground, deckStripShape)
-            .choicePressScale(onClick = onOpenAttention)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text,
-            Modifier.weight(1f),
-            color = foreground,
-            style = tabularStyle(MaterialTheme.typography.labelMedium),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            "查看 →",
-            color = foreground,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
     }
 }

@@ -287,4 +287,12 @@ internal class AppearancePreferences(private val storage: AppearanceKeyValueStor
             LiveUpdateStyleMode.entries.firstOrNull { it.storageKey == key } ?: LiveUpdateStyleMode.COMPACT_LIST
         }
         set(value) = storage.write("live_update_style_mode", value.storageKey)
+
+    var quotaLowAlertEnabled: Boolean
+        get() = storage.read("quota_low_alert_enabled")?.toBooleanStrictOrNull() ?: false
+        set(value) = storage.write("quota_low_alert_enabled", value.toString())
+
+    var quotaLowAlertThreshold: QuotaLowAlertThreshold
+        get() = QuotaLowAlertThreshold.fromStorage(storage.read("quota_low_alert_threshold"))
+        set(value) = storage.write("quota_low_alert_threshold", value.storageKey)
 }

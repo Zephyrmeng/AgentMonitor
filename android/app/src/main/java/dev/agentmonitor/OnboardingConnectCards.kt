@@ -28,6 +28,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
+internal fun shouldShowLanSelectionStep(needsSystemSelection: Boolean, draft: PairingDraft?): Boolean =
+    needsSystemSelection && draft !is PairingDraft.Remote
+
+internal fun shouldShowLegacyLanDisclosure(needsSystemSelection: Boolean, draft: PairingDraft?): Boolean =
+    !needsSystemSelection && draft !is PairingDraft.Remote
+
+internal const val LAN_MDNS_FIREWALL_TROUBLESHOOT_HINT =
+    "若未发现电脑，请确认手机与电脑同处非访客 Wi-Fi，关闭路由器 AP/mDNS 隔离并放行电脑防火墙。"
+
 @Composable
 internal fun StepOneSelectMacCard(
     selected: LanService?,
@@ -63,13 +72,23 @@ internal fun StepOneSelectMacCard(
                 label = "局域网选择状态",
             ) { computer ->
                 if (computer == null) {
-                    MonitorActionButton(
-                        if (discovering) "正在寻找电脑…" else "从局域网选择电脑",
-                        onClick = onDiscover,
-                        modifier = Modifier.fillMaxWidth(),
-                        primary = true,
-                        enabled = !discovering && !busy,
-                    )
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MonitorActionButton(
+                            if (discovering) "正在寻找电脑…" else "从局域网选择电脑",
+                            onClick = onDiscover,
+                            modifier = Modifier.fillMaxWidth(),
+                            primary = true,
+                            enabled = !discovering && !busy,
+                        )
+                        if (discovering) {
+                            LanInfoGuideBox("正在通过局域网搜索电脑，请在弹出的系统列表中选中目标电脑。")
+                        }
+                        Text(
+                            LAN_MDNS_FIREWALL_TROUBLESHOOT_HINT,
+                            color = colors.textTertiary,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 } else {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -241,6 +260,11 @@ internal fun LegacyLanDiscoveryDisclosure(
                             enabled = !busy,
                         )
                     }
+                    Text(
+                        LAN_MDNS_FIREWALL_TROUBLESHOOT_HINT,
+                        color = colors.textTertiary,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
             }
         }
@@ -299,7 +323,9 @@ internal fun ConfirmPairingCard(
                 V3ErrorBannerBox("所选电脑与二维码不匹配，请在第 1 步重新选择电脑，或重新扫码。", maxLines = 3)
             }
             if (draft is PairingDraft.Lan && needsSystemSelection && selected == null) {
-                V3ErrorBannerBox("已识别二维码，请先完成第 1 步，从系统列表选中这台电脑。", maxLines = 3)
+                LanInfoGuideBox(
+                    "已识别局域网配对码，请点击上方「从局域网选择电脑」完成系统授权。$LAN_MDNS_FIREWALL_TROUBLESHOOT_HINT",
+                )
             }
             MonitorActionButton(
                 when {
@@ -338,4 +364,19 @@ private fun StepHeaderRow(
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         V3ToneChip(chipText, tone)
     }
+}
+
+@Composable
+internal fun LanInfoGuideBox(text: String, modifier: Modifier = Modifier) {
+    val colors = LocalSoftGlassColors.current
+    Text(
+        text = text,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.runningSoft, SoftGlassShapes.badge)
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        color = colors.running,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.Medium,
+    )
 }

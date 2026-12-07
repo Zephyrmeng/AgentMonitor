@@ -68,7 +68,7 @@ class AgentStripWidgetProvider : AppWidgetProvider() {
         ): Boolean {
             val metrics = readSingleRowMetrics(context, options, status.fontScale, DEFAULT_STRIP_4X1_WIDTH_DP)
             val state = planStrip4x1(status, metrics)
-            val fingerprint = StampedWidgetFingerprint(state, WidgetEnvironmentStamp.from(context, status.fontScale))
+            val fingerprint = StampedWidgetFingerprint(state, WidgetEnvironmentStamp.from(context, status.fontScale), status.hostShortName)
             if (cache.shouldSkip(appWidgetId, WidgetFormat.STRIP_4X1, fingerprint, force)) return false
             manager.updateAppWidget(appWidgetId, renderStrip4x1(context, appWidgetId, state))
             cache.record(appWidgetId, WidgetFormat.STRIP_4X1, fingerprint)

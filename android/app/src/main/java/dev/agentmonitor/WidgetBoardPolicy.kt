@@ -184,9 +184,9 @@ internal fun planBoardWidget(
     val cardHeightDp = resolveWidgetCardHeightDp(format, hostHeightDp)
     val metrics = WidgetMetrics(hostWidthDp, cardHeightDp, status.fontScale, status.showCounts, density)
     val offline = status.connection?.takeIf { it.phase != ConnectionPhase.CONNECTED }
-    val banner = offline?.let(::offlineWidgetBanner)
+    val banner = offline?.let { offlineWidgetBanner(it, status.hostShortName) }
     val online = offline == null && status.link == LinkHealth.ONLINE
-    val health = banner?.health ?: widgetHealth(status.link, status.isSample)
+    val health = banner?.health ?: widgetHealth(status.link, status.isSample, status.hostShortName)
     val times = banner?.times ?: widgetTimes(status.snapshot, zone, today)
     val badge = banner?.badge ?: resolveWidgetBadge(status.snapshot, status.link)
     val cardRoute = if (offline?.phase == ConnectionPhase.STOPPED_TIMEOUT) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview

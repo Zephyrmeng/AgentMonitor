@@ -225,6 +225,31 @@ internal fun OverviewQuotaCompactDock(
                             )
                         }
                         for (item in dock.items) key(item.key) { QuotaExpandedSourceRow(item = item, tint = tint) }
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 42.dp)
+                                .clip(SoftGlassShapes.capsule)
+                                .background(
+                                    if (tint) colors.textPrimary.copy(alpha = 0.045f) else colors.staleSoft,
+                                    SoftGlassShapes.capsule,
+                                )
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = pressIndication,
+                                    role = Role.Button,
+                                    onClick = onToggle,
+                                )
+                                .semantics { contentDescription = "收起额度详情" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "收起额度",
+                                color = colors.textSecondary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -296,13 +321,14 @@ private fun QuotaMiniChip(
     tint: Boolean,
 ) {
     val colors = LocalSoftGlassColors.current
+    val isProbeErr = item.stateBadge == QuotaStateBadge.PROBE_ERROR
     val chipBg = when {
-        item.severity == QuotaSeverity.CRITICAL -> colors.failedSoft
+        item.severity == QuotaSeverity.CRITICAL || (isProbeErr && item.severity == null) -> colors.failedSoft
         item.severity == QuotaSeverity.WARN || item.isAuthExpired -> colors.attentionSoft
         else -> if (tint) colors.textPrimary.copy(alpha = 0.042f) else colors.staleSoft
     }
     val textColor = when {
-        item.severity == QuotaSeverity.CRITICAL -> colors.failed
+        item.severity == QuotaSeverity.CRITICAL || (isProbeErr && item.severity == null) -> colors.failed
         item.severity == QuotaSeverity.WARN || item.isAuthExpired -> colors.attention
         item.severity == QuotaSeverity.NORMAL -> colors.textPrimary
         else -> colors.textSecondary
@@ -382,6 +408,18 @@ private fun QuotaExpandedSourceRow(item: QuotaSourceUiModel, tint: Boolean) {
                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                if (item.stateBadge != null) {
+                    val (stateFg, stateBg) = v3ToneColors(item.stateBadge.tone)
+                    Text(
+                        item.stateBadge.label,
+                        Modifier.background(stateBg, tokenBadgeShape).padding(horizontal = 5.5.dp, vertical = 1.5.dp),
+                        color = stateFg,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    )
+                }
             }
             if (item.todayBadgeText != null) {
                 Text(

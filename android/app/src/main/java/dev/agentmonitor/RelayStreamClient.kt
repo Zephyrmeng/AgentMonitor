@@ -88,6 +88,7 @@ internal class RelayStreamClient(
 
             connectivity.registerDefaultNetworkCallback(networkCallback)
             try {
+                drainManualRetryChannel(runtime.manualRetrySignal)
                 var countReconnect = false
                 var waitMillis = 1_000L
                 while (true) {
@@ -97,6 +98,7 @@ internal class RelayStreamClient(
                     val exit = select<AttemptExit> {
                         attempt.onAwait { it }
                         networkChanges.onReceive { AttemptExit.NETWORK_CHANGE }
+                        runtime.manualRetrySignal.onReceive { AttemptExit.MANUAL_RETRY }
                     }
                     val hadConnection = runtime.connection.value == TransportState.CONNECTED
                     attempt.cancelAndJoin()
@@ -113,17 +115,17 @@ internal class RelayStreamClient(
                             runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
                             leftLan = lan && !hasLocalTransport(),
                         ))
-                        AttemptExit.NETWORK_CHANGE -> runtime.setPhase(ConnectionPhase.RECONNECTING)
+                        AttemptExit.NETWORK_CHANGE, AttemptExit.MANUAL_RETRY -> runtime.setPhase(ConnectionPhase.RECONNECTING)
                         else -> Unit
                     }
-                    if (exit == AttemptExit.NETWORK_CHANGE) {
-                        runtime.record("默认网络已切换")
+                    if (exit == AttemptExit.NETWORK_CHANGE || exit == AttemptExit.MANUAL_RETRY) {
+                        if (exit == AttemptExit.NETWORK_CHANGE) runtime.record("默认网络已切换")
                         waitMillis = 1_000L
                         continue
                     }
                     if (hadConnection) waitMillis = 1_000L
-                    waitForRetry(waitMillis)
-                    waitMillis = (waitMillis * 2).coerceAtMost(30_000L)
+                    val wokenEarly = waitForRetry(waitMillis)
+                    waitMillis = nextReconnectWaitMillis(waitMillis, wokenEarly)
                 }
             } finally {
                 connectivity.unregisterNetworkCallback(networkCallback)
@@ -138,15 +140,17 @@ internal class RelayStreamClient(
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
-    private suspend fun waitForRetry(delayMillis: Long) {
-        select<Unit> {
-            onTimeout(delayMillis) {}
-            networkChanges.onReceive { runtime.record("默认网络已切换") }
+    private suspend fun waitForRetry(delayMillis: Long): Boolean = select {
+        onTimeout(delayMillis) { false }
+        networkChanges.onReceive {
+            runtime.record("默认网络已切换")
+            true
         }
+        runtime.manualRetrySignal.onReceive { true }
     }
 
     private enum class AttemptExit {
-        DISCONNECTED, NETWORK_CHANGE, RESET, CATCHING_UP, TERMINAL,
+        DISCONNECTED, NETWORK_CHANGE, MANUAL_RETRY, RESET, CATCHING_UP, TERMINAL,
     }
 
     private data class AttemptTransport(
