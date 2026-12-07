@@ -195,11 +195,18 @@ class WidgetSingleRowPolicyTest {
         )))
         val miniFailed = planMini2x1(failedOnly, std2x1, zone, today)
         assertEquals(SingleRowAlertPin("✕1", R.color.failed, R.drawable.widget_alert_pin_failed_bg), miniFailed.alertPin)
+        assertEquals(MonitorRoute.RunDetail("f1"), miniFailed.cardRoute)
         assertEquals("✕ 1 失败 · 1 运行", miniFailed.slides[0].subtitle)
         assertEquals("✕1失败·1运行", planMini2x1(failedOnly, narrow2x1, zone, today).slides[0].subtitle)
         val stripFailed = planStrip4x1(failedOnly, std4x1, zone, today)
         assertEquals("✕ 失败 1", stripFailed.rightZone.pillLabel)
         assertEquals(MonitorRoute.Attention, stripFailed.rightZone.route)
+
+        val twoFailures = status(snapshot(runs = listOf(
+            run("f1", Source.CLAUDE_CODE, WorkState.FAILED, "p1", "gateway", "证书失败"),
+            run("f2", Source.CODEX_CLI, WorkState.FAILED, "p2", "worker", "日志失败"),
+        )))
+        assertEquals(MonitorRoute.StatusSmart, planMini2x1(twoFailures, std2x1, zone, today).cardRoute)
     }
 
     @Test

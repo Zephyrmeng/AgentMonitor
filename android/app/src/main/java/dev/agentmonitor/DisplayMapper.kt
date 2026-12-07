@@ -140,6 +140,17 @@ object DisplayMapper {
         ToolErrorCode.OTHER -> "其他工具错误"
     }
 
+    fun failureReason(reason: FailureReason): String = when (reason) {
+        FailureReason.TOOL_ERROR -> "工具执行失败"
+        FailureReason.RATE_LIMITED -> "触发接口限流"
+        FailureReason.QUOTA_EXCEEDED -> "超出配额预算"
+        FailureReason.MAX_TURNS -> "达到最大轮次上限"
+        FailureReason.API_ERROR -> "模型接口或执行异常"
+        FailureReason.CONTEXT_OVERFLOW -> "超出上下文长度限制"
+        FailureReason.INTERRUPTED -> "执行被外部中断"
+        FailureReason.UNKNOWN -> "回合异常中止"
+    }
+
     fun coverage(value: Coverage): String = when (value) {
         Coverage.SUPPORTED -> "可观察"
         Coverage.UNSUPPORTED -> "不可观察"

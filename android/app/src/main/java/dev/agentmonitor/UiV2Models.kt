@@ -179,18 +179,24 @@ internal fun attentionFailureLine(
 ): String {
     val time = compactObservedTime(run.stateObservedAt, today, zoneId)
     val reason = failureReasonLine(run, today, zoneId) ?: return "发生于 $time"
-    return if (run.lastToolError?.turnId == run.turnId) "$reason · $time" else "$time · $reason"
+    return if (run.lastToolError?.turnId == run.turnId || (run.lastToolError == null && run.failureReason != null)) {
+        "$reason · $time"
+    } else "$time · $reason"
 }
 
 internal fun failureReasonLine(
     run: MonitorRun, today: LocalDate? = null, zoneId: ZoneId = ZoneId.systemDefault(),
 ): String? {
-    val error = run.lastToolError ?: return null
-    val message = DisplayMapper.error(error.errorCode)
-    val failed = run.workState == WorkState.FAILED
-    if (error.turnId == run.turnId) return if (failed) message else "工具报错 · $message"
-    val label = if (failed) "上回合" else error.labelForTurn(run.turnId)
-    return "$label ${compactObservedTime(error.observedAt, today, zoneId)} · $message"
+    val error = run.lastToolError
+    if (error != null) {
+        val message = DisplayMapper.error(error.errorCode)
+        val failed = run.workState == WorkState.FAILED
+        if (error.turnId == run.turnId) return if (failed) message else "工具报错 · $message"
+        val label = if (failed) "上回合" else error.labelForTurn(run.turnId)
+        return "$label ${compactObservedTime(error.observedAt, today, zoneId)} · $message"
+    }
+    val reason = run.failureReason?.takeIf { run.workState == WorkState.FAILED } ?: return null
+    return DisplayMapper.failureReason(reason)
 }
 
 internal fun ToolError.labelForTurn(currentTurnId: String) =

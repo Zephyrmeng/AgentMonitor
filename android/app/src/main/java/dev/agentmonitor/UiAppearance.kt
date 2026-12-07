@@ -49,6 +49,11 @@ enum class LiveUpdateTextMode(val storageKey: String, val label: String) {
     FOCUS_LABEL("focus", "单任务来源"),
 }
 
+enum class LiveUpdateStyleMode(val storageKey: String, val label: String) {
+    COMPACT_LIST("compact_list", "紧凑明细"),
+    METRIC_DASHBOARD("metric_dashboard", "数字仪表盘"),
+}
+
 enum class LiveUpdateRotateInterval(val prefValue: String, val seconds: Int, val label: String) {
     ONE_SECOND("1s", 1, "1 秒"),
     THREE_SECONDS("3s", 3, "3 秒"),
@@ -263,7 +268,7 @@ internal class AppearancePreferences(private val storage: AppearanceKeyValueStor
 
     var liveUpdateTrigger: LiveUpdateTrigger
         get() = storage.read("live_update_trigger").let { key ->
-            LiveUpdateTrigger.entries.firstOrNull { it.storageKey == key } ?: LiveUpdateTrigger.ALWAYS
+            LiveUpdateTrigger.entries.firstOrNull { it.storageKey == key } ?: LiveUpdateTrigger.ACTIVE_OR_ATTENTION
         }
         set(value) = storage.write("live_update_trigger", value.storageKey)
 
@@ -276,4 +281,10 @@ internal class AppearancePreferences(private val storage: AppearanceKeyValueStor
     var liveUpdateRotateInterval: LiveUpdateRotateInterval
         get() = LiveUpdateRotateInterval.fromPref(storage.read("live_update_rotate_interval"))
         set(value) = storage.write("live_update_rotate_interval", value.prefValue)
+
+    var liveUpdateStyleMode: LiveUpdateStyleMode
+        get() = storage.read("live_update_style_mode").let { key ->
+            LiveUpdateStyleMode.entries.firstOrNull { it.storageKey == key } ?: LiveUpdateStyleMode.COMPACT_LIST
+        }
+        set(value) = storage.write("live_update_style_mode", value.storageKey)
 }

@@ -41,6 +41,7 @@ internal object EventTypeSerializer : LenientEnumSerializer<EventType>(
 sealed interface EventPayload {
     val runId: String? get() = null
     val errorCode: ToolErrorCode? get() = null
+    val failureReason: FailureReason? get() = null
 }
 
 @Immutable
@@ -72,6 +73,9 @@ data class RunPayload(
     @Serializable(with = NullableActivityKindSerializer::class)
     val activity: ActivityKind? = null,
     @SerialName("activity_detail") val activityDetail: String? = null,
+    @SerialName("failure_reason")
+    @Serializable(with = NullableFailureReasonSerializer::class)
+    override val failureReason: FailureReason? = null,
 ) : EventPayload
 
 internal object EventPayloadSerializer : JsonContentPolymorphicSerializer<EventPayload>(EventPayload::class) {

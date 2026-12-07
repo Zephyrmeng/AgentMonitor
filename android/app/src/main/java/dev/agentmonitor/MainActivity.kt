@@ -180,6 +180,7 @@ open class MainActivity : ComponentActivity() {
             if (sampleActive) samplePath = ArrayList(visits) else livePath = ArrayList(visits)
         }
         val current by runtime.store.current.collectAsStateWithLifecycle()
+        val failureAcks by runtime.failureAcks.collectAsStateWithLifecycle()
         val connection by runtime.connection.collectAsStateWithLifecycle()
         val active by runtime.appearance.active.collectAsStateWithLifecycle()
         val profiles by runtime.profiles.collectAsStateWithLifecycle()
@@ -218,14 +219,21 @@ open class MainActivity : ComponentActivity() {
         var navHeight by remember(density) { mutableStateOf(BOTTOM_NAV_CAPSULE_MIN_HEIGHT) }
         val direction = LocalLayoutDirection.current
         val padding = rememberShellPadding(navHeight, navBottom = 6.dp)
-        val queue = remember(received?.snapshot) { buildAttentionQueue(received?.snapshot) }
         val scenario = sample?.scenario ?: SampleScenario.NONE
+        val effectiveSnapshot = remember(received?.snapshot, failureAcks, profiles.activeProfileId, scenario) {
+            received?.snapshot?.let { runtime.applyFailureAcks(it, failureAcks, scenario) }
+        }
+        val queue = remember(effectiveSnapshot) { buildAttentionQueue(effectiveSnapshot) }
         var overviewFilter by rememberSaveable(scenario) { mutableStateOf(RunFilter.ALL) }
         val compactNavState = remember { CompactNavState() }
         LaunchedEffect(page, showPreview, previewBlocked, sampleActive) { compactNavState.reset() }
+        AcknowledgeDetailFailureEffect(runtime, page, received?.snapshot, scenario)
         val loadSample: () -> Unit = remember(runtime) { { runtime.setSampleScenario(SampleScenario.RUNNING_AND_PENDING) } }
         val exitSample: () -> Unit = remember(runtime) { { runtime.setSampleScenario(SampleScenario.NONE); previewMode = null } }
-        fun openRun(id: String, request: String? = null) = setPath(visitDetail(path, DetailVisit(id, request)))
+        fun openRun(id: String, request: String? = null) {
+            runtime.acknowledgeFailureById(id, received?.snapshot, scenario)
+            setPath(visitDetail(path, DetailVisit(id, request)))
+        }
         val closeSecondary: () -> Unit = { setPath(path.dropLast(1)); diagnosticsOpen = false }
         val pairing = pendingPairing
         LaunchedEffect(pairing?.id) {
@@ -240,7 +248,7 @@ open class MainActivity : ComponentActivity() {
         LaunchedEffect(delivery?.id) {
             if (delivery != null && pendingRoute == delivery) {
                 val (openLive, destination) = delivery.route.consume(exitSample, runtime.activeAlertScope()) {
-                    runtime.store.current.value?.snapshot
+                    runtime.effectiveLiveSnapshot()
                 }
                 diagnosticsOpen = false; previewMode = null; tab = destination.tab.name
                 val root = destination.runId?.let { arrayListOf(DetailVisit(it)) } ?: arrayListOf()
@@ -324,7 +332,7 @@ open class MainActivity : ComponentActivity() {
                                     pageState.SaveableStateProvider(destination.tab.name) {
                                         when (destination.tab) {
                                             Tab.OVERVIEW -> OverviewRouteHost(
-                                                runtime, received, transport, padding.primary, scenario, active,
+                                                runtime, received, effectiveSnapshot, transport, padding.primary, scenario, active,
                                                 visible = page == destination && !previewBlocked, queue = queue,
                                                 filter = overviewFilter, profiles = profiles, phase = phase,
                                                 onFilter = { overviewFilter = it },
@@ -342,13 +350,16 @@ open class MainActivity : ComponentActivity() {
                                                 onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
                                             )
                                             Tab.ATTENTION -> AttentionScreen(
-                                                received?.snapshot, queue, scenario, padding.primary, active,
+                                                effectiveSnapshot, queue, scenario, padding.primary, active,
                                                 visible = page == destination && !previewBlocked,
                                                 onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE }, onExitSample = exitSample,
                                                 onLoadSample = loadSample, onConnect = openConnect,
                                                 onDiagnostics = { diagnosticsOpen = true },
                                                 onOverview = { overviewFilter = RunFilter.ALL; tab = Tab.OVERVIEW.name },
                                                 onRun = ::openRun,
+                                                onAcknowledgeAllFailures = {
+                                                    runtime.acknowledgeAllFailures(queue.failures, received?.snapshot, scenario)
+                                                },
                                                 onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
                                             )
                                             Tab.SETTINGS -> SettingsScreen(

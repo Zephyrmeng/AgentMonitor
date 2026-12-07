@@ -81,11 +81,16 @@ class MonitorForegroundService : Service() {
         val statusSession = notices.beginStatusSession()
         statusSessionGeneration = statusSession
         try {
+            val initialSnapshot = monitor.effectiveLiveSnapshot()
+            val initialTapRoute = resolveSingleUnreadFailureRunId(initialSnapshot)?.let {
+                MonitorRoute.RunDetail(it, monitor.activeAlertScope())
+            }
             ServiceCompat.startForeground(
                 this, MonitorNotificationManager.STATUS_ID,
-                notices.foregroundStatus(monitor.store.current.value?.snapshot, monitor.connection.value,
+                notices.foregroundStatus(initialSnapshot, monitor.connection.value,
                     liveUpdateConfig = monitor.liveUpdateConfig.value,
-                    connectionStatus = monitor.status().copy(phase = ConnectionPhase.SYNCING)),
+                    connectionStatus = monitor.status().copy(phase = ConnectionPhase.SYNCING),
+                    tapRouteOverride = initialTapRoute),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
         } catch (_: RuntimeException) {
@@ -112,11 +117,13 @@ class MonitorForegroundService : Service() {
                 stopSelf()
             }
         }
-        val source = combine(monitor.store.current, monitor.connection, monitor.phase) { received, transport, phase ->
-            StatusSource(received?.snapshot, transport, ConnectionStatus(phase, received?.receivedAt))
+        val source = combine(monitor.store.current, monitor.connection, monitor.phase, monitor.failureAcks) {
+            received, transport, phase, acks ->
+            val effective = received?.snapshot?.let { monitor.applyFailureAcks(it, acks) }
+            StatusSource(effective, transport, ConnectionStatus(phase, received?.receivedAt))
         }
         notificationScope.launch {
-            var previous = monitor.store.current.value?.snapshot
+            var previous = monitor.effectiveLiveSnapshot()
             val promotionAccess = monitor.liveUpdateDiagnostics.map { it.canPostPromoted }.distinctUntilChanged()
             combine(source, monitor.liveUpdateSessionState, promotionAccess) { data, session, _ ->
                 data to session.config
@@ -126,11 +133,15 @@ class MonitorForegroundService : Service() {
                     val observedAt = newEventTime(previous, snapshot)
                     previous = snapshot
                     val chips = buildLiveUpdateChips(snapshot, transport, liveConfig.mode)
+                    val tapRoute = resolveSingleUnreadFailureRunId(snapshot)?.let {
+                        MonitorRoute.RunDetail(it, monitor.activeAlertScope())
+                    }
                     var notified = false
                     ticker.update(liveConfig, chips) { chip ->
                         val result = notices.publishStatusDetailed(
                             snapshot, transport, liveConfig, chip, precomputedChips = chips,
                             sessionGeneration = statusSession, connectionStatus = status,
+                            tapRouteOverride = tapRoute,
                         )
                         notified = result.notified
                         result.active
@@ -139,7 +150,7 @@ class MonitorForegroundService : Service() {
                 }
         }
         serviceScope.launch {
-            var previous = monitor.store.current.value?.snapshot
+            var previous = monitor.effectiveLiveSnapshot()
             source
                 .map { (snapshot, transport, status) ->
                     WidgetRefreshSignal(snapshot, buildWidgetProjection(snapshot, transport), status)
@@ -148,7 +159,9 @@ class MonitorForegroundService : Service() {
                 .coalesceWidgetUpdates(
                     debounceMs = 450L,
                     isUrgent = { prior, current ->
-                        prior?.status?.phase != current.status.phase ||
+                        prior == null ||
+                            prior.status.phase != current.status.phase ||
+                            prior.projection.failedCount != current.projection.failedCount ||
                             shouldFlushWidgetImmediately(prior.projection, current.projection)
                     },
                 )

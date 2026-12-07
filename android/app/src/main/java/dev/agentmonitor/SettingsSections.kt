@@ -21,6 +21,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.yukonga.miuix.kmp.basic.Switch
 
 private val HYPER_OS_CHECKS = listOf(
@@ -219,7 +221,7 @@ internal fun LiveUpdatePermissionSection(
             Text(accessText, color = accessColor, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
         if (apiSupported) {
-            NotificationSettingsButton("前往系统实时更新权限设置", settingsUnavailable, onOpenPermission)
+            NotificationSettingsButton("前往系统「实时动态」权限设置", settingsUnavailable, onOpenPermission)
         }
     }
 }
@@ -267,8 +269,21 @@ internal fun MoreStatusDisplaySettings(
     settingsUnavailable: Boolean,
     onOpenPermission: () -> Unit,
 ) {
+    val styleMode by appearance.liveUpdateStyleMode.collectAsStateWithLifecycle()
     val rotationSelected = statusRotationSelected(trigger, mode)
-    MonitorDisclosure("更多状态显示设置", statusDisplaySummary(trigger, mode, interval), expanded, onToggle) {
+    MonitorDisclosure("更多状态显示设置", statusDisplaySummary(trigger, mode, interval, styleMode), expanded, onToggle) {
+        Text("展开卡样式", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        SegmentedChoiceTrack(
+            LiveUpdateStyleMode.entries,
+            styleMode,
+            LiveUpdateStyleMode::label,
+            appearance::setLiveUpdateStyleMode,
+        )
+        Text(
+            "数字仪表盘在 Android 17+ 呈现大号指标与系统原生跳秒，低版本自动回退紧凑明细。",
+            color = LocalSoftGlassColors.current.textSecondary,
+            style = MaterialTheme.typography.bodySmall,
+        )
         Text("胶囊文案", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         SegmentedChoiceTrack(LiveUpdateTextMode.entries, mode, LiveUpdateTextMode::label, appearance::setLiveUpdateTextMode)
         Text(

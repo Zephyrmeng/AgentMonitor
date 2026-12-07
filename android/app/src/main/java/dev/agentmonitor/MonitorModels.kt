@@ -117,6 +117,47 @@ internal object ToolErrorCodeSerializer : LenientEnumSerializer<ToolErrorCode>(
     "dev.agentmonitor.ToolErrorCode", ToolErrorCode.entries.toTypedArray(), ToolErrorCode.OTHER, ToolErrorCode::wireName,
 )
 
+@Serializable(with = FailureReasonSerializer::class)
+enum class FailureReason(internal val wireName: String) {
+    @SerialName("tool_error") TOOL_ERROR("tool_error"),
+    @SerialName("rate_limited") RATE_LIMITED("rate_limited"),
+    @SerialName("quota_exceeded") QUOTA_EXCEEDED("quota_exceeded"),
+    @SerialName("max_turns") MAX_TURNS("max_turns"),
+    @SerialName("api_error") API_ERROR("api_error"),
+    @SerialName("context_overflow") CONTEXT_OVERFLOW("context_overflow"),
+    @SerialName("interrupted") INTERRUPTED("interrupted"),
+    @SerialName("unknown") UNKNOWN("unknown"),
+}
+
+internal object FailureReasonSerializer : LenientEnumSerializer<FailureReason>(
+    "dev.agentmonitor.FailureReason", FailureReason.entries.toTypedArray(), FailureReason.UNKNOWN, FailureReason::wireName,
+)
+
+internal object NullableFailureReasonSerializer : KSerializer<FailureReason?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("dev.agentmonitor.NullableFailureReason", PrimitiveKind.STRING)
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override fun serialize(encoder: Encoder, value: FailureReason?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeString(value.wireName)
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override fun deserialize(decoder: Decoder): FailureReason? {
+        if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            if (element is JsonNull) return null
+            val primitive = element as? JsonPrimitive ?: throw IllegalArgumentException("Expected string failure_reason")
+            require(primitive.isString) { "Expected string failure_reason" }
+            return FailureReason.entries.firstOrNull { it.wireName == primitive.content } ?: FailureReason.UNKNOWN
+        }
+        return if (decoder.decodeNotNullMark()) {
+            val raw = decoder.decodeString()
+            FailureReason.entries.firstOrNull { it.wireName == raw } ?: FailureReason.UNKNOWN
+        } else decoder.decodeNull()
+    }
+}
+
 @Serializable(with = CoverageSerializer::class)
 enum class Coverage(internal val wireName: String) {
     @SerialName("supported") SUPPORTED("supported"),
@@ -216,6 +257,9 @@ data class MonitorRun(
     @Serializable(with = NullableActivityKindSerializer::class)
     val activity: ActivityKind? = null,
     @SerialName("activity_detail") val activityDetail: String? = null,
+    @SerialName("failure_reason")
+    @Serializable(with = NullableFailureReasonSerializer::class)
+    val failureReason: FailureReason? = null,
 )
 
 @Immutable

@@ -384,4 +384,85 @@ class StatusNotificationContentTest {
             assertEquals("状态未确认", resolveWidgetBadge(snapshot, LinkHealth.ONLINE).label)
         }
     }
+
+    @Test
+    fun superIslandEliminatesWrapOrphansRawHashesAndEndedNoiseWhileSurfacingParallelWork() {
+        val baseRun = mixed.runs.first()
+        val failedRuns = listOf(
+            baseRun.copy(
+                runId = "run-diag-carbon", source = Source.ANTIGRAVITY, projectId = "proj-agent-monitor",
+                projectName = "AgentMonitor", runTitle = "diag-jank-carbon", workState = WorkState.FAILED,
+                stateObservedAt = end.minusSeconds(60).toString(),
+                lastToolError = ToolError("err-1", end.minusSeconds(90).toString(), baseRun.turnId, ToolErrorCode.OTHER),
+            ),
+            baseRun.copy(
+                runId = "run-monitor-a39fcc", source = Source.ANTIGRAVITY, projectId = "proj-agent-monitor",
+                projectName = "AgentMonitor", runTitle = "monitor", workState = WorkState.FAILED,
+                stateObservedAt = end.minusSeconds(120).toString(), lastToolError = null,
+                failureReason = FailureReason.RATE_LIMITED,
+            ),
+            baseRun.copy(
+                runId = "run-monitor-b12345", source = Source.ANTIGRAVITY, projectId = "proj-agent-monitor",
+                projectName = "AgentMonitor", runTitle = "monitor", workState = WorkState.FAILED,
+                stateObservedAt = end.minusSeconds(180).toString(), lastToolError = null,
+            ),
+        )
+        val runningRuns = listOf(
+            baseRun.copy(
+                runId = "run-impl-android", source = Source.ANTIGRAVITY, projectId = "proj-agent-monitor",
+                projectName = "AgentMonitor", runTitle = "impl-v14-android", workState = WorkState.RUNNING,
+                stateObservedAt = end.minusSeconds(30).toString(), activity = ActivityKind.EDITING,
+            ),
+            baseRun.copy(
+                runId = "run-probe-builder", source = Source.ANTIGRAVITY, projectId = "proj-agent-monitor",
+                projectName = "AgentMonitor", runTitle = "probe-builder", workState = WorkState.RUNNING,
+                stateObservedAt = end.minusSeconds(40).toString(), activity = ActivityKind.TESTING,
+            ),
+        )
+        val snapshot = mixed.copy(
+            dataAsOf = end.toString(), macLastSeenAt = end.toString(),
+            pendingItems = emptyList(),
+            projects = listOf(MonitorProject("proj-agent-monitor", emptyList(), emptyList(), "AgentMonitor")),
+            runs = failedRuns + runningRuns,
+            summary = MonitorSummary(0, 2, 5, 62, 5),
+        )
+        val island = buildSuperIslandContent(snapshot, TransportState.CONNECTED, zone = ZoneId.of("UTC"), today = LocalDate.of(2026, 12, 5))
+        assertEquals("5 项失败 · 2 项运行中", island.title)
+        assertEquals("AgentMonitor · 00:00 同步", island.subText)
+        assertEquals(Source.ANTIGRAVITY, island.brandSource)
+        assertEquals("失败 · diag-jank-c… · 工具错误", island.lines[0])
+        assertEquals("运行 · impl-v14-andr… · 编辑中", island.lines[1])
+        assertEquals("其余 失败 4 · 运行 1", island.lines[2])
+        assertTrue(island.lines.all { islandDisplayWidth(it) <= ISLAND_LINE_MAX_UNITS })
+        assertTrue(island.lines.none { "最近结束" in it || "#" in it || it.endsWith("·") })
+        assertEquals(IslandMetricSpec("失败", 5, "项", "并行运行", secondaryStaticText = "2 项"), island.metric)
+    }
+
+    @Test
+    fun superIslandSingleStateOmitsRedundantRowPrefixAndEnforcesThirtyUnitCeiling() {
+        val baseRun = mixed.runs.first()
+        val runningOnly = mixed.copy(
+            dataAsOf = end.toString(), macLastSeenAt = end.toString(),
+            pendingItems = emptyList(),
+            projects = listOf(MonitorProject("proj-agent-monitor", emptyList(), emptyList(), "AgentMonitor")),
+            runs = listOf(
+                baseRun.copy(runId = "r1", source = Source.ANTIGRAVITY, projectId = "proj-agent-monitor",
+                    projectName = "AgentMonitor", runTitle = "probe-builder", workState = WorkState.RUNNING,
+                    stateObservedAt = end.toString(), activity = ActivityKind.TESTING),
+                baseRun.copy(runId = "r2", source = Source.CLAUDE_CODE, projectId = "proj-agent-monitor",
+                    projectName = "AgentMonitor", runTitle = "超长分支名验证零折行预算与Emoji🧪Cafe\u0301保护",
+                    workState = WorkState.RUNNING, stateObservedAt = end.minusSeconds(10).toString(), activity = ActivityKind.EXECUTING),
+            ),
+            summary = MonitorSummary(0, 3, 0, 53, 3),
+        )
+        val island = buildSuperIslandContent(runningOnly, TransportState.CONNECTED, zone = ZoneId.of("UTC"), today = LocalDate.of(2026, 12, 5))
+        assertEquals("3 项运行中", island.title)
+        assertEquals("测试中 · probe-builder", island.metricTitle)
+        assertEquals("AgentMonitor · 00:00 同步", island.subText)
+        assertNull(island.brandSource) // Mixed ANTIGRAVITY + CLAUDE_CODE -> neutral AgentMonitor badge
+        assertEquals("probe-builder · 测试中", island.lines[0])
+        assertTrue(island.lines.all { islandDisplayWidth(it) <= ISLAND_LINE_MAX_UNITS && !it.startsWith("●") && !it.startsWith("运行") })
+        assertEquals("其余 运行 1", island.lines[2])
+        assertEquals(end, island.metric?.stopwatchSince)
+    }
 }

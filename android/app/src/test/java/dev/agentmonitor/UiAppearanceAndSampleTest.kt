@@ -425,4 +425,43 @@ class UiAppearanceAndSampleTest {
         val sample = buildStatusNotificationContent(bundle.received.snapshot, bundle.transport, isSamplePreview = true)
         assertEquals(live.copy(title = "样张 · ${live.title}"), sample)
     }
+
+    @Test
+    fun superIslandFallbackAccentPaletteMeetsHighContrastAgainstSystemInvertedBlackGlyph() {
+        val blackGlyph = Color.Black
+        for (tone in StatusNotificationTone.entries) {
+            val discBg = Color(tone.accentColor.toLong() and 0xFFFFFFFFL)
+            assertContrast("island fallback ${tone.name}", blackGlyph, discBg, minimum = 7.0)
+        }
+        assertEquals(
+            WidgetAgentBrand.CLAUDE.iconRes,
+            resolveIslandIconSpec(Source.CLAUDE_CODE, StatusNotificationTone.RUNNING, online = true).haloDrawableRes,
+        )
+        assertNull(resolveIslandIconSpec(null, StatusNotificationTone.RUNNING, online = true).haloDrawableRes)
+        assertEquals(
+            R.drawable.ic_halo_agent_system_muted,
+            resolveIslandIconSpec(Source.ANTIGRAVITY, StatusNotificationTone.MUTED, online = false).haloDrawableRes,
+        )
+        for (typeBits in listOf(
+            android.content.res.Configuration.UI_MODE_TYPE_NORMAL,
+            android.content.res.Configuration.UI_MODE_TYPE_DESK,
+            android.content.res.Configuration.UI_MODE_TYPE_WATCH,
+        )) {
+            for (nightBits in listOf(
+                android.content.res.Configuration.UI_MODE_NIGHT_UNDEFINED,
+                android.content.res.Configuration.UI_MODE_NIGHT_NO,
+                android.content.res.Configuration.UI_MODE_NIGHT_YES,
+            )) {
+                val forced = nightUiModeBits(typeBits or nightBits)
+                assertEquals(
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES,
+                    forced and android.content.res.Configuration.UI_MODE_NIGHT_MASK,
+                )
+                assertEquals(
+                    typeBits,
+                    forced and android.content.res.Configuration.UI_MODE_TYPE_MASK,
+                )
+            }
+        }
+    }
 }

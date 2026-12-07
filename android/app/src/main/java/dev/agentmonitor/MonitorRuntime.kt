@@ -73,9 +73,8 @@ internal class MonitorRuntime(private val app: Application) {
         refreshStatusNotification = ::onLiveUpdatePreferencesChanged,
     )
     private fun currentLiveConfig() = LiveUpdateConfig(
-        trigger = appearance.liveUpdateTrigger.value,
-        mode = appearance.liveUpdateTextMode.value,
-        rotateInterval = appearance.liveUpdateRotateInterval.value,
+        appearance.liveUpdateTrigger.value, appearance.liveUpdateTextMode.value,
+        appearance.liveUpdateRotateInterval.value, appearance.liveUpdateStyleMode.value,
     )
     private val session = LiveUpdateSession(currentLiveConfig())
     val liveUpdateConfig = session.config
@@ -83,10 +82,7 @@ internal class MonitorRuntime(private val app: Application) {
 
     fun dismissLiveUpdate() = session.dismiss()
 
-    fun restoreLiveUpdate() {
-        notices.invalidateStatusCache()
-        session.applyPreferences(currentLiveConfig(), resetDismissal = true)
-    }
+    fun restoreLiveUpdate() { notices.invalidateStatusCache(); session.applyPreferences(currentLiveConfig(), resetDismissal = true) }
 
     private fun onLiveUpdatePreferencesChanged(triggerSelected: Boolean) {
         session.applyPreferences(currentLiveConfig(), resetDismissal = triggerSelected)
@@ -97,6 +93,11 @@ internal class MonitorRuntime(private val app: Application) {
     private val blurTracker = CrossWindowBlurTracker()
     private val blurValue = MutableStateFlow<Boolean?>(null)
     val lastKnownCrossWindowBlur = blurValue.asStateFlow()
+    internal val failureAckStore = FailureAckStore(
+        sharedPrefsFailureAckPersistence(preferences),
+        persistAsync = { task -> sampleScope.launch { task() } },
+    )
+    val failureAcks get() = failureAckStore.state
     // Glance can reuse an active composition even if no snapshot or preference changed.
     private val widgetRefreshCount = MutableStateFlow(0L)
     val widgetRefreshVersion = widgetRefreshCount.asStateFlow()
@@ -348,14 +349,28 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     @Synchronized
-    fun setSampleScenario(scenario: SampleScenario) = appearance.setSampleScenario(scenario)
+    fun setSampleScenario(scenario: SampleScenario): Boolean {
+        if (scenario == SampleScenario.NONE || scenario != appearance.sampleBundle.value?.scenario) {
+            failureAckStore.clearSampleScopes()
+        }
+        return appearance.setSampleScenario(scenario)
+    }
+
+    internal fun onFailuresAcknowledged(runIds: List<String>, scenario: SampleScenario) {
+        if (scenario == SampleScenario.NONE) {
+            scope.launch(Dispatchers.IO) {
+                if (runIds.size == 1) notices.cancelRunAlert(runIds.first()) else notices.cancelAllFailureAlerts(runIds)
+            }
+        } else sampleScope.launch { refreshOngoingSample() }
+        scope.launch { refreshWidget() }
+    }
 
     @Synchronized
     fun sendSampleStatusNotification(ongoing: Boolean = false): Boolean {
         val sample = appearance.sampleBundle.value ?: return false
         val generation = ++sampleGeneration
         val config = liveUpdateConfig.value
-        val snapshot = sample.received.snapshot
+        val snapshot = applyFailureAcks(sample.received.snapshot, failureAcks.value, sample.scenario)
         val chips = buildLiveUpdateChips(snapshot, sample.transport, config.mode)
         if (!ongoing) {
             stopSampleTicker()
@@ -380,13 +395,9 @@ internal class MonitorRuntime(private val app: Application) {
         return postedNow
     }
 
-    @Synchronized
-    private fun ongoingSampleGeneration(): Long? = if (ongoingSample) sampleGeneration else null
+    @Synchronized private fun ongoingSampleGeneration(): Long? = if (ongoingSample) sampleGeneration else null
 
-    @Synchronized
-    private fun cancelSampleStatusIfCurrent(generation: Long) {
-        if (ongoingSample && sampleGeneration == generation) cancelSampleStatus()
-    }
+    @Synchronized private fun cancelSampleStatusIfCurrent(generation: Long) { if (ongoingSample && sampleGeneration == generation) cancelSampleStatus() }
 
     private fun refreshOngoingSample() {
         val generation = ongoingSampleGeneration() ?: return

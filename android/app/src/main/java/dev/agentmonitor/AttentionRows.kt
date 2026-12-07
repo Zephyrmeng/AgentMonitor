@@ -87,13 +87,18 @@ internal fun attentionErrorBoxText(
     today: LocalDate? = null,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String? {
-    val error = run.lastToolError ?: return null
-    val time = compactObservedTime(error.observedAt, today, zoneId)
-    return if (run.workState == WorkState.FAILED && error.turnId == run.turnId) {
-        "失败 · ${DisplayMapper.error(error.errorCode)} · $time"
-    } else {
-        error.observationLine(run.turnId, today, zoneId)
+    val error = run.lastToolError
+    if (error != null) {
+        val time = compactObservedTime(error.observedAt, today, zoneId)
+        return if (run.workState == WorkState.FAILED && error.turnId == run.turnId) {
+            "失败 · ${DisplayMapper.error(error.errorCode)} · $time"
+        } else {
+            error.observationLine(run.turnId, today, zoneId)
+        }
     }
+    val reason = run.failureReason?.takeIf { run.workState == WorkState.FAILED } ?: return null
+    val time = compactObservedTime(run.stateObservedAt, today, zoneId)
+    return "失败 · ${DisplayMapper.failureReason(reason)} · $time"
 }
 
 internal fun attentionDisambiguationTag(run: MonitorRun, titles: SnapshotTitles): String? {

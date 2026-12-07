@@ -35,7 +35,7 @@ internal object WireProtocol {
     private val nullable = setOf(
         "mac_last_seen_at", "data_as_of", "worktree_id", "task_id", "parent_run_id",
         "request_id", "last_tool_error", "page_last_cursor", "project_name", "task_title", "run_title",
-        "authority_id", "server_broadcast_at", "wait_state", "error_code",
+        "authority_id", "server_broadcast_at", "wait_state", "error_code", "failure_reason",
         "activity", "activity_detail", "usage_summary",
         "window_5h_used_pct", "window_5h_reset_at", "window_7d_used_pct", "window_7d_reset_at",
         "today_total_tokens", "today_input_tokens", "today_output_tokens", "today_cached_input_tokens",

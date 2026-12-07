@@ -29,6 +29,8 @@ internal class AppearanceController(
     val liveUpdateTextMode = savedLiveUpdateTextMode.asStateFlow()
     private val savedLiveUpdateRotateInterval = MutableStateFlow(preferences.liveUpdateRotateInterval)
     val liveUpdateRotateInterval = savedLiveUpdateRotateInterval.asStateFlow()
+    private val savedLiveUpdateStyleMode = MutableStateFlow(preferences.liveUpdateStyleMode)
+    val liveUpdateStyleMode = savedLiveUpdateStyleMode.asStateFlow()
 
     private val previewThemeOverride = MutableStateFlow<ThemeMode?>(null)
     private val previewEffectOverride = MutableStateFlow<EffectMode?>(null)
@@ -122,6 +124,13 @@ internal class AppearanceController(
     fun setLiveUpdateRotateInterval(value: LiveUpdateRotateInterval) {
         preferences.liveUpdateRotateInterval = value
         savedLiveUpdateRotateInterval.value = value
+        refreshStatusNotification(false)
+    }
+
+    @Synchronized
+    fun setLiveUpdateStyleMode(value: LiveUpdateStyleMode) {
+        preferences.liveUpdateStyleMode = value
+        savedLiveUpdateStyleMode.value = value
         refreshStatusNotification(false)
     }
 

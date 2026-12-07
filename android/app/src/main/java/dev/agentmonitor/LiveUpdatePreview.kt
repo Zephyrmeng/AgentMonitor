@@ -11,9 +11,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -52,9 +55,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
+import java.time.Duration
+import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -71,6 +74,15 @@ private val previewSample by lazy {
     requireNotNull(SampleScenarios.build(SampleScenario.RUNNING_AND_PENDING))
 }
 
+private val ExpandedIslandShape = RoundedCornerShape(22.dp)
+private val IslandPureBlackGradient = Brush.verticalGradient(listOf(Color(0xFF0A0C10), Color(0xFF141820)))
+private val IslandPureBlackBorder = Color.White.copy(alpha = 0.14f)
+private val ExpandedIslandFill = Color(0xFF282C34)
+private val ExpandedIslandBorder = Color.White.copy(alpha = 0.10f)
+private val ExpandedIslandTitleInk = Color(0xFFF8FAFC)
+private val ExpandedIslandSubInk = Color(0xFF94A3B8)
+private val ExpandedIslandBodyInk = Color(0xFFD6DCE8)
+
 internal data class LiveUpdatePreviewState(
     val config: LiveUpdateConfig,
     val isSample: Boolean,
@@ -78,6 +90,9 @@ internal data class LiveUpdatePreviewState(
     val reduceMotion: Boolean,
     val powerSave: Boolean,
     val dismissed: Boolean,
+    val island: SuperIslandContent = buildSuperIslandContent(null, TransportState.DISCONNECTED),
+    val online: Boolean = true,
+    val referenceInstant: Instant? = null,
 ) {
     fun rotationKey(resumed: Boolean, pageVisible: Boolean, screenInteractive: Boolean) = LiveUpdatePreviewRotationKey(
         config, liveUpdateChipCategories(chips),
@@ -108,12 +123,27 @@ internal fun buildLiveUpdatePreviewState(
     powerSave: Boolean,
 ): LiveUpdatePreviewState {
     val config = session.config
+    val isSample = snapshot == null
     val source = snapshot ?: previewSample.received.snapshot
-    val sourceTransport = if (snapshot == null) previewSample.transport else transport
+    val sourceTransport = if (isSample) previewSample.transport else transport
     val chips = if (shouldPromoteLiveUpdate(config.trigger, source)) {
         buildLiveUpdateChips(source, sourceTransport, config.mode)
     } else emptyList()
-    return LiveUpdatePreviewState(config, snapshot == null, chips, reduceMotion, powerSave, session.dismissGeneration > 0)
+    val island = buildSuperIslandContent(source, sourceTransport, isSamplePreview = false)
+    val online = DisplayMapper.link(sourceTransport, source) == LinkHealth.ONLINE
+    val reference = DisplayMapper.instant(source.dataAsOf) ?: DisplayMapper.instant(source.generatedAt)
+    return LiveUpdatePreviewState(
+        config, isSample, chips, reduceMotion, powerSave, session.dismissGeneration > 0, island, online, reference,
+    )
+}
+
+internal fun formatPreviewStopwatch(stopwatchSince: Instant?, reference: Instant?): String {
+    if (stopwatchSince == null || reference == null || reference < stopwatchSince) return "00:05"
+    val totalSeconds = Duration.between(stopwatchSince, reference).seconds.coerceAtLeast(0L)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds) else "%02d:%02d".format(minutes, seconds)
 }
 
 internal data class LiveUpdatePreviewRotationKey(
@@ -142,9 +172,17 @@ internal fun LiveUpdatePreviewCard(
 ) {
     val received by runtime.store.current.collectAsStateWithLifecycle()
     val transport by runtime.connection.collectAsStateWithLifecycle()
+    val failureAcks by runtime.failureAcks.collectAsStateWithLifecycle()
+    val styleMode by runtime.appearance.liveUpdateStyleMode.collectAsStateWithLifecycle()
     val effect = LocalResolvedEffect.current
-    val state = remember(received, transport, session, effect.reduceMotion, signals.powerSaveMode) {
-        buildLiveUpdatePreviewState(received?.snapshot, transport, session, effect.reduceMotion, signals.powerSaveMode)
+    val effectiveSnapshot = remember(received, failureAcks) {
+        received?.snapshot?.let { runtime.applyFailureAcks(it, failureAcks) }
+    }
+    val effectiveSession = remember(session, styleMode) {
+        session.copy(config = session.config.copy(styleMode = styleMode))
+    }
+    val state = remember(effectiveSnapshot, transport, effectiveSession, effect.reduceMotion, signals.powerSaveMode) {
+        buildLiveUpdatePreviewState(effectiveSnapshot, transport, effectiveSession, effect.reduceMotion, signals.powerSaveMode)
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateAsState()
@@ -152,11 +190,7 @@ internal fun LiveUpdatePreviewCard(
     val resumed = lifecycleState == Lifecycle.State.RESUMED
     val canRotate = state.rotationKey(resumed = resumed, pageVisible = pageVisible && visible, screenInteractive = true).rotating
     val screenInteractive = rememberPreviewScreenInteractive(active = canRotate)
-    val rotationKey = state.rotationKey(
-        resumed = resumed,
-        pageVisible = pageVisible && visible,
-        screenInteractive = screenInteractive,
-    )
+    val rotationKey = state.rotationKey(resumed = resumed, pageVisible = pageVisible && visible, screenInteractive = screenInteractive)
     val tick = remember(lifecycle, rotationKey) { mutableIntStateOf(0) }
     LaunchedEffect(lifecycle, rotationKey) {
         if (rotationKey.rotating) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -167,21 +201,19 @@ internal fun LiveUpdatePreviewCard(
 
     val colors = LocalSoftGlassColors.current
     val slotShape = SoftGlassShapes.control
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(
+        Modifier.onVisibilityChanged(minDurationMs = 0, minFractionVisible = .5f) { visible = it },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Box(
             Modifier.fillMaxWidth()
-                .onVisibilityChanged(minDurationMs = 0, minFractionVisible = .5f) { visible = it }
                 .background(colors.textPrimary.copy(alpha = .045f), slotShape)
                 .border(1.dp, colors.dividerSubtle, slotShape)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PreviewCapsule(effect.useLightSurfaceTint) {
-                    val text = state.chipText(tick.intValue, rotating = rotationKey.rotating)
-                    RollingCapsuleText(text, animate = rotationKey.rotating)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PreviewCapsule {
+                    RollingCapsuleText(state.chipText(tick.intValue, rotating = rotationKey.rotating), rotationKey.rotating && !state.reduceMotion)
                 }
                 Text(
                     state.caption(tick.intValue), modifier = Modifier.weight(1f), color = colors.textSecondary,
@@ -192,11 +224,72 @@ internal fun LiveUpdatePreviewCard(
         }
         if (!state.dismissed && (state.reduceMotion || state.powerSave) && state.chips.size >= 2) {
             Text(
-                "轮播顺序：${state.chips.joinToString(" → ")}",
-                modifier = Modifier.padding(horizontal = 8.dp), color = colors.textSecondary,
-                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                "轮播顺序：${state.chips.joinToString(" → ")}", modifier = Modifier.padding(horizontal = 6.dp),
+                color = colors.textSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        PreviewExpandedIslandCard(state)
+    }
+}
+
+@Composable
+private fun PreviewExpandedIslandCard(state: LiveUpdatePreviewState) {
+    val island = state.island
+    val showMetric = state.config.styleMode == LiveUpdateStyleMode.METRIC_DASHBOARD && island.metric != null
+    Box(
+        Modifier.fillMaxWidth().background(ExpandedIslandFill, ExpandedIslandShape)
+            .border(1.dp, ExpandedIslandBorder, ExpandedIslandShape).padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+            PreviewIslandBrandBadge(island.brandSource, island.tone, state.online)
+            Column(Modifier.weight(1f).widthIn(max = 244.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AnimatedContent(
+                    targetState = showMetric,
+                    transitionSpec = {
+                        if (state.reduceMotion) EnterTransition.None togetherWith ExitTransition.None
+                        else (fadeIn(AgentMotionSprings.swapSpec()) togetherWith fadeOut(AgentMotionSprings.swapSpec()))
+                            .using(SizeTransform(clip = false) { _, _ -> AgentMotionSprings.selection() })
+                    },
+                    label = "超级岛展开模板切换",
+                ) { metricMode ->
+                    if (metricMode && island.metric != null) {
+                        val metric = island.metric
+                        val secVal = metric.secondaryStaticText ?: formatPreviewStopwatch(metric.stopwatchSince, state.referenceInstant)
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(island.metricTitle, color = ExpandedIslandTitleInk, style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Text(island.subText, color = ExpandedIslandSubInk, style = tabularStyle(MaterialTheme.typography.labelSmall),
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                PreviewMetricColumn("${metric.primaryLabel} (${metric.primaryUnit})", metric.primaryCount.toString(), Modifier.weight(1f))
+                                PreviewMetricColumn(metric.secondaryLabel, secVal, Modifier.weight(1.2f))
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(island.title, color = ExpandedIslandTitleInk, style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Text(island.subText, color = ExpandedIslandSubInk, style = tabularStyle(MaterialTheme.typography.labelSmall),
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Column(Modifier.padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                for (line in island.lines) {
+                                    Text(line, color = ExpandedIslandBodyInk, style = tabularStyle(MaterialTheme.typography.bodySmall),
+                                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewMetricColumn(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(label, color = ExpandedIslandSubInk, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, color = ExpandedIslandTitleInk, style = tabularStyle(MaterialTheme.typography.headlineSmall), fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -209,30 +302,19 @@ internal class DelayedRefCountedRegistration(
     private var activeCount = 0
     private var registered = false
     private val pendingUnregister = Runnable {
-        if (activeCount == 0 && registered) {
-            registered = false
-            unregister()
-        }
+        if (activeCount == 0 && registered) { registered = false; unregister() }
     }
-
-    val isRegistered: Boolean
-        get() = registered
+    val isRegistered: Boolean get() = registered
 
     fun acquire() {
-        activeCount += 1
-        cancelScheduled(pendingUnregister)
-        if (!registered) {
-            registered = true
-            register()
-        }
+        activeCount += 1; cancelScheduled(pendingUnregister)
+        if (!registered) { registered = true; register() }
     }
 
     fun release() {
         if (activeCount == 0) return
         activeCount -= 1
-        if (activeCount == 0 && registered) {
-            scheduleUnregister(pendingUnregister)
-        }
+        if (activeCount == 0 && registered) scheduleUnregister(pendingUnregister)
     }
 }
 
@@ -260,10 +342,7 @@ private object PreviewScreenInteractiveHub {
         },
         unregister = {
             val ctx = appContext ?: return@DelayedRefCountedRegistration
-            try {
-                ctx.unregisterReceiver(receiver)
-            } catch (_: IllegalArgumentException) {
-            }
+            try { ctx.unregisterReceiver(receiver) } catch (_: IllegalArgumentException) {}
         },
         scheduleUnregister = { task -> mainHandler.postDelayed(task, UNREGISTER_GRACE_MS) },
         cancelScheduled = { task -> mainHandler.removeCallbacks(task) },
@@ -272,18 +351,13 @@ private object PreviewScreenInteractiveHub {
     fun acquire(context: Context) {
         if (appContext == null) {
             val app = context.applicationContext ?: context
-            appContext = app
-            powerManager = app.getSystemService(PowerManager::class.java)
+            appContext = app; powerManager = app.getSystemService(PowerManager::class.java)
         }
         registration.acquire()
     }
 
-    fun release() {
-        registration.release()
-    }
-
-    val isInteractive: Boolean
-        get() = interactiveState.value
+    fun release() = registration.release()
+    val isInteractive: Boolean get() = interactiveState.value
 }
 
 @Composable
@@ -293,33 +367,21 @@ private fun rememberPreviewScreenInteractive(active: Boolean): Boolean {
         if (active) {
             PreviewScreenInteractiveHub.acquire(context)
             onDispose { PreviewScreenInteractiveHub.release() }
-        } else {
-            onDispose {}
-        }
+        } else onDispose {}
     }
     return if (active) PreviewScreenInteractiveHub.isInteractive else true
 }
 
 @Composable
-private fun PreviewCapsule(lightTint: Boolean, label: @Composable () -> Unit) {
-    val colors = LocalSoftGlassColors.current
+private fun PreviewCapsule(label: @Composable () -> Unit) {
     val shape = SoftGlassShapes.capsule
-    val dark = colors == darkColors
-    val top = if (dark) Color(0xFF20232A) else Color(0xFFFFFEFC)
-    val bottom = if (dark) Color(0xFF101216) else Color(0xFFF1F0ED)
-    val surface = if (lightTint) {
-        Modifier.background(remember(top, bottom) { Brush.verticalGradient(listOf(top, bottom)) }, shape)
-    } else Modifier.background(top, shape)
     Row(
-        surface.border(1.dp, colors.lowFxBorder, shape).heightIn(min = 28.dp)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Modifier.background(IslandPureBlackGradient, shape).border(1.dp, IslandPureBlackBorder, shape)
+            .heightIn(min = 28.dp).padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            painterResource(R.drawable.ic_agent_monitor), contentDescription = null,
-            modifier = Modifier.size(13.dp), tint = colors.textSecondary,
-        )
+        Icon(painterResource(R.drawable.ic_agent_monitor), contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
         label()
     }
 }
@@ -328,42 +390,27 @@ private fun PreviewCapsule(lightTint: Boolean, label: @Composable () -> Unit) {
 private fun RollingCapsuleText(label: String?, animate: Boolean) {
     val style = MaterialTheme.typography.labelMedium
     val density = LocalDensity.current
-    val labelWidth = with(density) { style.fontSize.toDp() * 6.5f }
+    val labelWidth = with(density) { style.fontSize.toDp() * 5.8f }
     val labelHeight = with(density) { style.lineHeight.toDp() }
     Box(
-        Modifier.width(labelWidth).height(labelHeight).clipToBounds()
-            .clearAndSetSemantics { text = AnnotatedString(label ?: "—") },
-        contentAlignment = Alignment.CenterStart,
+        Modifier.width(labelWidth).height(labelHeight).clipToBounds().clearAndSetSemantics { text = AnnotatedString(label ?: "—") },
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        if (!animate) {
-            CapsuleText(label)
-        } else {
+        if (!animate) CapsuleText(label) else {
             val travelPx = with(density) { 5.dp.toPx() }
             val blurStepPx = with(density) { 0.75.dp.toPx() }
-            val blurSteps = remember(blurStepPx) {
-                List(4) { step ->
-                    val radius = blurStepPx * step
-                    if (step == 0) null else BlurEffect(radius, radius)
-                }
-            }
+            val blurSteps = remember(blurStepPx) { List(4) { step -> if (step == 0) null else BlurEffect(blurStepPx * step, blurStepPx * step) } }
             AnimatedContent(
                 targetState = label,
                 transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(null) },
-                contentAlignment = Alignment.CenterStart,
+                contentAlignment = Alignment.CenterEnd,
                 label = "Capsule text",
             ) { currentLabel ->
-                val progress = transition.animateFloat(
-                    transitionSpec = { tween(180, easing = FastOutSlowInEasing) }, label = "Capsule text offset",
-                ) { state ->
-                    when (state) {
-                        EnterExitState.PreEnter -> 1f
-                        EnterExitState.Visible -> 0f
-                        EnterExitState.PostExit -> -1f
-                    }
+                val progress = transition.animateFloat(transitionSpec = { AgentMotionSprings.swapSpec() }, label = "Capsule text offset") { state ->
+                    when (state) { EnterExitState.PreEnter -> 1f; EnterExitState.Visible -> 0f; EnterExitState.PostExit -> -1f }
                 }
                 CapsuleText(currentLabel, Modifier.graphicsLayer {
-                    val offset = progress.value
-                    val magnitude = abs(offset)
+                    val offset = progress.value; val magnitude = abs(offset)
                     translationY = travelPx * offset
                     alpha = (1f - magnitude).coerceIn(0f, 1f)
                     renderEffect = blurSteps[(magnitude * 3).roundToInt().coerceIn(0, 3)]
@@ -375,28 +422,7 @@ private fun RollingCapsuleText(label: String?, animate: Boolean) {
 
 @Composable
 private fun CapsuleText(text: String?, modifier: Modifier = Modifier) {
-    val colors = LocalSoftGlassColors.current
     val baseStyle = MaterialTheme.typography.labelMedium
-    val style = remember(baseStyle) { tabularStyle(baseStyle) }
-    val annotated = remember(text, colors) {
-        val symbol = when {
-            text == null -> null
-            "待" in text -> "▲" to colors.attention
-            "失败" in text -> "✕" to colors.failed
-            "运行" in text -> "●" to colors.running
-            else -> null
-        }
-        buildAnnotatedString {
-            if (symbol != null) withStyle(SpanStyle(color = symbol.second)) { append(symbol.first + " ") }
-            append(text ?: "—")
-        }
-    }
-    Text(
-        annotated,
-        modifier = modifier,
-        color = colors.textPrimary,
-        style = style,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+    val style = remember(baseStyle) { tabularStyle(baseStyle).copy(fontWeight = FontWeight.SemiBold) }
+    Text(text ?: "—", modifier = modifier, color = Color.White, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
 }

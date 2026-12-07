@@ -93,7 +93,7 @@ internal fun MonitorWidgetContent(
             WidgetHeader(context, header, density, health, online, times, badge)
             if (showOverview && format == WidgetFormat.BOARD) {
                 Spacer(sectionGap)
-                WidgetOverview(context, status.snapshot, plan, size.width.value, status.fontScale, trayBgRes)
+                WidgetOverview(context, status.snapshot, status.isSample, plan, size.width.value, status.fontScale, trayBgRes)
             }
             if (tasks.emptyReason != WidgetEmptyReason.SPACE_LIMITED) {
                 Spacer(sectionGap)
@@ -103,7 +103,7 @@ internal fun MonitorWidgetContent(
             }
             if (showOverview && format == WidgetFormat.COMPACT) {
                 Spacer(sectionGap)
-                WidgetOverview(context, status.snapshot, plan, size.width.value, status.fontScale, trayBgRes)
+                WidgetOverview(context, status.snapshot, status.isSample, plan, size.width.value, status.fontScale, trayBgRes)
             }
             Spacer(GlanceModifier.defaultWeight())
         }
@@ -119,15 +119,21 @@ private data class WidgetMetric(
 
 @Composable
 private fun WidgetOverview(
-    context: Context, snapshot: MonitorSnapshot?, plan: WidgetLayoutPlan, widgetWidthDp: Float, fontScale: Float,
+    context: Context, snapshot: MonitorSnapshot?, isSample: Boolean, plan: WidgetLayoutPlan, widgetWidthDp: Float, fontScale: Float,
     trayBgRes: Int,
 ) {
     val (runningCount, failedCount, endedCount) = widgetOverviewCounts(snapshot)
     val deck = plan.overviewMode == OverviewMode.SEGMENTED_DECK
     val endedLabel = if (widgetWidthDp < 270f || fontScale > 1.15f) "结束" else "最近结束"
+    val singleFailureRunId = if (!isSample) resolveSingleUnreadFailureRunId(snapshot) else null
+    val failedRoute = when {
+        (failedCount ?: 0) <= 0 -> MonitorRoute.Overview
+        singleFailureRunId != null -> MonitorRoute.RunDetail(singleFailureRunId)
+        else -> MonitorRoute.Attention
+    }
     val metrics = listOf(
         WidgetMetric("运行", runningCount, R.color.running),
-        WidgetMetric("失败", failedCount, R.color.failed, if ((failedCount ?: 0) > 0) MonitorRoute.Attention else MonitorRoute.Overview),
+        WidgetMetric("失败", failedCount, R.color.failed, failedRoute),
         WidgetMetric(endedLabel, endedCount, R.color.ended),
     )
     val valueSize = if (deck) 14f else 12.5f

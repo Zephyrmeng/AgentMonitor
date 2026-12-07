@@ -1,6 +1,7 @@
 package dev.agentmonitor
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +26,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +53,7 @@ internal fun AttentionScreen(
     onOverview: () -> Unit,
     onDiagnostics: () -> Unit,
     onRun: (runId: String, requestKey: String?) -> Unit,
+    onAcknowledgeAllFailures: (() -> Unit)? = null,
     onScrollCompactChange: (Boolean) -> Unit = {},
 ) {
     val reduceMotion = LocalResolvedEffect.current.reduceMotion
@@ -87,11 +91,17 @@ internal fun AttentionScreen(
             }
             items(presented, key = AttentionRow::renderKey, contentType = { it::class }) { row ->
                 when (row) {
-                    is AttentionRow.Header -> AttentionSectionHeader(
-                        state = row.state,
-                        title = row.title,
-                        count = sectionCounts[row.state] ?: 0,
-                    )
+                    is AttentionRow.Header -> {
+                        val count = sectionCounts[row.state] ?: 0
+                        AttentionSectionHeader(
+                            state = row.state,
+                            title = row.title,
+                            count = count,
+                            onAcknowledgeAll = if (row.state == WorkState.FAILED && count >= 2) {
+                                onAcknowledgeAllFailures
+                            } else null,
+                        )
+                    }
                     is AttentionRow.Entry -> {
                         val entry = row.entry
                         val urgentTime = remember(entry, snapshot?.dataAsOf) {
@@ -100,7 +110,7 @@ internal fun AttentionScreen(
                         val errorText = remember(entry.run) { attentionErrorBoxText(entry.run) }
                         val modifier = if (reduceMotion) Modifier else Modifier.animateItem(
                             placementSpec = reflowSpec,
-                            fadeOutSpec = null,
+                            fadeOutSpec = AgentMotionSprings.dismissOutSpec(),
                         )
                         AttentionCard(
                             run = entry.run,
@@ -142,8 +152,14 @@ internal fun AttentionScreen(
 }
 
 @Composable
-private fun AttentionSectionHeader(state: WorkState, title: String, count: Int) {
+private fun AttentionSectionHeader(
+    state: WorkState,
+    title: String,
+    count: Int,
+    onAcknowledgeAll: (() -> Unit)? = null,
+) {
     val colors = LocalSoftGlassColors.current
+    val tint = LocalResolvedEffect.current.useLightSurfaceTint
     val dotColor = if (state == WorkState.FAILED) colors.failed else colors.attention
     Row(
         Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
@@ -163,12 +179,39 @@ private fun AttentionSectionHeader(state: WorkState, title: String, count: Int) 
                 fontWeight = FontWeight.Bold,
             )
         }
-        Text(
-            "$count 项",
-            color = colors.textTertiary,
-            style = tabularStyle(MaterialTheme.typography.labelMedium),
-            fontWeight = FontWeight.SemiBold,
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "$count 项",
+                color = colors.textTertiary,
+                style = tabularStyle(MaterialTheme.typography.labelMedium),
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (onAcknowledgeAll != null) {
+                val fill = if (tint) colors.textPrimary.copy(alpha = 0.06f) else colors.staleSoft
+                val borderMod = if (tint) Modifier else Modifier.border(1.dp, colors.lowFxBorder, SoftGlassShapes.capsule)
+                Box(
+                    Modifier
+                        .heightIn(min = 32.dp)
+                        .springPress(onClick = onAcknowledgeAll)
+                        .background(fill, SoftGlassShapes.capsule)
+                        .then(borderMod)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .semantics { contentDescription = "将全部 $count 项失败标记为已读" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "全部已读",
+                        color = colors.accentPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 

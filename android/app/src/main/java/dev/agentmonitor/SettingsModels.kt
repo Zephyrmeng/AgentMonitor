@@ -4,10 +4,14 @@ internal fun statusRotationSelected(trigger: LiveUpdateTrigger, mode: LiveUpdate
     trigger != LiveUpdateTrigger.OFF && mode == LiveUpdateTextMode.ROTATE_SUMMARY
 
 internal fun statusDisplaySummary(
-    trigger: LiveUpdateTrigger, mode: LiveUpdateTextMode, interval: LiveUpdateRotateInterval,
+    trigger: LiveUpdateTrigger,
+    mode: LiveUpdateTextMode,
+    interval: LiveUpdateRotateInterval,
+    styleMode: LiveUpdateStyleMode? = null,
 ): String {
     val rotation = if (statusRotationSelected(trigger, mode)) "轮播" else "轮播预设"
-    return "当前：${mode.label} · $rotation ${interval.label}"
+    val stylePrefix = styleMode?.let { "${it.label} · " }.orEmpty()
+    return "当前：$stylePrefix${mode.label} · $rotation ${interval.label}"
 }
 
 internal fun resolvedEffectSummary(effect: ResolvedEffect): String {

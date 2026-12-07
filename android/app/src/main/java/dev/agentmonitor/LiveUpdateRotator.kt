@@ -4,9 +4,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal data class LiveUpdateConfig(
-    val trigger: LiveUpdateTrigger = LiveUpdateTrigger.ALWAYS,
+    val trigger: LiveUpdateTrigger = LiveUpdateTrigger.ACTIVE_OR_ATTENTION,
     val mode: LiveUpdateTextMode = LiveUpdateTextMode.ROTATE_SUMMARY,
     val rotateInterval: LiveUpdateRotateInterval = LiveUpdateRotateInterval.FIVE_SECONDS,
+    val styleMode: LiveUpdateStyleMode = LiveUpdateStyleMode.COMPACT_LIST,
 )
 
 internal data class LiveUpdateSessionState(
@@ -102,14 +103,40 @@ internal fun buildLiveUpdateChips(
     return if (mode == LiveUpdateTextMode.ROTATE_SUMMARY) segments else segments.take(1)
 }
 
+internal fun liveUpdateSourceCode(source: Source): String = when (source) {
+    Source.ANTIGRAVITY -> "AG"
+    Source.CODEX_CLI, Source.CODEX_DESKTOP -> "CX"
+    Source.CLAUDE_CODE -> "CC"
+    Source.WORKBUDDY -> "WB"
+    Source.KIMI_CODE -> "KM"
+    Source.ZCODE -> "ZC"
+    Source.QWEN_CODE -> "QW"
+    Source.QODER -> "QD"
+    Source.UNKNOWN -> "AI"
+}
+
+internal fun compactActivityChipWord(activity: ActivityKind?): String? = when (activity) {
+    ActivityKind.THINKING -> "思考"
+    ActivityKind.READING -> "阅读"
+    ActivityKind.SEARCHING -> "检索"
+    ActivityKind.EDITING -> "编辑"
+    ActivityKind.EXECUTING -> "执行"
+    ActivityKind.TESTING -> "测试"
+    ActivityKind.BROWSING -> "浏览"
+    ActivityKind.DELEGATING -> "委派"
+    null -> null
+}
+
 private fun focusLabel(snapshot: MonitorSnapshot, items: List<PendingItem>): String? {
     val (pending, running, failed) = snapshot.summary
     if (snapshot.runs.count { it.workState == WorkState.RUNNING } != running ||
         snapshot.runs.count { it.workState == WorkState.FAILED } != failed
     ) return null
     val (run, label) = when {
-        running == 1 && pending == 0 && failed == 0 && items.isEmpty() ->
-            snapshot.runs.singleOrNull { it.workState == WorkState.RUNNING } to "运行"
+        running == 1 && pending == 0 && failed == 0 && items.isEmpty() -> {
+            val single = snapshot.runs.singleOrNull { it.workState == WorkState.RUNNING }
+            single to (compactActivityChipWord(single?.activity) ?: "运行")
+        }
         running == 0 && pending == 0 && failed == 1 && items.isEmpty() ->
             snapshot.runs.singleOrNull { it.workState == WorkState.FAILED } to "失败"
         running == 0 && pending == 1 && failed == 0 && items.size == 1 -> {
@@ -124,7 +151,7 @@ private fun focusLabel(snapshot: MonitorSnapshot, items: List<PendingItem>): Str
         else -> return null
     }
     if (run == null) return null
-    val source = if (run.source == Source.ANTIGRAVITY) "AG" else "CX"
+    val source = liveUpdateSourceCode(run.source)
     return "$source $label"
 }
 

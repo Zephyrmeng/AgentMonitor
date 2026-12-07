@@ -32,7 +32,11 @@ internal fun detailExplanation(
         val turn = if (it.turnId == run.turnId) "本回合" else "其他回合"
         val observed = compactObservedTime(it.observedAt, today, zoneId)
         "${turn}工具报错 · ${DisplayMapper.error(it.errorCode)} · $observed"
-    } ?: if (run.workState == WorkState.FAILED) "未上报具体失败原因" else null
+    } ?: if (run.workState == WorkState.FAILED) {
+        run.failureReason?.let {
+            "失败原因 · ${DisplayMapper.failureReason(it)} · ${compactObservedTime(run.stateObservedAt, today, zoneId)}"
+        } ?: "未上报具体失败原因"
+    } else null
     val runWaiting = run.workState == WorkState.APPROVAL_REQUESTED || run.workState == WorkState.AWAITING_REPLY
     val status = if (pending != null) {
         val base = when (pending.workState) {
@@ -146,6 +150,7 @@ internal fun timelineEventTone(type: EventType): V3Tone = when (type) {
 internal fun timelineEventSubtitle(event: MonitorEvent, isReplay: Boolean = event.isReplay): String? {
     val parts = buildList {
         event.payload.errorCode?.let { add("错误码：${DisplayMapper.error(it)}") }
+        event.payload.failureReason?.let { add("失败原因：${DisplayMapper.failureReason(it)}") }
         val payload = event.payload as? RunPayload
         if (payload != null) {
             add(DisplayMapper.source(payload.source))

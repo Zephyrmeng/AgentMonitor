@@ -89,7 +89,13 @@ internal fun planMini2x1(
     }
     val hasUrgent = counts.pending > 0 || counts.failed > 0 ||
         groups.any { it.attentionCount > 0 || it.failedCount > 0 } || snapshot.hasUnpairedWaitingRuns()
-    val cardRoute = if (!status.isSample) MonitorRoute.StatusSmart else if (hasUrgent) MonitorRoute.Attention else MonitorRoute.Overview
+    val singleFailureRunId = if (!status.isSample) resolveSingleUnreadFailureRunId(snapshot) else null
+    val cardRoute = when {
+        singleFailureRunId != null -> MonitorRoute.RunDetail(singleFailureRunId)
+        !status.isSample -> MonitorRoute.StatusSmart
+        hasUrgent -> MonitorRoute.Attention
+        else -> MonitorRoute.Overview
+    }
     return Mini2x1UiState(
         bg, slides, alertPin, cardRoute, slides.size >= 2 && metrics.allowAutoFlip,
         normalizeSlideOffset(displayIndexOffset, slides.size),

@@ -31,10 +31,15 @@ class LiveUpdatePreviewTest {
         assertEquals("实时 · 1/2", active.caption(0))
         assertEquals("实时 · 2/2", active.caption(1))
 
-        val empty = preview(idle)
-        assertFalse(empty.isSample)
-        assertEquals(listOf("空闲"), empty.chips)
-        assertEquals("实时 · 1/1", empty.caption(0))
+        val emptyDefault = preview(idle)
+        assertFalse(emptyDefault.isSample)
+        assertTrue(emptyDefault.chips.isEmpty())
+        assertEquals("当前状态不触发", emptyDefault.caption(0))
+
+        val emptyAlways = preview(idle, LiveUpdateConfig(trigger = LiveUpdateTrigger.ALWAYS))
+        assertFalse(emptyAlways.isSample)
+        assertEquals(listOf("空闲"), emptyAlways.chips)
+        assertEquals("实时 · 1/1", emptyAlways.caption(0))
 
         val cached = preview(live, transport = TransportState.DISCONNECTED)
         assertFalse(cached.isSample)
@@ -192,11 +197,97 @@ class LiveUpdatePreviewTest {
 
     @Test
     fun singleChipAndFixedTextModesStayOnTheFirstFrame() = runBlocking {
-        assertStatic(preview(idle), "空闲", "实时 · 1/1")
+        assertStatic(preview(idle, LiveUpdateConfig(trigger = LiveUpdateTrigger.ALWAYS)), "空闲", "实时 · 1/1")
         for (mode in listOf(LiveUpdateTextMode.TOP_PRIORITY_COUNT, LiveUpdateTextMode.FOCUS_LABEL)) {
             val fixed = preview(live, LiveUpdateConfig(mode = mode))
             assertStatic(fixed, "待批 1", "实时 · 1/1")
         }
+    }
+
+    @Test
+    fun expandedIslandPreviewPopulatesZeroWrapLinesAndStopwatchFormatting() {
+        val state = preview(null, LiveUpdateConfig(styleMode = LiveUpdateStyleMode.METRIC_DASHBOARD))
+        assertTrue(state.island.lines.all { islandDisplayWidth(it) <= ISLAND_LINE_MAX_UNITS })
+        val t0 = java.time.Instant.parse("2026-12-07T04:00:00Z")
+        assertEquals("00:25", formatPreviewStopwatch(t0, t0.plusSeconds(25)))
+        assertEquals("1:02:03", formatPreviewStopwatch(t0, t0.plusSeconds(3723)))
+        assertEquals("00:05", formatPreviewStopwatch(null, t0))
+    }
+
+    @Test
+    fun newPreferencesPersistAndPreviewTransitionsNeverWriteSettings() {
+        val values = mutableMapOf("widget_backdrop_style" to "unknown", "widget_show_counts" to "invalid")
+        val store = object : AppearanceKeyValueStore {
+            override fun read(key: String) = values[key]
+            override fun write(key: String, value: String) { values[key] = value }
+        }
+        var widgets = 0; var statuses = 0
+        fun start() = AppearanceController(AppearancePreferences(store), { widgets++ }, {}, { statuses++ })
+        listOf("translucent", "clear", "unknown").forEach { key ->
+            values["widget_backdrop_style"] = key; assertEquals(WidgetBackdropStyle.PURE_WHITE, start().widgetBackdropStyle.value)
+        }
+        val controller = start()
+        assertEquals(WidgetBackdropStyle.PURE_WHITE, controller.widgetBackdropStyle.value); assertTrue(controller.widgetShowCounts.value)
+        assertEquals(OutcomeAlertLevel.SILENT, controller.turnEndedAlertLevel.value)
+        assertEquals(OutcomeAlertLevel.SILENT, controller.taskCompletedAlertLevel.value)
+        assertEquals(LiveUpdateTrigger.ACTIVE_OR_ATTENTION, controller.liveUpdateTrigger.value)
+        assertEquals(LiveUpdateTextMode.ROTATE_SUMMARY, controller.liveUpdateTextMode.value)
+        assertEquals(LiveUpdateRotateInterval.FIVE_SECONDS, controller.liveUpdateRotateInterval.value)
+        assertEquals(LiveUpdateStyleMode.COMPACT_LIST, controller.liveUpdateStyleMode.value)
+        assertEquals(LiveUpdateRotateInterval.FIVE_SECONDS, LiveUpdateRotateInterval.fromPref("unknown"))
+        LiveUpdateRotateInterval.entries.forEach { assertEquals(it, LiveUpdateRotateInterval.fromPref(it.prefValue)) }
+        controller.setSampleScenario(SampleScenario.RUNNING_ONLY)
+        val before = widgets
+        controller.setWidgetBackdropStyle(WidgetBackdropStyle.PURE_WHITE)
+        controller.setWidgetShowCounts(false)
+        controller.setTurnEndedAlertLevel(OutcomeAlertLevel.HIGH)
+        controller.setTaskCompletedAlertLevel(OutcomeAlertLevel.OFF)
+        controller.setLiveUpdateTrigger(LiveUpdateTrigger.ATTENTION_ONLY)
+        controller.setLiveUpdateTextMode(LiveUpdateTextMode.FOCUS_LABEL)
+        controller.setLiveUpdateRotateInterval(LiveUpdateRotateInterval.THREE_SECONDS)
+        controller.setLiveUpdateStyleMode(LiveUpdateStyleMode.METRIC_DASHBOARD)
+        assertEquals(before + 2, widgets)
+        assertEquals(4, statuses)
+        val saved = mapOf("widget_backdrop_style" to "pure_white", "widget_show_counts" to "false",
+            "alert_turn_ended" to "high", "alert_task_completed" to "off",
+            "live_update_trigger" to "attention", "live_update_text_mode" to "focus",
+            "live_update_rotate_interval" to "3s", "live_update_style_mode" to "metric_dashboard")
+        assertEquals(saved, values)
+        controller.setOverviewThemeMode(ThemeMode.DARK, expectedSampleActive = true)
+        controller.setSampleScenario(SampleScenario.STALE_OFFLINE)
+        controller.setActive(true)
+        assertEquals(saved, values)
+        for (state in listOf(controller, start())) {
+            assertNull(state.sampleBundle.value)
+            assertEquals(WidgetBackdropStyle.PURE_WHITE, state.widgetBackdropStyle.value)
+            assertFalse(state.widgetShowCounts.value)
+            assertEquals(OutcomeAlertLevel.HIGH, state.turnEndedAlertLevel.value)
+            assertEquals(OutcomeAlertLevel.OFF, state.taskCompletedAlertLevel.value)
+            assertEquals(LiveUpdateTrigger.ATTENTION_ONLY, state.liveUpdateTrigger.value)
+            assertEquals(LiveUpdateTextMode.FOCUS_LABEL, state.liveUpdateTextMode.value)
+            assertEquals(LiveUpdateRotateInterval.THREE_SECONDS, state.liveUpdateRotateInterval.value)
+            assertEquals(LiveUpdateStyleMode.METRIC_DASHBOARD, state.liveUpdateStyleMode.value)
+        }
+    }
+
+    @Test
+    fun runAlertTrackerAndMetricGatePreserveApprovalAlertsWhileClearingFailures() {
+        val tracker = RunAlertTracker(maxTags = 4)
+        tracker.record("run-a", "scope:ev-fail-1", EventType.RUN_FAILED)
+        tracker.record("run-a", "scope:ev-approval", EventType.APPROVAL_REQUESTED)
+        tracker.record("run-b", "scope:ev-turn-fail", EventType.TURN_FAILED)
+        tracker.record("run-c", "scope:ev-stop-fail", EventType.STOP_FAILURE)
+        assertEquals(setOf("scope:ev-fail-1", "scope:ev-turn-fail"), tracker.removeFailureAlerts(listOf("run-a", "run-b")))
+        assertEquals(setOf("scope:ev-approval"), tracker.removeRun("run-a"))
+        assertEquals(emptySet<String>(), tracker.removeRun("run-a"))
+        assertEquals(setOf("scope:ev-stop-fail"), tracker.removeRun("run-c"))
+
+        val spec = IslandMetricSpec("运行中", 3, "项", "本状态持续", secondaryStaticText = "01:20")
+        assertFalse(shouldUseMetricDashboardStyle(36, true, LiveUpdateStyleMode.METRIC_DASHBOARD, spec))
+        assertFalse(shouldUseMetricDashboardStyle(37, false, LiveUpdateStyleMode.METRIC_DASHBOARD, spec))
+        assertFalse(shouldUseMetricDashboardStyle(37, true, LiveUpdateStyleMode.COMPACT_LIST, spec))
+        assertFalse(shouldUseMetricDashboardStyle(37, true, LiveUpdateStyleMode.METRIC_DASHBOARD, null))
+        assertTrue(shouldUseMetricDashboardStyle(37, true, LiveUpdateStyleMode.METRIC_DASHBOARD, spec))
     }
 
     @Test

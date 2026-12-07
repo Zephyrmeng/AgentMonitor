@@ -137,17 +137,29 @@ class LiveUpdateTest {
     fun focusRequiresMatchingDetailAndIgnoresEndedHistory() {
         fun focus(snapshot: MonitorSnapshot) =
             buildLiveUpdateChips(snapshot, TransportState.CONNECTED, LiveUpdateTextMode.FOCUS_LABEL).single()
+        val expectedCodes = mapOf(
+            Source.ANTIGRAVITY to "AG", Source.CODEX_CLI to "CX", Source.CODEX_DESKTOP to "CX",
+            Source.CLAUDE_CODE to "CC", Source.WORKBUDDY to "WB", Source.KIMI_CODE to "KM",
+            Source.ZCODE to "ZC", Source.QWEN_CODE to "QW", Source.QODER to "QD", Source.UNKNOWN to "AI",
+        )
         val history = mixed.runs.filter { it.workState == WorkState.COMPLETED || it.workState == WorkState.TURN_ENDED }
         for (source in Source.entries) {
-            val prefix = if (source == Source.ANTIGRAVITY) "AG" else "CX"
+            val prefix = expectedCodes.getValue(source)
+            assertEquals(prefix, liveUpdateSourceCode(source))
             for ((state, label) in listOf(WorkState.RUNNING to "运行", WorkState.FAILED to "失败",
                 WorkState.AWAITING_REPLY to "待答", WorkState.APPROVAL_REQUESTED to "待批")) {
-                val run = mixed.runs.single { it.workState == state }.copy(source = source)
+                val run = mixed.runs.single { it.workState == state }.copy(source = source, activity = null)
                 val items = mixed.pendingItems.filter { it.runId == run.runId }
                 val summary = MonitorSummary(items.size, if (state == WorkState.RUNNING) 1 else 0,
                     if (state == WorkState.FAILED) 1 else 0, history.size, history.size + 1)
                 val single = mixed.copy(summary = summary, pendingItems = items, runs = history + run)
                 assertEquals("$prefix $label", focus(single))
+                if (state == WorkState.RUNNING) {
+                    val activeRun = run.copy(activity = ActivityKind.EDITING)
+                    val activeSingle = single.copy(runs = history + activeRun)
+                    assertEquals("$prefix 编辑", focus(activeSingle))
+                    assertTrue(islandDisplayWidth(focus(activeSingle)) <= 7)
+                }
                 assertEquals("$label 1", focus(single.copy(runs = history)))
                 if (items.isEmpty()) {
                     assertEquals("$label 2", focus(single.copy(runs = single.runs + run.copy(runId = "second"))))
@@ -441,59 +453,6 @@ class LiveUpdateTest {
                 }
                 assertEquals("$type / $turn / $task", expected, alertChannel(type, turn, task))
             }
-        }
-    }
-
-    @Test
-    fun newPreferencesPersistAndPreviewTransitionsNeverWriteSettings() {
-        val values = mutableMapOf("widget_backdrop_style" to "unknown", "widget_show_counts" to "invalid")
-        val store = object : AppearanceKeyValueStore {
-            override fun read(key: String) = values[key]
-            override fun write(key: String, value: String) { values[key] = value }
-        }
-        var widgets = 0; var statuses = 0
-        fun start() = AppearanceController(AppearancePreferences(store), { widgets++ }, {}, { statuses++ })
-        listOf("translucent", "clear", "unknown").forEach { key ->
-            values["widget_backdrop_style"] = key; assertEquals(WidgetBackdropStyle.PURE_WHITE, start().widgetBackdropStyle.value)
-        }
-        val controller = start()
-        assertEquals(WidgetBackdropStyle.PURE_WHITE, controller.widgetBackdropStyle.value); assertTrue(controller.widgetShowCounts.value)
-        assertEquals(OutcomeAlertLevel.SILENT, controller.turnEndedAlertLevel.value)
-        assertEquals(OutcomeAlertLevel.SILENT, controller.taskCompletedAlertLevel.value)
-        assertEquals(LiveUpdateTrigger.ALWAYS, controller.liveUpdateTrigger.value)
-        assertEquals(LiveUpdateTextMode.ROTATE_SUMMARY, controller.liveUpdateTextMode.value)
-        assertEquals(LiveUpdateRotateInterval.FIVE_SECONDS, controller.liveUpdateRotateInterval.value)
-        assertEquals(LiveUpdateRotateInterval.FIVE_SECONDS, LiveUpdateRotateInterval.fromPref("unknown"))
-        LiveUpdateRotateInterval.entries.forEach { assertEquals(it, LiveUpdateRotateInterval.fromPref(it.prefValue)) }
-        controller.setSampleScenario(SampleScenario.RUNNING_ONLY)
-        val before = widgets
-        controller.setWidgetBackdropStyle(WidgetBackdropStyle.PURE_WHITE)
-        controller.setWidgetShowCounts(false)
-        controller.setTurnEndedAlertLevel(OutcomeAlertLevel.HIGH)
-        controller.setTaskCompletedAlertLevel(OutcomeAlertLevel.OFF)
-        controller.setLiveUpdateTrigger(LiveUpdateTrigger.ATTENTION_ONLY)
-        controller.setLiveUpdateTextMode(LiveUpdateTextMode.FOCUS_LABEL)
-        controller.setLiveUpdateRotateInterval(LiveUpdateRotateInterval.THREE_SECONDS)
-        assertEquals(before + 2, widgets)
-        assertEquals(3, statuses)
-        val saved = mapOf("widget_backdrop_style" to "pure_white", "widget_show_counts" to "false",
-            "alert_turn_ended" to "high", "alert_task_completed" to "off",
-            "live_update_trigger" to "attention", "live_update_text_mode" to "focus",
-            "live_update_rotate_interval" to "3s")
-        assertEquals(saved, values)
-        controller.setOverviewThemeMode(ThemeMode.DARK, expectedSampleActive = true)
-        controller.setSampleScenario(SampleScenario.STALE_OFFLINE)
-        controller.setActive(true)
-        assertEquals(saved, values)
-        for (state in listOf(controller, start())) {
-            assertNull(state.sampleBundle.value)
-            assertEquals(WidgetBackdropStyle.PURE_WHITE, state.widgetBackdropStyle.value)
-            assertFalse(state.widgetShowCounts.value)
-            assertEquals(OutcomeAlertLevel.HIGH, state.turnEndedAlertLevel.value)
-            assertEquals(OutcomeAlertLevel.OFF, state.taskCompletedAlertLevel.value)
-            assertEquals(LiveUpdateTrigger.ATTENTION_ONLY, state.liveUpdateTrigger.value)
-            assertEquals(LiveUpdateTextMode.FOCUS_LABEL, state.liveUpdateTextMode.value)
-            assertEquals(LiveUpdateRotateInterval.THREE_SECONDS, state.liveUpdateRotateInterval.value)
         }
     }
 }

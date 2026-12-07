@@ -13,11 +13,82 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 internal enum class StatusNotificationTone(val accentColor: Int, val symbolColor: Int) {
-    ATTENTION(0xFFF59E0B.toInt(), 0xFFFBBF24.toInt()),
-    FAILED(0xFFEF4444.toInt(), 0xFFF87171.toInt()),
-    RUNNING(0xFF3B82F6.toInt(), 0xFF60A5FA.toInt()),
-    IDLE(0xFF22C55E.toInt(), 0xFF4ADE80.toInt()),
-    MUTED(0xFF64748B.toInt(), 0xFF94A3B8.toInt()),
+    ATTENTION(0xFFFBBF24.toInt(), 0xFFFBBF24.toInt()),
+    FAILED(0xFFFCA5A5.toInt(), 0xFFF87171.toInt()),
+    RUNNING(0xFF60A5FA.toInt(), 0xFF60A5FA.toInt()),
+    IDLE(0xFF4ADE80.toInt(), 0xFF4ADE80.toInt()),
+    MUTED(0xFF94A3B8.toInt(), 0xFF94A3B8.toInt()),
+}
+
+internal const val ISLAND_LINE_MAX_UNITS = 30
+
+internal fun codePointDisplayUnits(cp: Int): Int = when {
+    Character.getType(cp) == Character.FORMAT.toInt() ||
+        Character.getType(cp) == Character.NON_SPACING_MARK.toInt() ||
+        cp == 0xFE0F || cp == 0xFE0E || cp == 0x200D -> 0
+    cp in 0x20..0x7E || cp == 0x00B7 || cp == 0x2026 -> 1
+    cp >= 0x1100 -> 2
+    else -> 1
+}
+
+internal fun islandDisplayWidth(text: String): Int {
+    var units = 0
+    var index = 0
+    while (index < text.length) {
+        val cp = text.codePointAt(index)
+        units += codePointDisplayUnits(cp)
+        index += Character.charCount(cp)
+    }
+    return units
+}
+
+internal fun truncateToIslandWidth(text: String, maxUnits: Int = ISLAND_LINE_MAX_UNITS): String {
+    if (maxUnits <= 0) return ""
+    if (islandDisplayWidth(text) <= maxUnits) return text
+    if (maxUnits == 1) return "…"
+    val limit = maxUnits - 1
+    var used = 0
+    var index = 0
+    var safeEnd = 0
+    while (index < text.length) {
+        val cp = text.codePointAt(index)
+        val cpWidth = codePointDisplayUnits(cp)
+        if (used + cpWidth > limit) break
+        used += cpWidth
+        index += Character.charCount(cp)
+        // Include trailing zero-width combining marks belonging to this cluster, but stop before ZWJ.
+        while (index < text.length) {
+            val nextCp = text.codePointAt(index)
+            if (nextCp == 0x200D || codePointDisplayUnits(nextCp) > 0) break
+            index += Character.charCount(nextCp)
+        }
+        if (cp != 0x200D) safeEnd = index
+    }
+    return text.substring(0, safeEnd).trimEnd(' ', '·') + "…"
+}
+
+@Immutable
+internal data class IslandMetricSpec(
+    val primaryLabel: String,
+    val primaryCount: Int,
+    val primaryUnit: String = "项",
+    val secondaryLabel: String,
+    val stopwatchSince: Instant? = null,
+    val secondaryStaticText: String? = null,
+)
+
+@Immutable
+internal data class SuperIslandContent(
+    val title: String,
+    val metricTitle: String,
+    val subText: String,
+    val tone: StatusNotificationTone,
+    val brandSource: Source?,
+    val lines: List<String>,
+    val metric: IslandMetricSpec? = null,
+) {
+    val compactText: String get() = lines.firstOrNull().orEmpty()
+    val expandedText: String get() = lines.joinToString("\n")
 }
 
 @Immutable
@@ -333,6 +404,9 @@ internal data class StatusRenderSignature(
     val isSamplePreview: Boolean = false,
     val sampleGeneration: Long = 0L,
     val canPostPromoted: Boolean = false,
+    val islandContent: SuperIslandContent? = null,
+    val styleMode: LiveUpdateStyleMode = LiveUpdateStyleMode.COMPACT_LIST,
+    val tapRouteOverride: MonitorRoute? = null,
 )
 
 internal data class StatusPublishResult(val active: Boolean, val notified: Boolean)

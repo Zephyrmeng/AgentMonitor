@@ -228,9 +228,24 @@ internal fun PrimaryTabContent(tab: Tab, reduceMotion: Boolean, content: @Compos
 }
 
 @Composable
+internal fun AcknowledgeDetailFailureEffect(
+    runtime: MonitorRuntime,
+    page: MonitorPage,
+    rawSnapshot: MonitorSnapshot?,
+    scenario: SampleScenario,
+) {
+    val detailRunId = (page as? MonitorPage.Detail)?.visit?.id ?: return
+    val run = rawSnapshot?.runs?.firstOrNull { it.runId == detailRunId }
+    LaunchedEffect(detailRunId, run?.turnId, run?.stateObservedAt, rawSnapshot?.authorityId, scenario) {
+        if (run != null) runtime.acknowledgeFailure(run, rawSnapshot, scenario)
+    }
+}
+
+@Composable
 internal fun OverviewRouteHost(
     runtime: MonitorRuntime,
     received: ReceivedSnapshot?,
+    effectiveSnapshot: MonitorSnapshot?,
     transport: TransportState,
     contentPadding: PaddingValues,
     scenario: SampleScenario,
@@ -270,6 +285,7 @@ internal fun OverviewRouteHost(
 
     OverviewScreen(
         received = received,
+        effectiveSnapshot = effectiveSnapshot,
         transport = transport,
         contentPadding = contentPadding,
         sampleScenario = scenario,

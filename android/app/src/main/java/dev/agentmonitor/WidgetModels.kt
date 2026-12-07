@@ -121,9 +121,14 @@ private fun buildWidgetStatus(
     sample: SampleBundle?, current: ReceivedSnapshot?, transport: TransportState, phase: ConnectionPhase,
     mode: EffectMode, style: WidgetBackdropStyle, showCounts: Boolean, signals: WidgetSystemSignals, fontScale: Float,
     forcedBackdrop: WidgetBackdropStyle? = null,
+    acks: FailureAckState = FailureAckState(),
+    activeProfileId: String? = null,
 ): WidgetStatus {
     val display = sample.display(current, transport)
-    val snapshot = display.received?.snapshot
+    val rawSnapshot = display.received?.snapshot
+    val scenario = sample?.scenario ?: SampleScenario.NONE
+    val scope = failureAckScope(rawSnapshot?.authorityId, activeProfileId, scenario)
+    val snapshot = rawSnapshot?.let { applyFailureAcksToSnapshot(it, acks.acksFor(scope)) }
     val effectiveStyle = forcedBackdrop ?: WidgetBackdropStyle.PURE_WHITE
     val surface = resolveWidgetBackground(mode, signals)
     return WidgetStatus(
@@ -140,6 +145,7 @@ internal fun readWidgetStatus(context: Context, forcedBackdrop: WidgetBackdropSt
         monitor.appearance.sampleBundle.value, monitor.store.current.value, monitor.connection.value,
         monitor.phase.value, monitor.appearance.effectiveEffectMode.value, monitor.appearance.widgetBackdropStyle.value,
         monitor.appearance.widgetShowCounts.value, signals, context.resources.configuration.fontScale, forcedBackdrop,
+        monitor.failureAcks.value, monitor.profiles.value.activeProfileId,
     )
 }
 
@@ -154,12 +160,14 @@ internal fun widgetStatus(context: Context, forcedBackdrop: WidgetBackdropStyle?
     val style by monitor.appearance.widgetBackdropStyle.collectAsState()
     val showCounts by monitor.appearance.widgetShowCounts.collectAsState()
     val version by monitor.widgetRefreshVersion.collectAsState()
+    val acks by monitor.failureAcks.collectAsState()
+    val profiles by monitor.profiles.collectAsState()
     val signals = remember(context, version) {
         readWidgetSystemSignals(context, lastKnownCrossWindowBlur = monitor.lastKnownCrossWindowBlur.value)
     }
     return buildWidgetStatus(
         sample, current, transport, phase, mode, style, showCounts, signals,
-        context.resources.configuration.fontScale, forcedBackdrop,
+        context.resources.configuration.fontScale, forcedBackdrop, acks, profiles.activeProfileId,
     )
 }
 
