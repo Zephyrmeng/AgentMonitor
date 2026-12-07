@@ -135,13 +135,18 @@ def test_heartbeat_both_ingress_paths_and_clock_health_without_work_reset():
         post(client, sample(1, "run.started"))
         initial = client.get("/healthz", headers=VIEWER).json()
         assert initial["link_health"] == "unsynced" and initial["mac_last_seen_at"] is None
-        hb = heartbeat(1)
         with client.websocket_connect("/ws/v1/stream", headers=VIEWER) as ws:
             assert ws.receive_json()["snapshot"]["link_health"] == "unsynced"
+            hb = heartbeat(1)
             response = client.post("/api/v1/heartbeat", headers=COLLECTOR, json=hb)
             assert response.status_code == 200
             assert client.get("/healthz", headers=VIEWER).json()["mac_last_seen_at"] == hb["observed_at"]
-            online = ws.receive_json()["snapshot"]
+            frame = ws.receive_json()
+            if frame["cursor_seq"] < 2:  # Coalesced timer from seq=1 may land after ws subscribe on slow CI.
+                assert frame["type"] == "snapshot_update" and frame["snapshot"]["link_health"] == "unsynced"
+                frame = ws.receive_json()
+            assert frame["type"] == "snapshot_update" and frame["cursor_seq"] == 2
+            online = frame["snapshot"]
             assert online["link_health"] == "online"
             stale = ws.receive_json()["snapshot"]
             assert stale["link_health"] == "collector_stale"
