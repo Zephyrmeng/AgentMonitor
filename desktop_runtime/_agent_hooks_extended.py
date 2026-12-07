@@ -7,7 +7,13 @@ from pathlib import Path
 import shlex
 import shutil
 import stat
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 fallback
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore[assignment]
 
 _MAX_POLICY_BYTES = 1024 * 1024
 _AM_MARKERS = (
@@ -110,6 +116,8 @@ def codex_requirements_paths(platform: str, env: dict[str, str]) -> list[Path]:
 
 
 def codex_managed_hooks_only(platform: str, env: dict[str, str]) -> bool:
+    if tomllib is None:
+        return False
     for path in codex_requirements_paths(platform, env):
         raw = _read_regular_small(path)
         if not raw or len(raw) > _MAX_POLICY_BYTES:

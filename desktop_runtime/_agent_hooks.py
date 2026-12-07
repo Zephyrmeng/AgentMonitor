@@ -311,8 +311,11 @@ def codex_state(path, *, platform=None, env=None):
         return {}, managed_only
     try:
         import tomllib
-    except ImportError:
-        return {}, managed_only
+    except ModuleNotFoundError:
+        try:
+            import tomli as tomllib  # type: ignore[no-redef]
+        except ModuleNotFoundError:
+            return {}, managed_only
     with config.open("rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:

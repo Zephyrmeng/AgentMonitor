@@ -420,3 +420,42 @@ def test_installer_fresh_file_and_spaced_paths(tmp_path):
     un = uninstall_claude_hooks(target, apply=True)
     assert un.applied is True and un.changed is True and un.backup_path is not None
     assert json.loads(target.read_text(encoding="utf-8")) == {"hooks": {}}
+
+
+def test_python310_without_tomllib_imports_and_degrades_safely(tmp_path):
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script = (
+        "import builtins, pathlib, sys\n"
+        "real_import = builtins.__import__\n"
+        "def block_toml(name, *args, **kwargs):\n"
+        "    if name in ('tomllib', 'tomli'):\n"
+        "        raise ModuleNotFoundError(f'No module named {name!r}')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = block_toml\n"
+        "sys.modules.pop('tomllib', None)\n"
+        "sys.modules.pop('tomli', None)\n"
+        "import collector.hook_installer as hi\n"
+        "import desktop_runtime._agent_hooks_extended as ext\n"
+        "import desktop_runtime._agent_hooks_toml as kt\n"
+        "assert ext.tomllib is None and kt.tomllib is None\n"
+        "req_file = pathlib.Path(sys.argv[1]) / 'requirements.toml'\n"
+        "req_file.write_text('allow_managed_hooks_only = true\\n', encoding='utf-8')\n"
+        "assert ext.codex_managed_hooks_only('darwin', {'AGENT_MONITOR_CODEX_REQUIREMENTS': str(req_file)}) is False\n"
+        "assert kt.parse_kimi_toml(None) == ('', {}, [])\n"
+        "try:\n"
+        "    kt.parse_kimi_toml(b'[[hooks]]\\nevent = \"Stop\"\\n')\n"
+        "except kt.TomlHookError as exc:\n"
+        "    assert 'Python 3.11+' in str(exc)\n"
+        "else:\n"
+        "    raise AssertionError('Expected TomlHookError when tomllib is absent')\n"
+        "assert 'events' in hi.load_claude_patch_plan()\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env={**os.environ, "PYTHONPATH": str(repo_root)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert res.returncode == 0, res.stderr

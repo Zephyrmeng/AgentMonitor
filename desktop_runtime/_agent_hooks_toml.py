@@ -4,7 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import shlex
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 fallback
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore[assignment]
 
 KIMI_EVENTS = (
     "SessionStart",
@@ -25,6 +31,12 @@ _MAX_TOML_BYTES = 1024 * 1024
 
 class TomlHookError(ValueError):
     """Raised when config.toml cannot be parsed or safely edited without loss."""
+
+
+def _require_tomllib():
+    if tomllib is None:
+        raise TomlHookError("TOML parsing requires Python 3.11+ (tomllib) or 'tomli' on Python 3.10.")
+    return tomllib
 
 
 @dataclass
@@ -87,9 +99,10 @@ def _classify_header_line(line: str) -> str | None:
     stripped = line.strip()
     if not stripped.startswith("["):
         return None
+    toml = _require_tomllib()
     try:
-        parsed = tomllib.loads(stripped + "\n")
-    except tomllib.TOMLDecodeError:
+        parsed = toml.loads(stripped + "\n")
+    except toml.TOMLDecodeError:
         return None
     if stripped.startswith("[[") and list(parsed.keys()) == ["hooks"] and isinstance(parsed["hooks"], list):
         if len(parsed["hooks"]) == 1 and parsed["hooks"][0] == {}:
@@ -117,11 +130,12 @@ def _split_sections(text: str) -> list[_Section]:
         sections.append(_Section(cur_kind, "".join(buf)))
 
     hook_idx = 0
+    toml = _require_tomllib()
     for sec in sections:
         if sec.kind == "hooks":
             try:
-                parsed = tomllib.loads(sec.text)
-            except tomllib.TOMLDecodeError as exc:
+                parsed = toml.loads(sec.text)
+            except toml.TOMLDecodeError as exc:
                 raise TomlHookError("Could not parse a [[hooks]] block in Kimi config.toml.") from exc
             entries = parsed.get("hooks")
             if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
@@ -142,9 +156,10 @@ def parse_kimi_toml(raw: bytes | None) -> tuple[str, dict, list[_Section]]:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise TomlHookError("Kimi config.toml is not valid UTF-8.") from exc
+    toml = _require_tomllib()
     try:
-        doc = tomllib.loads(text) if text.strip() else {}
-    except tomllib.TOMLDecodeError as exc:
+        doc = toml.loads(text) if text.strip() else {}
+    except toml.TOMLDecodeError as exc:
         raise TomlHookError("Invalid TOML syntax in Kimi config.toml.") from exc
     hooks = doc.get("hooks", [])
     if not isinstance(hooks, list) or any(not isinstance(item, dict) for item in hooks):
@@ -184,7 +199,7 @@ def format_kimi_hook_block(entry: dict) -> str:
     if "matcher" in entry and entry["matcher"]:
         lines.append(f"matcher = {json.dumps(entry['matcher'], ensure_ascii=False)}")
     block = "\n".join(lines) + "\n"
-    verified = tomllib.loads(block)
+    verified = _require_tomllib().loads(block)
     if verified != {"hooks": [entry]}:
         raise TomlHookError("Serialized Kimi [[hooks]] block failed round-trip verification.")
     return block
@@ -228,9 +243,10 @@ def _assemble_sections(sections: list[_Section], appended: list[dict]) -> str:
 
 
 def _verify_rewrite(old_doc: dict, new_text: str, expected_hooks: list[dict]) -> bytes:
+    toml = _require_tomllib()
     try:
-        new_doc = tomllib.loads(new_text) if new_text.strip() else {}
-    except tomllib.TOMLDecodeError as exc:
+        new_doc = toml.loads(new_text) if new_text.strip() else {}
+    except toml.TOMLDecodeError as exc:
         raise TomlHookError("Generated Kimi config.toml failed TOML validation.") from exc
     old_other = {k: v for k, v in old_doc.items() if k != "hooks"}
     new_other = {k: v for k, v in new_doc.items() if k != "hooks"}
