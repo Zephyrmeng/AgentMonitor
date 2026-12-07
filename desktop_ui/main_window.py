@@ -1,27 +1,28 @@
-"""Soft Glass main window shell with gliding capsule navigation and tray lifecycle."""
+"""Soft Glass main window shell with gliding capsule nav, ToastHost, and off-screen pause (A4)."""
 from collections import deque
 import inspect
 import json
 import os
 import sys
 
-from PySide6.QtCore import QTimer, Slot
+from PySide6.QtCore import QEvent, QTimer, Slot
 from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu,
     QScrollArea, QSystemTrayIcon, QVBoxLayout,
 )
 
+from desktop_ui.controls import RefreshSpinButton
 from desktop_ui.ipc_client import CoreState, IpcClient
 from desktop_ui.ipc_transport import Endpoint
-from desktop_ui.motion import AmbientCanvasWidget, SoftGlassTabView
+from desktop_ui.motion import AmbientCanvasWidget, AnimatedBanner, SoftGlassTabView, ToastHost
+from desktop_ui.motion_engine import motion_clock, motion_config
 from desktop_ui.pages_agents import AgentsPage
 from desktop_ui.pages_devices import DevicesPage
 from desktop_ui.pages_settings import SettingsPage
 from desktop_ui.pages_status import StatusPage
 from desktop_ui.theme import apply_theme, pulse_icon
-from desktop_ui.widgets import diagnostic_text, label
-
+from desktop_ui.widgets import AnimatedStatusPill, diagnostic_text, label, set_pill
 
 READ_ERRORS = {
     Endpoint.STATUS: "无法读取监控状态",
@@ -46,6 +47,9 @@ ACTION_ERRORS = {
     Endpoint.SAVE_SETTINGS: "未能保存桌面设置",
 }
 
+ACTIVE_POLL_MS = 1800
+BACKGROUND_POLL_MS = 10000
+
 
 class MainWindow(QMainWindow):
     def __init__(self, supervisor=None, client=None):
@@ -64,10 +68,11 @@ class MainWindow(QMainWindow):
         self.exit_ready = False
         self._theme = "system"
 
+        motion_config().ensure_bound()
         self.setWindowTitle("AgentMonitor")
         self.setWindowIcon(pulse_icon())
-        self.resize(820, 710)
-        self.setMinimumSize(600, 520)
+        self.resize(840, 720)
+        self.setMinimumSize(620, 540)
 
         root = AmbientCanvasWidget(self)
         shell = QVBoxLayout(root)
@@ -82,28 +87,33 @@ class MainWindow(QMainWindow):
         brand_bar.addWidget(label("AgentMonitor", style="brand"))
         brand_bar.addWidget(label("桌面端 · 只读", style="chip"))
         brand_bar.addStretch()
+        self.header_state = AnimatedStatusPill("◌ 连接中", "neutral")
+        brand_bar.addWidget(self.header_state)
+        self.refresh_btn = RefreshSpinButton("刷新")
+        self.refresh_btn.clicked.connect(self.refresh)
+        brand_bar.addWidget(self.refresh_btn)
         shell.addLayout(brand_bar)
 
-        self.feedback = label("", style="errorBanner")
-        self.feedback.hide()
+        self.feedback = AnimatedBanner(tone="error", parent=root)
         shell.addWidget(self.feedback)
 
         self.tabs = SoftGlassTabView(self)
         self.tabs.setAccessibleName("AgentMonitor 页面")
         self.status = StatusPage(
-            self.toggle_monitoring,
-            self.recover,
+            self.toggle_monitoring, self.recover,
             open_agents=lambda: self.tabs.setCurrentIndex(1),
             open_devices=lambda: self.tabs.setCurrentIndex(2),
         )
-        self.agents = AgentsPage(self.perform)
+        self.agents = AgentsPage(self.perform, on_refresh=lambda: self.read(Endpoint.AGENTS, self._render_agents))
         self.devices = DevicesPage(
-            self.perform, self.submit, self.refresh_phones, self._open_remote_settings, self._report_error
+            self.perform, self.submit, self.refresh_phones, self._open_remote_settings,
+            self._report_error, on_toast=self.show_toast,
         )
-        self.settings = SettingsPage(self.perform, self.show_diagnostics)
+        self.settings = SettingsPage(self.perform, self.show_diagnostics, on_toast=self.show_toast)
         self.drawer = self.settings.drawer
         self.diagnostics = self.settings.diagnostics
         self._diag_collapse = self.settings.diag_collapse
+
         for title, content in (
             ("状态", self.status), ("Agent", self.agents),
             ("手机与连接", self.devices), ("设置", self.settings),
@@ -116,10 +126,11 @@ class MainWindow(QMainWindow):
         shell.addWidget(self.tabs, stretch=1)
 
         self.setCentralWidget(root)
+        self.toast = ToastHost(root)
         self._build_tray()
         self.timer = QTimer(self)
-        self.timer.setInterval(1800)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.setInterval(ACTIVE_POLL_MS)
+        self.timer.timeout.connect(self._on_poll_tick)
         self.timer.start()
         self._update_controls()
 
@@ -128,6 +139,39 @@ class MainWindow(QMainWindow):
             supervisor.finished.connect(self._core_finished)
         QApplication.instance().styleHints().colorSchemeChanged.connect(self.update_theme)
         self.update_theme()
+
+    def show_toast(self, message: str, *, tone: str = "good") -> None:
+        if self.isVisible() and not self._quitting: self.toast.show_toast(message, tone=tone)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "toast"): self.toast.reposition()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        motion_clock().set_window_visible(self, True)
+        if not self._quitting:
+            self.timer.setInterval(ACTIVE_POLL_MS)
+            if not self.timer.isActive(): self.timer.start()
+
+    def hideEvent(self, event):
+        motion_clock().set_window_visible(self, False)
+        if not self._quitting and self.timer.isActive(): self.timer.setInterval(BACKGROUND_POLL_MS)
+        super().hideEvent(event)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.WindowStateChange:
+            visible = self.isVisible() and not self.isMinimized()
+            motion_clock().set_window_visible(self, visible)
+            if not self._quitting and self.timer.isActive():
+                self.timer.setInterval(ACTIVE_POLL_MS if visible else BACKGROUND_POLL_MS)
+        super().changeEvent(event)
+
+    def _on_poll_tick(self):
+        if not self._busy:
+            self.read(Endpoint.STATUS, self._render_status)
+            if self.isVisible() and not self.isMinimized():
+                self.refresh_page(self.tabs.currentIndex())
 
     def _build_tray(self):
         self.tray = QSystemTrayIcon(pulse_icon(template=sys.platform == "darwin"), self)
@@ -176,6 +220,7 @@ class MainWindow(QMainWindow):
             self.showNormal()
             self.raise_()
             self.activateWindow()
+            self.refresh()
 
     def _tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick or (
@@ -205,9 +250,9 @@ class MainWindow(QMainWindow):
         self._core_error = None
         self._recovery = None
         if state.phase != "ready":
-            self.status.unavailable({
-                "starting": "正在连接", "restarting": "正在恢复连接", "error": "监控服务无法启动",
-            }.get(state.phase, "等待连接"))
+            text = {"starting": "正在连接", "restarting": "正在恢复连接", "error": "监控服务无法启动"}.get(state.phase, "等待连接")
+            self.status.unavailable(text)
+            set_pill(self.header_state, f"◌ {text}", "bad" if state.phase == "error" else "neutral")
             self.agents.render([])
             self.devices.render_phones([])
             if self.devices.dialog is not None:
@@ -227,7 +272,6 @@ class MainWindow(QMainWindow):
 
     def submit(self, endpoint, callback, body=None, **target):
         runtime = self.client.runtime
-
         def receive(result):
             if not self._quitting and runtime == self.client.runtime:
                 callback(result)
@@ -238,7 +282,6 @@ class MainWindow(QMainWindow):
             return
         self._pending.add(endpoint)
         runtime = self.client.runtime
-
         def finished(result):
             self._pending.discard(endpoint)
             if runtime != self.client.runtime or self._quitting:
@@ -247,6 +290,7 @@ class MainWindow(QMainWindow):
                 if endpoint == Endpoint.STATUS:
                     self._status = {}
                     self.status.unavailable("无法确认监控状态")
+                    set_pill(self.header_state, "⚠ 连接异常", "bad")
                     self._update_controls()
                 self._report_error(endpoint, result.error)
             else:
@@ -286,6 +330,9 @@ class MainWindow(QMainWindow):
     def _render_agents(self, data):
         agents = data.get("agents", [])
         self.agents.render(agents)
+        attention = sum(1 for a in agents if a.get("status") in ("error", "awaiting_trust"))
+        has_err = any(a.get("status") == "error" for a in agents)
+        self.tabs.nav.set_badge(1, attention, tone="bad" if has_err else "warn")
         details = [
             {key: item[key] for key in ("name", "detail", "config_path", "guidance") if item.get(key)}
             for item in agents
@@ -308,6 +355,8 @@ class MainWindow(QMainWindow):
         self._status = data
         self.status.render(data)
         self.devices.render_status(data)
+        monitoring = data.get("monitoring") is True
+        set_pill(self.header_state, "● 监控中" if monitoring else "○ 已停止", "running" if monitoring else "neutral")
         self._note_data("当前连接", {
             key: data[key] for key in ("core_pid", "version", "lan_running", "lan_host", "lan_port", "mdns_active")
             if key in data
@@ -317,7 +366,7 @@ class MainWindow(QMainWindow):
             self._core_error = error
             if error:
                 self._note_data("监控服务", error)
-                if data.get("monitoring"):
+                if monitoring:
                     self.status.show_error("监控服务报告连接问题。", "重启监控")
                     self._recovery = lambda: self.perform(
                         Endpoint.STOP, on_success=lambda _: self.perform(Endpoint.START))
@@ -333,19 +382,22 @@ class MainWindow(QMainWindow):
 
     def _update_controls(self):
         ready = self.client.runtime is not None and not self._quitting
-        self.agents.widget.setEnabled(ready and not self._busy)
-        self.devices.widget.setEnabled(ready and not self._busy)
-        self.settings.widget.setEnabled(ready and not self._busy)
+        self.agents.set_busy(self._busy, ready)
+        self.devices.set_busy(self._busy, ready)
+        self.settings.set_busy(self._busy, ready)
+        self.refresh_btn.setEnabled(ready and not self._busy)
         can_toggle = ready and bool(self._status) and not self._busy
         self.status.toggle.setEnabled(can_toggle)
         self.status.step_monitor_btn.setEnabled(can_toggle and not self._status.get("monitoring"))
         self.tray_toggle.setEnabled(can_toggle)
-        self.tray_toggle.setText(self.status.toggle.text())
+        self.tray_toggle.setText("停止监控" if self._status.get("monitoring") else "开启监控")
         self.tray_pair.setEnabled(ready and not self._busy)
 
     def toggle_monitoring(self):
         if self.status.toggle.isEnabled():
-            endpoint = Endpoint.STOP if self._status.get("monitoring") else Endpoint.START
+            stopping = self._status.get("monitoring") is True
+            endpoint = Endpoint.STOP if stopping else Endpoint.START
+            self.status.toggle.set_status("loading", "正在停止…" if stopping else "正在开启…")
             self.perform(endpoint)
 
     def recover(self):
@@ -358,8 +410,9 @@ class MainWindow(QMainWindow):
             text = "请在已打包的 AgentMonitor 应用中设置登录时启动"
         elif error.code == "viewer_token_missing":
             text = "当前远程中继尚未保存只读查看凭据，请先前往「设置」补充查看凭据"
+        self.feedback.set_tone("error")
         self.feedback.setText(f"⚠ {text.rstrip('。')}。可在「设置 → 诊断信息」中查看详情。")
-        self.feedback.show()
+        self.feedback.set_shown(True)
         self._note_data("本地请求", vars(error))
         if endpoint == Endpoint.STATUS:
             self._recovery = self.refresh
@@ -368,27 +421,26 @@ class MainWindow(QMainWindow):
     def perform(self, endpoint, on_success=None, body=None, on_error=None, **target):
         if self._busy or self._quitting or self.client.runtime is None:
             return
-        self.feedback.hide()
+        self.feedback.set_shown(False)
         self._busy = True
         self._update_controls()
         runtime = self.client.runtime
 
         def finished(result):
             self._busy = False
-            if endpoint in {Endpoint.START, Endpoint.STOP} and result.data and "monitoring" in result.data:
-                self._status["monitoring"] = result.data["monitoring"]
-                self.status.render(self._status)
-                self.devices.render_status(self._status)
+            if endpoint in {Endpoint.START, Endpoint.STOP}:
+                self.status.toggle.set_status("idle")
+                if result.data and "monitoring" in result.data:
+                    self._status["monitoring"] = result.data["monitoring"]
+                    self.status.render(self._status)
+                    self.devices.render_status(self._status)
             self._update_controls()
             if self._quitting or runtime != self.client.runtime:
                 return
             if result.error:
                 self._report_error(endpoint, result.error)
                 if on_error:
-                    if len(inspect.signature(on_error).parameters) > 0:
-                        on_error(result.error)
-                    else:
-                        on_error()
+                    on_error(result.error) if len(inspect.signature(on_error).parameters) > 0 else on_error()
             else:
                 if endpoint == Endpoint.CLEANUP:
                     self._note_data("维护", result.data)
@@ -404,54 +456,37 @@ class MainWindow(QMainWindow):
         self.client.submit(endpoint, finished, body, **target)
 
     def show_diagnostics(self, visible):
-        self.drawer.setText("▾ 诊断信息 / Diagnostics" if visible else "▸ 诊断信息 / Diagnostics")
-        if visible:
-            self.diagnostics.setPlainText("\n".join(self._notes))
+        self.drawer.setChecked(visible)
+        if visible: self.diagnostics.setPlainText("\n".join(self._notes))
         self._diag_collapse.set_expanded(visible)
 
     def note(self, text):
         text = diagnostic_text(text)
-        if self._notes and self._notes[-1] == text:
-            return
+        if self._notes and self._notes[-1] == text: return
         self._notes.append(text)
-        if self.drawer.isChecked():
-            self.diagnostics.setPlainText("\n".join(self._notes))
+        if self.drawer.isChecked(): self.diagnostics.setPlainText("\n".join(self._notes))
 
     def _note_data(self, title, data):
         line = f"{title} · {json.dumps(data, ensure_ascii=False)}"
-        if diagnostic_text(line) not in self._notes:
-            self.note(line)
+        if diagnostic_text(line) not in self._notes: self.note(line)
 
     def quit_application(self):
-        if self._quitting:
-            return
+        if self._quitting: return
         self._begin_exit()
-        if self.supervisor is None:
-            self.client.drained.connect(self._finish_exit)
-        else:
-            self.client.drained.connect(self.supervisor.shutdown)
+        self.client.drained.connect(self._finish_exit if self.supervisor is None else self.supervisor.shutdown)
         self.client.drain()
 
     def _begin_exit(self):
-        if self.devices.dialog is not None:
-            self.devices.dialog.reject()
-        self._quitting = True
-        self.timer.stop()
+        if self.devices.dialog is not None: self.devices.dialog.reject()
+        self._quitting = True; self.timer.stop(); motion_clock().set_window_visible(self, False)
         self._update_controls()
-        self.feedback.setText("正在退出 AgentMonitor…")
-        self.feedback.show()
+        self.feedback.set_tone("info"); self.feedback.setText("正在退出 AgentMonitor…"); self.feedback.set_shown(True)
 
     @Slot()
     def _core_finished(self):
-        if self._quitting:
-            self._finish_exit()
-        else:
-            self._begin_exit()
-            self.client.drained.connect(self._finish_exit)
-            self.client.drain()
+        if self._quitting: self._finish_exit()
+        else: self._begin_exit(); self.client.drained.connect(self._finish_exit); self.client.drain()
 
     @Slot()
     def _finish_exit(self):
-        self.tray.hide()
-        self.exit_ready = True
-        QApplication.instance().quit()
+        self.tray.hide(); self.exit_ready = True; QApplication.instance().quit()

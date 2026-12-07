@@ -17,7 +17,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSystemTrayIcon
 
 from collector.pairing import build_pairing_uri
 from desktop_runtime.pairing_uri import build_uri
@@ -26,8 +26,10 @@ from desktop_ui.app import DesktopApplication
 from desktop_ui.ipc_client import CoreProcessSupervisor, CoreState
 from desktop_ui.ipc_transport import Endpoint, IpcError, Runtime, request
 from desktop_ui.main_window import MainWindow
+from desktop_ui.pages_agents import AgentCardWidget
 from desktop_ui.pages_devices import PairingDialog, RemotePairingDialog
 from desktop_ui.qr_widget import QrCodeWidget
+from desktop_ui.widgets import SoftGlassConfirmDialog
 
 
 def eventually(test, timeout=6500):
@@ -342,13 +344,13 @@ def test_pages_close_to_tray_dock_reopen_and_platform_tray_menu(app, window, ipc
 
 def test_agent_status_error_detail_and_codex_dual_guidance(window):
     window.tabs.setCurrentIndex(1)
-    eventually(lambda: len(window.agents.widget.findChildren(QPushButton)) == 24)
+    eventually(lambda: len(window.agents.widget.findChildren(AgentCardWidget)) == 6)
     labels = {lbl.text()[2:] for lbl in window.agents.widget.findChildren(QLabel) if lbl.property("pill")}
     assert labels == {"未安装", "未启用", "等待信任确认", "已接入，等待活动", "运行中", "异常"}
     texts = [lbl.text() for lbl in window.agents.widget.findChildren(QLabel)]
     assert any("Codex CLI" in t and "/hooks" in t and "Codex Desktop" in t and "Settings → Hooks" in t for t in texts)
     assert any("托管的 Hook 条目缺失" in t and "[凭据已隐藏]" in t and "amc_secret123" not in t for t in texts)
-    controls = {btn.accessibleName(): btn for btn in window.agents.widget.findChildren(QPushButton)}
+    controls = {btn.accessibleName(): btn for btn in window.agents.widget.findChildren(QPushButton) if btn.accessibleName()}
     assert controls["Claude Code · 检查接入"].isEnabled() is False
     assert controls["Codex CLI / Desktop · 检查接入"].isEnabled()
     assert controls["Agent E · 启用"].isEnabled()
@@ -412,8 +414,9 @@ def test_pair_modal_three_step_guidance_auto_start_and_revoke(window, ipc_server
     eventually(lambda: routes(calls)["pair/cancel"] == 1 and window.devices.dialog is None)
     revoke = clicks(window.devices.widget, "解除配对")
     revoke.click()
-    decision = window.findChild(QMessageBox)
-    decision.button(QMessageBox.StandardButton.Yes).click()
+    decision = window.findChild(SoftGlassConfirmDialog)
+    assert decision is not None
+    decision.confirm_button.click()
     eventually(lambda: routes(calls)["phones/phone-test/revoke"] == 1)
     eventually(lambda: not any(btn.isVisible() and btn.text() == "解除配对"
                                for btn in window.devices.widget.findChildren(QPushButton)))
@@ -493,8 +496,8 @@ def test_remote_profile_errors_switch_qr_dialog_and_delete(window, ipc_server):
     window.tabs.setCurrentIndex(3)
     eventually(lambda: page.delete_remote_btn.isVisible())
     page.delete_remote_btn.click()
-    decision = next(d for d in window.findChildren(QMessageBox) if d.isVisible())
-    decision.button(QMessageBox.StandardButton.Yes).click()
+    decision = next(d for d in window.findChildren(SoftGlassConfirmDialog) if d.isVisible())
+    decision.confirm_button.click()
     eventually(lambda: routes(calls)["profiles/remote-test/delete"] == 1 and not window._busy)
     assert page.endpoint.text() == ""
     assert not page.delete_remote_btn.isVisible()
@@ -679,11 +682,13 @@ def test_soft_glass_nav_keyboard_drawer_and_theme_switch(window):
     assert not window._diag_collapse.isVisible()
     window.drawer.click()
     assert window._diag_collapse.isVisible()
-    assert window.drawer.text().startswith("▾")
+    assert window.drawer.isChecked()
+    eventually(lambda: window.drawer.chevron_angle() >= 179.0)
     assert "core: ready" in window.diagnostics.toPlainText()
     window.drawer.click()
-    assert not window._diag_collapse.isVisible()
-    assert window.drawer.text().startswith("▸")
+    assert not window.drawer.isChecked()
+    eventually(lambda: not window._diag_collapse.isVisible())
+    assert window.drawer.chevron_angle() <= 1.0
 
     # Switching light and dark Soft Glass palettes updates current_palette without errors.
     from desktop_ui.theme import DARK_PALETTE, LIGHT_PALETTE, current_palette
@@ -762,10 +767,10 @@ def test_animated_tab_switches_controls_and_os_reduced_motion(window, monkeypatc
 
         QTest.keyPress(btn, Qt.Key.Key_Return)
         QTest.keyRelease(btn, Qt.Key.Key_Return)
-        assert targets == [] and btn._anim.state() == QAbstractAnimation.State.Stopped and btn._scale == 1.0
+        assert targets == [] and not btn._scale_spring.running and btn._scale == 1.0
 
         QTest.keyPress(btn, Qt.Key.Key_Space)
-        assert SCALE_PRESS in targets and btn._anim.endValue() == SCALE_PRESS
+        assert SCALE_PRESS in targets and btn._scale_spring.target == SCALE_PRESS
         QTest.keyRelease(btn, Qt.Key.Key_Space)
         eventually(lambda: abs(btn._scale - 1.0) < 0.001)
 

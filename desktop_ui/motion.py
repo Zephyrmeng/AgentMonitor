@@ -1,398 +1,499 @@
-"""Animate UI motion tokens, Soft Glass ambient canvas, capsule nav, and collapsible container."""
-import os
-
-from PySide6.QtCore import (
-    QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QVariantAnimation, Signal,
-)
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient
+"""Animate UI containers: AmbientCanvas, SlidingCapsuleNav, SoftGlassTabView, Collapsible, Banner, Toast."""
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
-    QApplication, QGraphicsOpacityEffect, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from desktop_ui.motion_engine import (
+    COPY_FEEDBACK_MS, DURATION_DISCLOSURE_MS, DURATION_PANEL_IN_MS, DURATION_PRESS_MS,
+    DURATION_SELECTION_MS, DURATION_SWAP_MS, EASE_ENTER, EASE_LEAVE, EASE_OUT,
+    SCALE_CHOICE, SCALE_PRESS, SCALE_TOAST, SHIFT_TABS,
+    SPRING_HIGHLIGHT, SPRING_PRESS, SPRING_SELECTION, SPRING_TOAST,
+    TRANSITION_COLOR, TRANSITION_DISCLOSURE, TRANSITION_DISMISS, TRANSITION_FADE,
+    TRANSITION_PANEL_IN, TRANSITION_PANEL_OUT,
+    SpringChannel, TweenChannel, TweenSpec, clamp01, ease_out_curve, ease_soft_curve, lerp_color, motion_config,
+)
 from desktop_ui.theme import current_palette
+from desktop_ui.theme_palette import parse_color
 
-# Animate UI tokens matching references/tokens.md & Android SoftGlassMotion.kt
-SCALE_PRESS = 0.97
-SCALE_CHOICE = 0.985
-DURATION_PRESS_MS = 120
-DURATION_SWAP_MS = 150
-DURATION_SELECTION_MS = 260
-DURATION_DISCLOSURE_MS = 320
-DURATION_PANEL_IN_MS = 220
-COPY_FEEDBACK_MS = 1600
+__all__ = [
+    "AmbientCanvasWidget", "AnimatedBanner", "AnimatedCollapsible", "COPY_FEEDBACK_MS",
+    "DURATION_DISCLOSURE_MS", "DURATION_PANEL_IN_MS", "DURATION_PRESS_MS", "DURATION_SELECTION_MS",
+    "DURATION_SWAP_MS", "SCALE_CHOICE", "SCALE_PRESS", "SHIFT_TABS", "SlidingCapsuleNav",
+    "SoftGlassTabView", "ToastHost", "ease_out_curve", "ease_soft_curve", "prefers_reduced_motion",
+]
 
 
 def prefers_reduced_motion() -> bool:
-    flag = os.environ.get("AGENT_MONITOR_REDUCE_MOTION", "").strip().lower()
-    if flag in {"1", "true", "yes", "on"}:
-        return True
-    if flag in {"0", "false", "no", "off"}:
-        return False
-    if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
-        return True
-    app = QApplication.instance()
-    if app is not None:
-        try:
-            hints = app.styleHints()
-            if hints.accessibility().motionPreference() == Qt.MotionPreference.ReducedMotion:
-                return True
-        except (AttributeError, RuntimeError):
-            pass
-    return False
-
-
-def ease_out_curve() -> QEasingCurve:
-    """Animate UI ease.out: cubic-bezier(0.23, 1, 0.32, 1)."""
-    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
-    curve.addCubicBezierSegment(QPointF(0.23, 1.0), QPointF(0.32, 1.0), QPointF(1.0, 1.0))
-    return curve
-
-
-def ease_soft_curve() -> QEasingCurve:
-    """Animate UI ease.soft: cubic-bezier(0.215, 0.61, 0.355, 1)."""
-    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
-    curve.addCubicBezierSegment(QPointF(0.215, 0.61), QPointF(0.355, 1.0), QPointF(1.0, 1.0))
-    return curve
+    return motion_config().prefers_reduced_motion(app_getter=QApplication.instance)
 
 
 class AmbientCanvasWidget(QWidget):
-    """Soft Glass ambient canvas matching Android SoftGlassAmbientCanvas."""
-
     def paintEvent(self, event):
-        painter = QPainter(self)
+        painter, p, rect = QPainter(self), current_palette(), self.rect()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p = current_palette()
-        rect = self.rect()
         painter.fillRect(rect, QColor(p.canvas_base))
-
-        max_dim = max(rect.width(), rect.height(), 1)
-        cool_center = QPointF(rect.width() * 0.08, rect.height() * 0.18)
-        cool_grad = QRadialGradient(cool_center, max_dim * 0.72)
-        r, g, b, a = p.glow_primary
-        cool_grad.setColorAt(0.0, QColor(r, g, b, a))
-        cool_grad.setColorAt(1.0, QColor(r, g, b, 0))
-        painter.fillRect(rect, cool_grad)
-
-        warm_center = QPointF(rect.width() * 1.0, rect.height() * 0.66)
-        warm_grad = QRadialGradient(warm_center, max_dim * 0.57)
-        wr, wg, wb, wa = p.glow_warm
-        warm_grad.setColorAt(0.0, QColor(wr, wg, wb, wa))
-        warm_grad.setColorAt(1.0, QColor(wr, wg, wb, 0))
-        painter.fillRect(rect, warm_grad)
+        md = max(rect.width(), rect.height(), 1)
+        for pt, rad, rgba in (
+            (QPointF(rect.width() * 0.08, rect.height() * 0.18), md * 0.72, p.glow_primary),
+            (QPointF(rect.width() * 1.0, rect.height() * 0.66), md * 0.57, p.glow_warm),
+        ):
+            g = QRadialGradient(pt, rad)
+            g.setColorAt(0.0, QColor(*rgba))
+            g.setColorAt(1.0, QColor(rgba[0], rgba[1], rgba[2], 0))
+            painter.fillRect(rect, g)
         painter.end()
 
 
 class SlidingCapsuleNav(QWidget):
-    """Floating capsule segmented navigation bar matching Android SharedCapsuleTrack."""
+    """Dual-layer gliding capsule nav: spring.highlight hover + spring.selection active + spring.press."""
 
     currentChanged = Signal(int)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, compact: bool = False):
         super().__init__(parent)
-        self._labels: list[str] = []
-        self._current = 0
-        self._hovered = -1
-        self._pressed = -1
-        self._keyboard_focus = False
-        self._indicator = QRectF()
-        self._anim = QVariantAnimation(self)
-        self._anim.setDuration(DURATION_SELECTION_MS)
-        self._anim.setEasingCurve(ease_soft_curve())
-        self._anim.valueChanged.connect(self._on_indicator_moved)
+        self._compact, self._labels, self._badges = compact, [], {}
+        self._current, self._hovered, self._pressed = 0, -1, -1
+        self._keyboard_focus = self._initialized = False
+        upd = lambda _: self.update()
+        self._active_x = SpringChannel(SPRING_SELECTION, 0.0, on_change=upd, owner=self, pixel_space=True)
+        self._active_w = SpringChannel(SPRING_SELECTION, 0.0, on_change=upd, owner=self, pixel_space=True)
+        self._hover_x = SpringChannel(SPRING_HIGHLIGHT, 0.0, on_change=upd, owner=self, pixel_space=True)
+        self._hover_w = SpringChannel(SPRING_HIGHLIGHT, 0.0, on_change=upd, owner=self, pixel_space=True)
+        self._hover_alpha = TweenChannel(TRANSITION_COLOR, 0.0, on_change=upd, owner=self, keep_on_reduced=True)
+        self._press_springs: list[SpringChannel] = []
+        self._text_weights: list[TweenChannel] = []
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setMouseTracking(True)
-        self.setMinimumHeight(42)
+        self.setMinimumHeight(34 if compact else 42)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def add_item(self, title: str):
+        idx = len(self._labels)
         self._labels.append(title)
-        if len(self._labels) == 1:
-            self._current = 0
+        upd = lambda _: self.update()
+        self._press_springs.append(SpringChannel(SPRING_PRESS, 1.0, on_change=upd, owner=self))
+        self._text_weights.append(TweenChannel(TRANSITION_COLOR, 1.0 if idx == 0 else 0.0, on_change=upd, owner=self, keep_on_reduced=True))
         self._sync_indicator(animate=False)
         self.update()
 
-    def item_text(self, index: int) -> str:
-        return self._labels[index]
+    def set_item_text(self, index: int, title: str) -> None:
+        if 0 <= index < len(self._labels) and self._labels[index] != title:
+            self._labels[index] = title
+            self.update()
 
-    def count(self) -> int:
-        return len(self._labels)
+    def set_badge(self, index: int, count: int, tone: str = "warn") -> None:
+        if count <= 0:
+            if self._badges.pop(index, None) is not None:
+                self.update()
+        elif self._badges.get(index) != (count, tone):
+            self._badges[index] = (count, tone)
+            self.update()
 
-    def current_index(self) -> int:
-        return self._current
+    def item_text(self, index: int) -> str: return self._labels[index]
+    def count(self) -> int: return len(self._labels)
+    def current_index(self) -> int: return self._current
 
     def set_current_index(self, index: int):
         if not (0 <= index < len(self._labels)) or index == self._current:
             return
         self._current = index
-        self._sync_indicator(animate=not prefers_reduced_motion())
+        self._sync_indicator(animate=True)
+        for i, ch in enumerate(self._text_weights):
+            ch.animate_to(1.0 if i == index else 0.0)
+        if self._hovered == index:
+            self._hover_alpha.animate_to(0.0)
         self.update()
         self.currentChanged.emit(index)
 
     def _slot_rect(self, index: int) -> QRectF:
-        count = max(len(self._labels), 1)
-        inset = 4.0
-        gap = 3.0
-        avail = max(self.width() - 2 * inset - gap * (count - 1), 1.0)
-        slot_w = avail / count
-        x = inset + index * (slot_w + gap)
-        return QRectF(x, inset, slot_w, max(self.height() - 2 * inset, 1.0))
+        count, (inset, gap) = max(len(self._labels), 1), ((3.0, 2.0) if self._compact else (4.0, 3.0))
+        slot_w = max(self.width() - 2 * inset - gap * (count - 1), 1.0) / count
+        return QRectF(inset + index * (slot_w + gap), inset, slot_w, max(self.height() - 2 * inset, 1.0))
 
     def _sync_indicator(self, animate: bool):
         if not self._labels or self.width() <= 0 or self.height() <= 0:
             return
         target = self._slot_rect(self._current)
-        if not animate or self._indicator.isEmpty():
-            self._anim.stop()
-            self._indicator = target
-            self.update()
-            return
-        start = QRectF(self._indicator)
-        self._anim.stop()
-        self._anim.setStartValue(start)
-        self._anim.setEndValue(target)
-        self._anim.start()
-
-    def _on_indicator_moved(self, value):
-        self._indicator = QRectF(value)
-        self.update()
+        instant = not animate or not self._initialized or prefers_reduced_motion()
+        self._initialized = True
+        self._active_x.set_target(target.x(), instant=instant)
+        self._active_w.set_target(target.width(), instant=instant)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._sync_indicator(animate=False)
+        if 0 <= self._hovered < len(self._labels):
+            hr = self._slot_rect(self._hovered)
+            self._hover_x.set_value(hr.x())
+            self._hover_w.set_value(hr.width())
 
     def _index_at(self, pos: QPointF) -> int:
-        for i in range(len(self._labels)):
-            if self._slot_rect(i).contains(pos):
-                return i
-        return -1
+        return next((i for i in range(len(self._labels)) if self._slot_rect(i).contains(pos)), -1)
+
+    def _release_press(self):
+        if 0 <= self._pressed < len(self._press_springs):
+            self._press_springs[self._pressed].set_target(1.0)
+        self._pressed = -1
 
     def mouseMoveEvent(self, event):
         idx = self._index_at(event.position())
-        if idx != self._hovered:
-            self._hovered = idx
-            self.setCursor(Qt.CursorShape.PointingHandCursor if idx >= 0 else Qt.CursorShape.ArrowCursor)
-            self.update()
+        if idx == self._hovered: return
+        prev, self._hovered = self._hovered, idx
+        self.setCursor(Qt.CursorShape.PointingHandCursor if idx >= 0 else Qt.CursorShape.ArrowCursor)
+        if idx >= 0 and idx != self._current:
+            hr, jump = self._slot_rect(idx), (prev < 0 or self._hover_alpha.value < 0.05)
+            self._hover_x.set_target(hr.x(), instant=jump); self._hover_w.set_target(hr.width(), instant=jump)
+            self._hover_alpha.animate_to(1.0)
+        else:
+            self._hover_alpha.animate_to(0.0)
+        self.update()
 
     def leaveEvent(self, event):
-        if self._hovered != -1 or self._pressed != -1:
-            self._hovered = -1
-            self._pressed = -1
-            self.update()
+        self._hovered = -1; self._hover_alpha.animate_to(0.0); self._release_press(); self.update()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             idx = self._index_at(event.position())
             if idx >= 0:
-                self._pressed = idx
-                self.update()
+                self._pressed = idx; self._press_springs[idx].set_target(SCALE_PRESS); self.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            idx = self._index_at(event.position())
-            self._pressed = -1
-            if idx >= 0:
-                self.set_current_index(idx)
+            idx = self._index_at(event.position()); self._release_press()
+            if idx >= 0: self.set_current_index(idx)
             self.update()
 
     def focusInEvent(self, event):
         self._keyboard_focus = event.reason() in (
-            Qt.FocusReason.TabFocusReason,
-            Qt.FocusReason.BacktabFocusReason,
-            Qt.FocusReason.ShortcutFocusReason,
+            Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason, Qt.FocusReason.ShortcutFocusReason,
         )
-        super().focusInEvent(event)
-        self.update()
+        super().focusInEvent(event); self.update()
 
     def focusOutEvent(self, event):
-        self._keyboard_focus = False
-        super().focusOutEvent(event)
-        self.update()
+        self._keyboard_focus = False; self._release_press(); super().focusOutEvent(event); self.update()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Left and self._labels:
-            self.set_current_index((self._current - 1) % len(self._labels))
-            return
-        if event.key() == Qt.Key.Key_Right and self._labels:
-            self.set_current_index((self._current + 1) % len(self._labels))
-            return
+        if self._labels:
+            mapping = {Qt.Key.Key_Left: (self._current - 1) % len(self._labels),
+                       Qt.Key.Key_Right: (self._current + 1) % len(self._labels),
+                       Qt.Key.Key_Home: 0, Qt.Key.Key_End: len(self._labels) - 1}
+            if event.key() in mapping:
+                t = mapping[event.key()]
+                self._press_springs[t].set_value(SCALE_PRESS); self._press_springs[t].set_target(1.0)
+                self.set_current_index(t); return
         super().keyPressEvent(event)
 
     def paintEvent(self, event):
         if not self._labels:
             return
-        p = current_palette()
-        painter = QPainter(self)
+        p, painter = current_palette(), QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
         outer = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        radius = outer.height() / 2.0
-        track_color = QColor(241, 245, 252, 20) if p.dark else QColor(18, 28, 45, 17)
-        border_color = QColor(157, 179, 208, 60) if p.dark else QColor(167, 185, 208, 86)
         show_focus = self.hasFocus() and self._keyboard_focus
-        painter.setBrush(track_color)
-        painter.setPen(QPen(QColor(p.running) if show_focus else border_color, 1.8 if show_focus else 1.0))
-        painter.drawRoundedRect(outer, radius, radius)
-
-        if self._indicator.isEmpty():
-            self._indicator = self._slot_rect(self._current)
-
-        if 0 <= self._hovered < len(self._labels) and self._hovered != self._current:
-            hrect = self._slot_rect(self._hovered)
-            painter.setBrush(QColor(241, 245, 252, 16) if p.dark else QColor(18, 28, 45, 12))
+        painter.setBrush(QColor(241, 245, 252, 20) if p.dark else QColor(18, 28, 45, 17))
+        border_col = QColor(p.running) if show_focus else (QColor(157, 179, 208, 60) if p.dark else QColor(167, 185, 208, 86))
+        painter.setPen(QPen(border_col, 1.8 if show_focus else 1.0))
+        painter.drawRoundedRect(outer, outer.height() / 2.0, outer.height() / 2.0)
+        if not self._initialized:
+            self._sync_indicator(animate=False)
+        inset, slot_h = (3.0 if self._compact else 4.0), max(self.height() - (6.0 if self._compact else 8.0), 1.0)
+        if self._hover_alpha.value > 0.01 and self._hover_w.value > 1.0:
+            ha = max(0, min(255, int(round((22 if p.dark else 16) * self._hover_alpha.value))))
+            painter.setBrush(QColor(241, 245, 252, ha) if p.dark else QColor(18, 28, 45, ha))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(hrect, hrect.height() / 2.0, hrect.height() / 2.0)
+            painter.drawRoundedRect(QRectF(self._hover_x.value, inset, self._hover_w.value, slot_h), slot_h / 2.0, slot_h / 2.0)
 
-        pill = QRectF(self._indicator)
-        if self._pressed == self._current and not prefers_reduced_motion():
-            dx = pill.width() * (1.0 - SCALE_PRESS) / 2.0
-            dy = pill.height() * (1.0 - SCALE_PRESS) / 2.0
-            pill.adjust(dx, dy, -dx, -dy)
+        pill = QRectF(self._active_x.value, inset, self._active_w.value, slot_h)
+        cur_s = min(1.0, self._press_springs[self._current].value)
+        if abs(cur_s - 1.0) > 0.001:
+            pill.adjust(pill.width() * (1 - cur_s) / 2, pill.height() * (1 - cur_s) / 2,
+                        -pill.width() * (1 - cur_s) / 2, -pill.height() * (1 - cur_s) / 2)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 52) if p.dark else QColor(18, 28, 45, 20))
+        painter.drawRoundedRect(pill.translated(0.0, 1.0), pill.height() / 2.0, pill.height() / 2.0)
         painter.setBrush(QColor(p.capsule_fill))
-        rim = QColor(255, 255, 255, 68) if p.dark else QColor(255, 255, 255, 235)
-        painter.setPen(QPen(rim, 1.0))
+        painter.setPen(QPen(QColor(255, 255, 255, 76 if p.dark else 240), 1.0))
         painter.drawRoundedRect(pill, pill.height() / 2.0, pill.height() / 2.0)
 
-        base_font = self.font()
+        c_idle, c_active = QColor(p.text_secondary), QColor(p.text_primary)
         for i, title in enumerate(self._labels):
-            rect = self._slot_rect(i)
-            selected = i == self._current
-            font = QFont(base_font)
-            font.setPointSize(13)
-            font.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
+            rect, weight, s = self._slot_rect(i), self._text_weights[i].value, min(1.0, self._press_springs[i].value)
+            painter.save()
+            if abs(s - 1.0) > 0.001:
+                cx, cy = rect.center().x(), rect.center().y()
+                painter.translate(cx, cy); painter.scale(s, s); painter.translate(-cx, -cy)
+            font = QFont(self.font())
+            font.setPointSize(12 if self._compact else 13)
+            font.setWeight(QFont.Weight.DemiBold if weight >= 0.5 else QFont.Weight.Medium)
             painter.setFont(font)
-            painter.setPen(QColor(p.text_primary if selected else p.text_secondary))
+            painter.setPen(lerp_color(c_idle, c_active, weight))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, title)
+            if i in self._badges:
+                _, tone = self._badges[i]
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(p.failed if tone == "bad" else (p.attention if tone == "warn" else p.running)))
+                dx = min(rect.right() - 8.0, rect.center().x() + painter.fontMetrics().horizontalAdvance(title) / 2.0 + 5.0)
+                painter.drawEllipse(QPointF(dx, rect.center().y() - 5.0), 3.2, 3.2)
+            painter.restore()
+        painter.end()
+
+
+class _TabTransitionOverlay(QWidget):
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._old_pix = self._new_pix = self._on_done = None
+        self._direction, self._reduced, self._out_t, self._in_t = 1, False, 0.0, 0.0
+        self._out_tw = TweenChannel(TRANSITION_PANEL_OUT, 0.0, on_change=lambda v: self._upd("_out_t", v), owner=self, keep_on_reduced=True)
+        self._in_tw = TweenChannel(TRANSITION_PANEL_IN, 0.0, on_change=lambda v: self._upd("_in_t", v), on_finished=self._finish, owner=self, keep_on_reduced=True)
+        self.hide()
+
+    def _upd(self, attr: str, val: float):
+        setattr(self, attr, val); self.update()
+
+    def start(self, old_pix: QPixmap, new_pix: QPixmap, direction: int, reduced: bool, on_done):
+        self._old_pix, self._new_pix, self._on_done = old_pix, new_pix, on_done
+        self._direction, self._reduced, self._out_t, self._in_t = (1 if direction >= 0 else -1), reduced, 0.0, 0.0
+        self.setGeometry(self.parentWidget().rect()); self.raise_(); self.show()
+        self._out_tw.set_value(0.0); self._in_tw.set_value(0.0)
+        # Staggered crossfade: outgoing clears fast before incoming fades/slides in (zero double-text ghosting)
+        out_spec = TweenSpec(100.0, EASE_LEAVE) if reduced else TweenSpec(120.0, EASE_LEAVE)
+        in_spec = TweenSpec(160.0, EASE_OUT, delay_ms=70.0) if reduced else TweenSpec(240.0, EASE_ENTER, delay_ms=85.0)
+        self._out_tw.animate_to(1.0, spec=out_spec)
+        self._in_tw.animate_to(1.0, spec=in_spec)
+
+    def cancel(self):
+        self._out_tw.stop(); self._in_tw.stop(); self._old_pix = self._new_pix = None; self.hide()
+
+    def _finish(self):
+        self._out_tw.stop(); self._old_pix = self._new_pix = None; self.hide()
+        cb, self._on_done = self._on_done, None
+        if cb: cb()
+
+    def paintEvent(self, event):
+        if self._old_pix is None and self._new_pix is None:
+            return
+        painter, shift = QPainter(self), (0.0 if self._reduced else float(SHIFT_TABS))
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        # Cover live underlying stack so incoming page is never double-drawn (zero ghosting)
+        painter.fillRect(self.rect(), QColor(current_palette().canvas_base))
+        for pix, op, dx in (
+            (self._old_pix, 1.0 - self._out_t, -self._direction * shift * self._out_t),
+            (self._new_pix, self._in_t, self._direction * shift * (1.0 - self._in_t)),
+        ):
+            if pix is not None and op > 0.001:
+                painter.save(); painter.setOpacity(clamp01(op)); painter.translate(dx, 0.0)
+                painter.drawPixmap(0, 0, pix); painter.restore()
         painter.end()
 
 
 class SoftGlassTabView(QWidget):
-    """Drop-in Soft Glass tab shell with QTabWidget-compatible API and gliding capsule nav."""
-
     currentChanged = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._stack = QStackedWidget(self)
-        self.nav = SlidingCapsuleNav(self)
+        self._stack, self.nav = QStackedWidget(self), SlidingCapsuleNav(self)
         self.nav.currentChanged.connect(self._on_nav_changed)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-        layout.addWidget(self.nav)
-        layout.addWidget(self._stack, stretch=1)
-        self._fade_anim = None
-        self._fade_target = None
+        layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(10)
+        layout.addWidget(self.nav); layout.addWidget(self._stack, stretch=1)
+        self._overlay, self._fade_anim = _TabTransitionOverlay(self._stack), None
 
     def addTab(self, widget: QWidget, title: str) -> int:
-        index = self._stack.addWidget(widget)
-        self.nav.add_item(title)
-        return index
+        idx = self._stack.addWidget(widget); self.nav.add_item(title); return idx
 
-    def tabText(self, index: int) -> str:
-        return self.nav.item_text(index)
-
-    def currentIndex(self) -> int:
-        return self._stack.currentIndex()
+    def tabText(self, index: int) -> str: return self.nav.item_text(index)
+    def currentIndex(self) -> int: return self._stack.currentIndex()
 
     def setCurrentIndex(self, index: int):
-        if not (0 <= index < self._stack.count()):
-            return
-        if self.nav.current_index() != index:
-            self.nav.set_current_index(index)
-        else:
-            self._apply_stack_index(index)
+        if 0 <= index < self._stack.count():
+            self.nav.set_current_index(index) if self.nav.current_index() != index else self._apply_stack_index(index)
 
     def _on_nav_changed(self, index: int):
-        self._apply_stack_index(index)
-        self.currentChanged.emit(index)
-
-    def _clear_fade_transition(self):
-        old_anim = self._fade_anim
-        old_target = self._fade_target
-        self._fade_anim = None
-        self._fade_target = None
-        if old_anim is not None:
-            try:
-                old_anim.stop()
-                old_anim.deleteLater()
-            except RuntimeError:
-                pass
-        if old_target is not None:
-            try:
-                old_target.setGraphicsEffect(None)
-            except RuntimeError:
-                pass
+        self._apply_stack_index(index); self.currentChanged.emit(index)
 
     def _apply_stack_index(self, index: int):
-        if self._stack.currentIndex() == index:
+        old_index = self._stack.currentIndex()
+        if old_index == index:
             return
-        self._clear_fade_transition()
-        self._stack.setCurrentIndex(index)
-        if prefers_reduced_motion():
+        can_anim = self.isVisible() and self._stack.width() > 20 and self._stack.height() > 20
+        old_pix = self._stack.grab() if can_anim else None
+        self._overlay.cancel(); self._fade_anim = None; self._stack.setCurrentIndex(index)
+        if not can_anim or old_pix is None:
             return
-        target = self._stack.currentWidget()
-        if target is None:
-            return
-        effect = QGraphicsOpacityEffect(target)
-        target.setGraphicsEffect(effect)
-        anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(DURATION_PANEL_IN_MS)
-        anim.setEasingCurve(ease_out_curve())
-        anim.setStartValue(0.68)
-        anim.setEndValue(1.0)
-        self._fade_anim = anim
-        self._fade_target = target
+        self._fade_anim = self._overlay
+        self._overlay.start(
+            old_pix, self._stack.grab(), 1 if index > old_index else -1,
+            prefers_reduced_motion(), lambda: setattr(self, "_fade_anim", None),
+        )
 
-        def _on_finished(expected_anim=anim, expected_target=target):
-            if self._fade_anim is not expected_anim:
-                return
-            self._fade_anim = None
-            self._fade_target = None
-            try:
-                expected_target.setGraphicsEffect(None)
-            except RuntimeError:
-                pass
 
-        anim.finished.connect(_on_finished)
-        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+class _DisclosureVeil(QWidget):
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._progress = 1.0; self.hide()
+
+    def set_progress(self, progress: float, active: bool):
+        self._progress = clamp01(progress)
+        if active:
+            self.setGeometry(self.parentWidget().rect()); self.raise_(); self.show(); self.update()
+        else:
+            self.hide()
+
+    def paintEvent(self, event):
+        painter, bg = QPainter(self), QColor(current_palette().canvas_base)
+        alpha = max(0, min(255, int(round((1.0 - self._progress) * 215))))
+        if alpha > 0:
+            painter.fillRect(self.rect(), QColor(bg.red(), bg.green(), bg.blue(), alpha))
+        if not prefers_reduced_motion() and self.height() > 12:
+            fh = min(16.0, float(self.height()))
+            g = QLinearGradient(0.0, self.height() - fh, 0.0, float(self.height()))
+            g.setColorAt(0.0, QColor(bg.red(), bg.green(), bg.blue(), 0))
+            g.setColorAt(1.0, QColor(bg.red(), bg.green(), bg.blue(), 190))
+            painter.fillRect(QRectF(0.0, self.height() - fh, float(self.width()), fh), g)
+        painter.end()
 
 
 class AnimatedCollapsible(QWidget):
-    """Smooth height disclosure container matching Android AnimateCollapsible."""
+    """Height + opacity disclosure (350ms ease.soft), bottom fade veil, A1 fade-only reduced, A17 inert."""
 
-    def __init__(self, content: QWidget, *, max_expanded_height: int = 180, parent=None):
+    progressChanged = Signal(float)
+
+    def __init__(self, content: QWidget, *, max_expanded_height: int | None = 180, parent=None):
         super().__init__(parent)
-        self._content = content
-        self._max_expanded = max_expanded_height
-        self._expanded = False
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(content)
-        self.setMaximumHeight(0)
-        self.hide()
-        self._anim = QPropertyAnimation(self, b"maximumHeight", self)
-        self._anim.setDuration(DURATION_DISCLOSURE_MS)
-        self._anim.setEasingCurve(ease_soft_curve())
-        self._anim.finished.connect(self._on_finished)
+        self._content, self._max_expanded = content, max_expanded_height
+        self._expanded, self._progress, self._saved_enabled = False, 0.0, True
+        layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0); layout.addWidget(content)
+        self._veil = _DisclosureVeil(self)
+        self.setMaximumHeight(0); self._content.setEnabled(False); self.hide()
+        self._tween = TweenChannel(
+            TRANSITION_DISCLOSURE, 0.0, on_change=self._on_progress, on_finished=self._on_finished,
+            owner=self, keep_on_reduced=True,
+        )
 
-    def set_expanded(self, expanded: bool):
-        if self._expanded == expanded:
-            return
-        self._expanded = expanded
-        self._anim.stop()
-        if prefers_reduced_motion():
-            self.setMaximumHeight(self._max_expanded if expanded else 0)
-            self.setVisible(expanded)
-            return
+    @property
+    def is_expanded(self) -> bool: return self._expanded
+    @property
+    def progress(self) -> float: return self._progress
+    def _target_height(self) -> int:
+        if self._max_expanded is not None: return self._max_expanded
+        h = self._content.sizeHint().height()
+        if h <= 0 and self._content.layout() is not None: h = self._content.layout().sizeHint().height()
+        return max(h, 36)
+
+    def set_expanded(self, expanded: bool, *, instant: bool = False):
+        if self._expanded == expanded: return
+        self._expanded, reduced = expanded, prefers_reduced_motion()
         if expanded:
-            self.show()
-            self._anim.setStartValue(self.maximumHeight())
-            self._anim.setEndValue(self._max_expanded)
+            self._content.setEnabled(self._saved_enabled); self.show()
+            if reduced or instant:
+                self.setMaximumHeight(self._max_expanded if self._max_expanded is not None else 16777215)
         else:
-            self._anim.setStartValue(self.height())
-            self._anim.setEndValue(0)
-        self._anim.start()
+            fw = QApplication.focusWidget()
+            if fw is not None and self.isAncestorOf(fw): fw.clearFocus()
+            self._saved_enabled = self._content.isEnabled(); self._content.setEnabled(False)
+        self._tween.animate_to(1.0 if expanded else 0.0, spec=TRANSITION_FADE if reduced else TRANSITION_DISCLOSURE, instant=instant)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._veil.isVisible(): self._veil.setGeometry(self.rect())
+
+    def _on_progress(self, value: float):
+        self._progress = clamp01(value)
+        if not prefers_reduced_motion(): self.setMaximumHeight(int(round(self._target_height() * self._progress)))
+        self._veil.set_progress(self._progress, self._tween.running); self.progressChanged.emit(self._progress)
 
     def _on_finished(self):
-        if not self._expanded:
-            self.hide()
+        self._veil.set_progress(self._progress, False)
+        if self._expanded: self.setMaximumHeight(self._max_expanded if self._max_expanded is not None else 16777215)
+        else: self.setMaximumHeight(0); self.hide()
+
+
+class AnimatedBanner(AnimatedCollapsible):
+    def __init__(self, content: QWidget | None = None, *, tone: str = "error", parent=None):
+        self._own_label: QLabel | None = None
+        if content is None:
+            lbl = QLabel(""); lbl.setTextFormat(Qt.TextFormat.PlainText); lbl.setWordWrap(True)
+            lbl.setProperty("bannerTone", tone); self._own_label = content = lbl
+        super().__init__(content, max_expanded_height=None, parent=parent)
+
+    def setText(self, text: str) -> None:
+        if self._own_label is not None: self._own_label.setText(text)
+    def text(self) -> str:
+        return self._own_label.text() if self._own_label is not None else ""
+    def set_tone(self, tone: str) -> None:
+        if self._own_label is not None and self._own_label.property("bannerTone") != tone:
+            self._own_label.setProperty("bannerTone", tone)
+            self._own_label.style().unpolish(self._own_label); self._own_label.style().polish(self._own_label)
+    def set_shown(self, visible: bool, *, instant: bool = False) -> None:
+        self.set_expanded(visible, instant=instant)
+
+
+class _ToastItem(QWidget):
+    closed = Signal(object)
+
+    def __init__(self, message: str, tone: str, duration_ms: int, parent=None):
+        super().__init__(parent)
+        self.message, self.tone, self._dismissing = message, tone, False
+        self._y = 0.0 if prefers_reduced_motion() else 24.0
+        self._scale = 1.0 if prefers_reduced_motion() else SCALE_TOAST
+        self._opacity = 0.0
+        box = QHBoxLayout(self); box.setContentsMargins(14, 10, 14, 10)
+        lbl = QLabel(message); lbl.setTextFormat(Qt.TextFormat.PlainText); lbl.setWordWrap(True); box.addWidget(lbl, 1)
+        self.setMaximumWidth(340); self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._y_sp = SpringChannel(SPRING_TOAST, self._y, on_change=lambda v: self._upd("_y", v), owner=self, pixel_space=True)
+        self._s_sp = SpringChannel(SPRING_TOAST, self._scale, on_change=lambda v: self._upd("_scale", v), owner=self)
+        self._op_tw = TweenChannel(TRANSITION_FADE, 0.0, on_change=lambda v: self._upd("_opacity", clamp01(v)), owner=self, keep_on_reduced=True)
+        self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.setInterval(duration_ms); self._timer.timeout.connect(self.dismiss)
+
+    def _upd(self, attr: str, val: float): setattr(self, attr, val); self.update()
+    def start_enter(self): self._y_sp.set_target(0.0); self._s_sp.set_target(1.0); self._op_tw.animate_to(1.0); self._timer.start()
+    def mousePressEvent(self, event): self.dismiss()
+
+    def dismiss(self):
+        if self._dismissing: return
+        self._dismissing = True; self._timer.stop()
+        self._op_tw = TweenChannel(TRANSITION_DISMISS, self._opacity, on_change=lambda v: self._upd("_opacity", clamp01(v)),
+                                   on_finished=lambda: self.closed.emit(self), owner=self, keep_on_reduced=True)
+        self._op_tw.animate_to(0.0, spec=TRANSITION_DISMISS)
+        if not prefers_reduced_motion(): self._s_sp.set_target(SCALE_TOAST)
+
+    def paintEvent(self, event):
+        p, painter = current_palette(), QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing); painter.setOpacity(self._opacity)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        painter.translate(cx, cy + self._y); s = min(1.04, max(0.8, self._scale)); painter.scale(s, s); painter.translate(-cx, -cy)
+        accent = {"good": p.ended, "warn": p.attention, "error": p.failed}.get(self.tone, p.running)
+        painter.setBrush(parse_color(p.toast_fill)); painter.setPen(QPen(parse_color(p.toast_border), 1.0))
+        painter.drawRoundedRect(QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0), 13.0, 13.0)
+        painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(QColor(accent))
+        painter.drawRoundedRect(QRectF(5.0, 8.0, 3.0, max(self.height() - 16.0, 8.0)), 1.5, 1.5); painter.end()
+
+
+class ToastHost(QWidget):
+    def __init__(self, parent: QWidget):
+        super().__init__(parent); self._items: list[_ToastItem] = []
+        self._box = QVBoxLayout(self); self._box.setContentsMargins(0, 0, 0, 0); self._box.setSpacing(8)
+        self._box.setAlignment(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight); self.hide()
+
+    def show_toast(self, message: str, *, tone: str = "good", duration_ms: int = 2600) -> _ToastItem:
+        while len(self._items) >= 3: self._remove_item(self._items[0])
+        item = _ToastItem(message, tone, duration_ms, self); item.closed.connect(self._remove_item)
+        self._items.append(item); self._box.addWidget(item, alignment=Qt.AlignmentFlag.AlignRight)
+        self.show(); self.reposition(); item.start_enter(); return item
+
+    def _remove_item(self, item: _ToastItem):
+        if item in self._items: self._items.remove(item)
+        self._box.removeWidget(item); item.hide(); item.deleteLater()
+        self.hide() if not self._items else self.reposition()
+
+    def reposition(self):
+        parent = self.parentWidget()
+        if parent is None: return
+        self.adjustSize()
+        w, h = min(max(self.sizeHint().width(), 220), 360), max(self.sizeHint().height(), 44)
+        self.setGeometry(parent.width() - w - 18, parent.height() - h - 18, w, h); self.raise_()

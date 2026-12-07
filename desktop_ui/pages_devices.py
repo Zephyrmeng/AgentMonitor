@@ -1,34 +1,66 @@
-"""Phone pairing, QR dialogs, and LAN/remote profile selector with Soft Glass styling."""
+"""Phone pairing dialogs, skeleton loader, Keyed phone list, and optimistic mode switcher."""
 from functools import partial
 import math
 import time
 
-from PySide6.QtCore import QSignalBlocker, QTimer, Qt
+from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
-    QDialog, QFormLayout, QFrame, QHBoxLayout, QMessageBox, QVBoxLayout,
+    QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
 
-from desktop_ui.controls import SoftGlassComboBox
+from desktop_ui.controls import SoftGlassButton, SoftGlassComboBox
 from desktop_ui.ipc_transport import Endpoint
-from desktop_ui.motion import AmbientCanvasWidget
+from desktop_ui.motion import prefers_reduced_motion
+from desktop_ui.motion_engine import LoopChannel
 from desktop_ui.pages_status import MODE_NAMES
 from desktop_ui.qr_widget import QrCodeWidget
-from desktop_ui.widgets import button, card, label, page, section_header, set_pill, time_label
+from desktop_ui.theme_palette import current_palette
+from desktop_ui.widgets import (
+    AnimatedStatusPill, SoftGlassCard, SoftGlassConfirmDialog, SoftGlassModalDialog,
+    button, card, label, page, section_header, set_pill, time_label,
+)
 
 
-class PairingDialog(QDialog):
-    def __init__(self, parent, *, starting_monitoring: bool = False):
+class _QrSkeleton(QWidget):
+    """Soft Glass skeleton placeholder while a pairing QR offer is created (A4 reduced/hidden safe)."""
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("连接手机（添加设备）")
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(450, 635)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        canvas = AmbientCanvasWidget(self)
-        canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        outer.addWidget(canvas)
+        self._phase = 0.0
+        self.setMinimumSize(220, 220)
+        self._loop = LoopChannel(1500.0, on_phase=self._on_phase, owner=self)
 
-        self.layout = QVBoxLayout(canvas)
+    def _on_phase(self, ph: float) -> None: self._phase = ph; self.update()
+    def showEvent(self, event): super().showEvent(event); self._loop.start()
+    def hideEvent(self, event): self._loop.stop(); super().hideEvent(event)
+    def sizeHint(self) -> QSize: return QSize(260, 260)
+
+    def paintEvent(self, event):
+        p, painter = current_palette(), QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(4.0, 4.0, self.width() - 8.0, self.height() - 8.0)
+        base = QColor(241, 245, 252, 24) if p.dark else QColor(18, 28, 45, 16)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(base)
+        painter.drawRoundedRect(r, 18.0, 18.0)
+        if not prefers_reduced_motion() and self._loop.running:
+            x = r.left() + (self._phase * 1.6 - 0.3) * r.width()
+            grad = QLinearGradient(x - 60.0, r.top(), x + 60.0, r.bottom())
+            hi = QColor(255, 255, 255, 24 if p.dark else 110)
+            grad.setColorAt(0.0, QColor(255, 255, 255, 0))
+            grad.setColorAt(0.5, hi)
+            grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setBrush(grad)
+            painter.drawRoundedRect(r, 18.0, 18.0)
+        painter.end()
+
+
+class PairingDialog(SoftGlassModalDialog):
+    def __init__(self, parent, *, starting_monitoring: bool = False):
+        super().__init__(parent, title="连接手机（添加设备）")
+        self.resize(450, 640)
+        self.layout = QVBoxLayout(self.canvas)
         self.layout.setContentsMargins(20, 18, 20, 18)
         self.layout.setSpacing(12)
 
@@ -52,47 +84,40 @@ class PairingDialog(QDialog):
 
         status_row = QHBoxLayout()
         initial_status = "◌ 正在开启监控并创建配对二维码…" if starting_monitoring else "◌ 正在创建配对二维码…"
-        self.countdown = label(initial_status, style="pill")
-        set_pill(self.countdown, initial_status, "neutral")
+        self.countdown = AnimatedStatusPill(initial_status, "neutral")
+        self.countdown.setProperty("mono", True)
         status_row.addWidget(self.countdown)
         status_row.addStretch()
         self.layout.addLayout(status_row)
 
         self.qr_slot = QVBoxLayout()
         self.qr_slot.setContentsMargins(0, 0, 0, 0)
+        self.qr_slot.addWidget(_QrSkeleton(self), stretch=1)
         self.layout.addLayout(self.qr_slot, stretch=1)
 
         self.close_btn = button("取消本次配对", self.reject)
-        self.close_btn.setAutoDefault(False)
-        self.close_btn.setDefault(False)
+        self.close_btn.setAutoDefault(False); self.close_btn.setDefault(False)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.layout.addWidget(self.close_btn)
-        canvas.setFocus()
-        self.timer = QTimer(self)
-        self.timer.setInterval(250)
-        self.timer.timeout.connect(self._tick)
+        self.layout.addWidget(self.close_btn); self.canvas.setFocus()
+        self.timer = QTimer(self); self.timer.setInterval(250); self.timer.timeout.connect(self._tick)
         self.finished.connect(self.timer.stop)
-        self.uri = ""
-        self.expires = 0
+        self.uri, self.expires = "", 0
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.close_btn.hasFocus():
-            self.close_btn.clearFocus()
+        if self.close_btn.hasFocus(): self.close_btn.clearFocus()
+        if self.expires > 0 and not self.timer.isActive(): self.timer.start()
+
+    def hideEvent(self, event): self.timer.stop(); super().hideEvent(event)
 
     def show_offer(self, offer):
-        self.uri = offer["uri"]
-        self.expires = offer["exp"]
+        self.uri, self.expires = offer["uri"], offer["exp"]
         while self.qr_slot.count():
             old = self.qr_slot.takeAt(0).widget()
-            if old is not None:
-                old.hide()
-                old.setParent(None)
-                old.deleteLater()
+            if old is not None: old.hide(); old.setParent(None); old.deleteLater()
         self.qr_slot.addWidget(QrCodeWidget(self.uri), stretch=1)
         self._tick()
-        if self.isVisible():
-            self.timer.start()
+        if self.isVisible(): self.timer.start()
 
     def _tick(self):
         seconds = max(0, math.ceil(self.expires - time.time()))
@@ -102,20 +127,13 @@ class PairingDialog(QDialog):
             self.reject()
 
 
-class RemotePairingDialog(QDialog):
+class RemotePairingDialog(SoftGlassModalDialog):
     def __init__(self, parent, uri: str, *, origin: str | None = None):
-        super().__init__(parent)
+        super().__init__(parent, title="扫码连接远程中继")
         self.uri = uri
-        self.setWindowTitle("扫码连接远程中继")
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(450, 570)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        canvas = AmbientCanvasWidget(self)
-        canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        outer.addWidget(canvas)
+        self.resize(450, 580)
 
-        layout = QVBoxLayout(canvas)
+        layout = QVBoxLayout(self.canvas)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
@@ -125,12 +143,12 @@ class RemotePairingDialog(QDialog):
         header.addWidget(label("长期只读凭据", style="chip"))
         layout.addLayout(header)
 
-        self.warn_banner = label("", style="pill")
-        set_pill(
-            self.warn_banner,
-            "⚠ 此二维码包含长期只读凭据，请勿截图外传；在手机点「连接电脑 → 打开相机扫码」即可直连",
-            "warn",
+        self.warn_banner = QLabel(
+            "⚠ 此二维码包含长期只读凭据，请勿截图外传；在手机点「连接电脑 → 打开相机扫码」即可直连"
         )
+        self.warn_banner.setTextFormat(Qt.TextFormat.PlainText)
+        self.warn_banner.setWordWrap(True)
+        self.warn_banner.setProperty("bannerTone", "warn")
         layout.addWidget(self.warn_banner)
         if origin:
             layout.addWidget(label(f"远程中继 · {origin}", style="caption", mono=True))
@@ -138,31 +156,62 @@ class RemotePairingDialog(QDialog):
         layout.addWidget(QrCodeWidget(uri), stretch=1)
 
         self.close_btn = button("关闭", self.reject)
-        self.close_btn.setAutoDefault(False)
-        self.close_btn.setDefault(False)
+        self.close_btn.setAutoDefault(False); self.close_btn.setDefault(False)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        layout.addWidget(self.close_btn)
-        canvas.setFocus()
+        layout.addWidget(self.close_btn); self.canvas.setFocus()
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.close_btn.hasFocus():
-            self.close_btn.clearFocus()
+        if self.close_btn.hasFocus(): self.close_btn.clearFocus()
+
+
+class _PhoneRowCard(SoftGlassCard):
+    """Reusable keyed card for a paired phone so 1.8s polling never kills focus or animations."""
+
+    def __init__(self, phone_id: str, on_revoke, parent=None):
+        super().__init__(elevated=False, parent=parent)
+        self.phone_id = phone_id
+        self._name = ""
+        box = QVBoxLayout(self)
+        box.setContentsMargins(16, 12, 16, 12)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        info = QVBoxLayout()
+        info.setSpacing(3)
+        self.name_label = label("", style="section")
+        self.seen_label = label("", style="caption", mono=True)
+        info.addWidget(self.name_label)
+        info.addWidget(self.seen_label)
+        row.addLayout(info, stretch=1)
+        self.revoke_btn = SoftGlassButton("解除配对", danger=True)
+        self.revoke_btn.clicked.connect(lambda: on_revoke(self.phone_id, self._name))
+        row.addWidget(self.revoke_btn)
+        box.addLayout(row)
+
+    def update_data(self, phone: dict) -> None:
+        self._name = phone.get("device_name") or "未命名手机"
+        self.name_label.setText(self._name)
+        self.seen_label.setText(f"最近连接 · {time_label(phone.get('last_seen_at'))}")
+        self.revoke_btn.setAccessibleName(f"解除配对 · {self._name}")
 
 
 class DevicesPage:
-    def __init__(self, perform, submit, refresh_phones, configure_remote, report_error):
+    def __init__(self, perform, submit, refresh_phones, configure_remote, report_error, on_toast=None):
         self.perform = perform
         self.submit = submit
         self.refresh_phones = refresh_phones
         self.configure_remote = configure_remote
         self.report_error = report_error
+        self._on_toast = on_toast or (lambda *a, **kw: None)
         self.dialog = None
-        self._phones = None
+        self._phones: list[dict] | None = None
+        self._phone_rows: dict[str, _PhoneRowCard] = {}
         self._profiles = []
         self._active_profile = None
         self._monitoring = False
         self._status_mode = "lan"
+        self._busy = False
+        self._ready = True
 
         self.widget, layout = page("手机与连接", "扫码配对你的手机，并选择局域网或远程连接方式。", chip_text="局域网优先")
 
@@ -181,6 +230,10 @@ class DevicesPage:
         layout.addWidget(hero)
 
         layout.addLayout(section_header("已配对的手机"))
+        self.empty_card, empty_box = card(margins=(16, 14, 16, 14))
+        empty_box.addWidget(label("暂无配对记录。", style="muted"))
+        layout.addWidget(self.empty_card)
+
         self.rows = QVBoxLayout()
         self.rows.setSpacing(10)
         layout.addLayout(self.rows)
@@ -209,6 +262,15 @@ class DevicesPage:
         layout.addWidget(net_card)
         layout.addStretch()
         self.render_phones([])
+
+    def set_busy(self, busy: bool, ready: bool) -> None:
+        self._busy, self._ready = busy, ready
+        allow = ready and not busy
+        self.add.setEnabled(allow)
+        self.mode.setEnabled(allow)
+        self.interface.setEnabled(allow and self._effective_mode() != "remote")
+        for row_card in self._phone_rows.values():
+            row_card.revoke_btn.setEnabled(allow)
 
     def _current_active_record(self):
         return next((item for item in self._profiles if item["profile_id"] == self._active_profile), None)
@@ -251,38 +313,43 @@ class DevicesPage:
         else:
             self.hero_desc.setText("保持手机与电脑在同一局域网，点击下方按钮将自动开启监控并生成配对二维码。")
             self.add.setText("开启监控并连接手机")
-        self.interface.setEnabled(True)
+        self.interface.setEnabled(self._ready and not self._busy)
 
     def render_phones(self, phones):
-        visible = [phone for phone in phones if not phone.get("revoked_at")]
+        visible = [dict(phone) for phone in phones if not phone.get("revoked_at")]
         if visible == self._phones:
             return
         self._phones = visible
-        while self.rows.count():
-            old = self.rows.takeAt(0).widget()
-            if old is not None:
-                old.hide()
-                old.setParent(None)
-                old.deleteLater()
-        if not visible:
-            empty_card, empty_box = card(margins=(16, 14, 16, 14))
-            empty_box.addWidget(label("暂无配对记录。", style="muted"))
-            self.rows.addWidget(empty_card)
+        seen_ids = set()
+        ordered: list[_PhoneRowCard] = []
         for phone in visible:
-            name = phone.get("device_name") or "未命名手机"
-            item_card, item_box = card(margins=(16, 12, 16, 12))
-            row = QHBoxLayout()
-            row.setSpacing(10)
-            info = QVBoxLayout()
-            info.setSpacing(3)
-            info.addWidget(label(name, style="section"))
-            info.addWidget(label(f"最近连接 · {time_label(phone.get('last_seen_at'))}", style="caption", mono=True))
-            row.addLayout(info, stretch=1)
-            revoke = button("解除配对", partial(self._confirm_revoke, phone["phone_id"], name), danger=True)
-            revoke.setAccessibleName(f"解除配对 · {name}")
-            row.addWidget(revoke)
-            item_box.addLayout(row)
-            self.rows.addWidget(item_card)
+            pid = phone["phone_id"]
+            seen_ids.add(pid)
+            row_card = self._phone_rows.get(pid)
+            if row_card is None:
+                row_card = _PhoneRowCard(pid, self._confirm_revoke, parent=self.widget)
+                row_card.revoke_btn.setEnabled(self._ready and not self._busy)
+                self._phone_rows[pid] = row_card
+                self.rows.addWidget(row_card)
+            row_card.update_data(phone)
+            row_card.show()
+            ordered.append(row_card)
+
+        for stale_id in [k for k in self._phone_rows if k not in seen_ids]:
+            old = self._phone_rows.pop(stale_id)
+            self.rows.removeWidget(old)
+            old.hide()
+            old.setParent(None)
+            old.deleteLater()
+
+        # Reorder only if sequence actually drifted
+        cur_order = [self.rows.itemAt(i).widget() for i in range(self.rows.count())]
+        if cur_order != ordered:
+            for w in ordered:
+                self.rows.removeWidget(w)
+            for w in ordered:
+                self.rows.addWidget(w)
+        self.empty_card.setVisible(not visible)
 
     def update_offer(self, offer):
         dialog = self.dialog
@@ -328,29 +395,40 @@ class DevicesPage:
         profile = self.mode.itemData(index)
         if profile == self._active_profile:
             return
-        self.mode.setCurrentIndex(self.mode.findData(self._active_profile))
         if profile is None:
+            with QSignalBlocker(self.mode):
+                self.mode.setCurrentIndex(self.mode.findData(self._active_profile))
             self.configure_remote()
-        else:
-            self.perform(Endpoint.PROFILE_SWITCH, body={"profile_id": profile})
+            return
+        prev = self._active_profile
+        def rollback(*_):
+            with QSignalBlocker(self.mode):
+                self.mode.setCurrentIndex(self.mode.findData(prev))
+        self.perform(
+            Endpoint.PROFILE_SWITCH, body={"profile_id": profile},
+            on_success=lambda _: self._on_toast("已切换连接方式", tone="good"),
+            on_error=rollback,
+        )
 
     def _switch_interface(self, index):
         self.perform(Endpoint.INTERFACE, body={"ip": self.interface.itemData(index)})
 
     def _confirm_revoke(self, phone_id, name):
-        decision = QMessageBox(self.widget)
-        decision.setTextFormat(Qt.TextFormat.PlainText)
-        decision.setWindowTitle("解除配对")
-        decision.setText(f"解除「{name}」的配对？这台手机需要重新配对才能查看监控状态。")
-        decision.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
-        decision.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        decision = SoftGlassConfirmDialog(
+            self.widget.window(), "解除配对",
+            f"解除「{name}」的配对？这台手机需要重新配对才能查看监控状态。",
+            confirm_text="解除配对", danger=True,
+        )
         decision.finished.connect(lambda result: self._revoke(result, phone_id))
         decision.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         decision.open()
 
     def _revoke(self, result, phone_id):
-        if result == QMessageBox.StandardButton.Yes:
-            self.perform(Endpoint.PHONE_REVOKE, item=phone_id)
+        if result == QDialog.DialogCode.Accepted:
+            self.perform(
+                Endpoint.PHONE_REVOKE, item=phone_id,
+                on_success=lambda _: self._on_toast("已解除手机配对", tone="good"),
+            )
 
     def open_pairing(self):
         if self.dialog is not None:
@@ -378,10 +456,8 @@ class DevicesPage:
                     on_success=lambda offer: self._show_offer(dialog, offer),
                     on_error=lambda *_: dialog.reject() if self.dialog is dialog else None,
                 )
-
             self.perform(
-                Endpoint.START,
-                on_success=after_start,
+                Endpoint.START, on_success=after_start,
                 on_error=lambda *_: dialog.reject() if self.dialog is dialog else None,
             )
         else:
@@ -392,34 +468,25 @@ class DevicesPage:
             )
 
     def _show_remote_qr(self, data):
-        if self.dialog is not None or not isinstance(data.get("uri"), str):
-            return
+        if self.dialog is not None or not isinstance(data.get("uri"), str): return
         dialog = RemotePairingDialog(self.widget.window(), data["uri"], origin=data.get("origin"))
         self.dialog = dialog
         dialog.finished.connect(lambda _: self._close_remote_dialog(dialog))
         dialog.open()
 
     def _close_remote_dialog(self, dialog):
-        if self.dialog is dialog:
-            self.dialog = None
+        if self.dialog is dialog: self.dialog = None
         dialog.deleteLater()
 
     def _show_offer(self, dialog, offer):
-        if self.dialog is not dialog:
-            return
+        if self.dialog is not dialog: return
         if not isinstance(offer.get("uri"), str) or type(offer.get("exp")) is not int:
-            dialog.reject()
-            return
+            dialog.reject(); return
         dialog.show_offer(offer)
 
     def _cancel_pairing(self, dialog):
         self.dialog = None
-
-        # Serial IPC guarantees cancel follows start, even if closed while creating the offer.
         def cancelled(result):
-            if result.error:
-                self.report_error(Endpoint.PAIR_CANCEL, result.error)
+            if result.error: self.report_error(Endpoint.PAIR_CANCEL, result.error)
             self.refresh_phones()
-
-        self.submit(Endpoint.PAIR_CANCEL, cancelled)
-        dialog.deleteLater()
+        self.submit(Endpoint.PAIR_CANCEL, cancelled); dialog.deleteLater()

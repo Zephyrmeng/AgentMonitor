@@ -18,7 +18,7 @@ for pattern in ("*.json", "*.template", "*.md"):
     datas.extend((str(path), "collector/install_plan") for path in (root / "collector/install_plan").glob(pattern))
 datas.extend((str(path), "licenses") for path in (root / "packaging/licenses").glob("*.txt"))
 binaries = []
-hiddenimports = ["desktop_runtime.core", "desktop_runtime.hook_entry"]
+hiddenimports = ["desktop_runtime.core", "desktop_runtime.hook_entry", "PySide6.QtSvg"]
 for name in ("cryptography", "zeroconf"):
     package_data, package_binaries, imports = collect_all(name)
     datas += package_data
