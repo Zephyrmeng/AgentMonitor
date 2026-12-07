@@ -46,31 +46,31 @@
 
     <!-- Read-only badge -->
     <g transform="translate(80 13)">
-      <rect x="0" y="0" width="302" height="38" rx="19" fill="#132924" stroke="#28664C" stroke-width="1.2"/>
+      <rect x="0" y="0" width="316" height="38" rx="19" fill="#132924" stroke="#28664C" stroke-width="1.2"/>
       <circle cx="20" cy="19" r="5" fill="#4BCE8B"/>
-      <text x="35" y="25" fill="#7BE8B3" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="600">v0.11 · STRICTLY READ-ONLY</text>
+      <text x="35" y="25" fill="#7BE8B3" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="600">v1.0.0 · STRICTLY READ-ONLY</text>
     </g>
 
     <!-- Project name -->
     <text x="0" y="130" fill="#F4F7FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="54" font-weight="700" letter-spacing="-1.0">Agent Monitor</text>
 
     <!-- Two-line value proposition -->
-    <text x="0" y="174" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="21" font-weight="500">macOS &amp; Windows Desktop + Android 13–17 Read-Only App</text>
-    <text x="0" y="208" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="400">LAN-first, zero-CLI monitor for Codex · Claude Code · Antigravity</text>
+    <text x="0" y="174" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="21" font-weight="500">macOS &amp; Windows Desktop + Android 13–17 Companion App</text>
+    <text x="0" y="208" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="400">Watch 9 local AI coding agents from your phone while away</text>
 
-    <!-- Bottom 3 invariant chips -->
+    <!-- Bottom 3 experience chips -->
     <g transform="translate(0 240)">
-      <rect x="0" y="0" width="218" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <rect x="0" y="0" width="214" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
       <circle cx="20" cy="19" r="4.5" fill="#579DF8"/>
-      <text x="34" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">LAN-First · Zero CLI</text>
+      <text x="34" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Wi-Fi QR Connect</text>
 
-      <rect x="230" y="0" width="174" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
-      <circle cx="250" cy="19" r="4.5" fill="#F6A641"/>
-      <text x="264" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">403 Read-Only</text>
+      <rect x="226" y="0" width="252" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <circle cx="246" cy="19" r="4.5" fill="#F6A641"/>
+      <text x="260" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Read-Only · No Control</text>
 
-      <rect x="0" y="50" width="316" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <rect x="0" y="50" width="308" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
       <circle cx="20" cy="69" r="4.5" fill="#4BCE8B"/>
-      <text x="34" y="75" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Zero ACCESS_LOCAL_NETWORK</text>
+      <text x="34" y="75" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Live Island · 4 Home Widgets</text>
     </g>
   </g>
 
@@ -80,9 +80,9 @@
 
     <!-- Top status pills -->
     <g transform="translate(20 18)">
-      <rect x="0" y="0" width="266" height="36" rx="18" fill="#1F2B44" stroke="#334569" stroke-width="1"/>
+      <rect x="0" y="0" width="276" height="36" rx="18" fill="#1F2B44" stroke="#334569" stroke-width="1"/>
       <circle cx="18" cy="18" r="5" fill="#579DF8"/>
-      <text x="32" y="24" fill="#F1F5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="600">Desktop Online · LAN TLS</text>
+      <text x="32" y="24" fill="#F1F5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="600">Desktop Online · Local Wi-Fi</text>
 
       <rect x="288" y="0" width="148" height="36" rx="18" fill="#142B26" stroke="#28664C" stroke-width="1"/>
       <path d="M307,17 V14 A4.5,4.5 0 0,1 316,14 V17 M304.5,17 H318.5 V25 H304.5 Z" fill="none" stroke="#4BCE8B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -117,7 +117,7 @@
     <g transform="translate(20 256)">
       <rect x="0" y="0" width="436" height="54" rx="14" fill="#141B2B" stroke="#293652" stroke-width="1"/>
       <circle cx="18" cy="27" r="4.5" fill="#4BCE8B"/>
-      <text x="32" y="33" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500" letter-spacing="-0.25">HyperOS 4 Island · Widgets · Optional 5G Relay</text>
+      <text x="32" y="33" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500" letter-spacing="-0.25">Live Island · 4 Widgets · Quota View · 5G Relay</text>
     </g>
   </g>
 </svg>

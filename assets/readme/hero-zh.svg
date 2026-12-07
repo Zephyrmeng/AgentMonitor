@@ -46,31 +46,31 @@
 
     <!-- 严格只读标识胶囊 -->
     <g transform="translate(80 13)">
-      <rect x="0" y="0" width="220" height="38" rx="19" fill="#132924" stroke="#28664C" stroke-width="1.2"/>
+      <rect x="0" y="0" width="236" height="38" rx="19" fill="#132924" stroke="#28664C" stroke-width="1.2"/>
       <circle cx="20" cy="19" r="5" fill="#4BCE8B"/>
-      <text x="35" y="25" fill="#7BE8B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="600">v0.11 · 严格只读监控</text>
+      <text x="35" y="25" fill="#7BE8B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="600">v1.0.0 · 严格只读监控</text>
     </g>
 
     <!-- 项目名称 -->
     <text x="0" y="130" fill="#F4F7FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="54" font-weight="700" letter-spacing="-1.0">Agent Monitor</text>
 
     <!-- 两行核心价值定位 -->
-    <text x="0" y="174" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="500">macOS &amp; Windows 桌面端 + Android 13–17 只读手机端</text>
-    <text x="0" y="208" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="20" font-weight="400">局域网优先 · 零终端直连 Codex · Claude Code · Antigravity</text>
+    <text x="0" y="174" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="500">macOS &amp; Windows 桌面端 + Android 13–17 手机端</text>
+    <text x="0" y="208" fill="#9AA7C0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="20" font-weight="400">离开工位，也能用手机实时看 9 款本地 AI 编程助手的进度</text>
 
-    <!-- 底部 3 枚工程事实徽章 -->
+    <!-- 底部 3 枚核心体验徽章 -->
     <g transform="translate(0 240)">
-      <rect x="0" y="0" width="214" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <rect x="0" y="0" width="206" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
       <circle cx="20" cy="19" r="4.5" fill="#579DF8"/>
-      <text x="34" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">局域网优先 · 零终端</text>
+      <text x="34" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">同 Wi-Fi 扫码即连</text>
 
-      <rect x="226" y="0" width="194" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
-      <circle cx="246" cy="19" r="4.5" fill="#F6A641"/>
-      <text x="260" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">控制接口恒定 403</text>
+      <rect x="218" y="0" width="224" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <circle cx="238" cy="19" r="4.5" fill="#F6A641"/>
+      <text x="252" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">全程只读 · 不改代码</text>
 
-      <rect x="0" y="50" width="302" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
+      <rect x="0" y="50" width="276" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
       <circle cx="20" cy="69" r="4.5" fill="#4BCE8B"/>
-      <text x="34" y="75" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">零 ACCESS_LOCAL_NETWORK</text>
+      <text x="34" y="75" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">超级岛胶囊 · 4 尺寸小组件</text>
     </g>
   </g>
 
@@ -80,9 +80,9 @@
 
     <!-- 顶行：跨平台电脑端在线 + 只读锁标 -->
     <g transform="translate(20 18)">
-      <rect x="0" y="0" width="256" height="36" rx="18" fill="#1F2B44" stroke="#334569" stroke-width="1"/>
+      <rect x="0" y="0" width="262" height="36" rx="18" fill="#1F2B44" stroke="#334569" stroke-width="1"/>
       <circle cx="20" cy="18" r="5" fill="#579DF8"/>
-      <text x="34" y="24" fill="#F1F5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">电脑端在线 · 局域网 TLS</text>
+      <text x="34" y="24" fill="#F1F5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600">电脑端在线 · 同 Wi-Fi 直连</text>
 
       <rect x="330" y="0" width="106" height="36" rx="18" fill="#142B26" stroke="#28664C" stroke-width="1"/>
       <path d="M350,17 V14 A4.5,4.5 0 0,1 359,14 V17 M347.5,17 H361.5 V25 H347.5 Z" fill="none" stroke="#4BCE8B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -117,7 +117,7 @@
     <g transform="translate(20 256)">
       <rect x="0" y="0" width="436" height="54" rx="14" fill="#141B2B" stroke="#293652" stroke-width="1"/>
       <circle cx="20" cy="27" r="4.5" fill="#4BCE8B"/>
-      <text x="34" y="33" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">HyperOS 4 超级岛 · 小组件 · 可选 5G 中继</text>
+      <text x="34" y="33" fill="#DCE5F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="500">HyperOS 4 超级岛 · 4 尺寸小组件 · 多助手额度</text>
     </g>
   </g>
 </svg>
