@@ -8,10 +8,10 @@ import sys
 from PySide6.QtCore import QEvent, QTimer, Slot
 from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu,
-    QScrollArea, QSystemTrayIcon, QVBoxLayout,
+    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QSystemTrayIcon, QVBoxLayout,
 )
 
+from desktop_ui.collapsible import make_stable_scroll_area
 from desktop_ui.controls import RefreshSpinButton
 from desktop_ui.ipc_client import CoreState, IpcClient
 from desktop_ui.ipc_transport import Endpoint
@@ -25,25 +25,18 @@ from desktop_ui.theme import apply_theme, pulse_icon
 from desktop_ui.widgets import AnimatedStatusPill, diagnostic_text, label, set_pill
 
 READ_ERRORS = {
-    Endpoint.STATUS: "无法读取监控状态",
-    Endpoint.AGENTS: "无法读取 Agent 接入状态",
-    Endpoint.PHONES: "无法读取配对记录",
-    Endpoint.PROFILES: "无法读取连接方式",
-    Endpoint.INTERFACES: "无法读取局域网网卡",
-    Endpoint.SETTINGS: "无法读取桌面设置",
+    Endpoint.STATUS: "无法读取监控状态", Endpoint.AGENTS: "无法读取 Agent 接入状态",
+    Endpoint.PHONES: "无法读取配对记录", Endpoint.PROFILES: "无法读取连接方式",
+    Endpoint.INTERFACES: "无法读取局域网网卡", Endpoint.SETTINGS: "无法读取桌面设置",
 }
 ACTION_ERRORS = {
-    Endpoint.START: "无法开启监控",
-    Endpoint.STOP: "无法停止监控",
+    Endpoint.START: "无法开启监控", Endpoint.STOP: "无法停止监控",
     Endpoint.AGENT_ACTION: "未能完成 Agent 接入操作",
     Endpoint.PAIR_START: "无法创建配对二维码。请确认监控已开启，电脑与手机在同一局域网。",
     Endpoint.PAIR_CANCEL: "未能确认配对已取消。配对串会在有效期结束时失效。",
-    Endpoint.PHONE_REVOKE: "无法解除手机配对",
-    Endpoint.INTERFACE: "无法更改局域网网卡",
-    Endpoint.PROFILE_SWITCH: "无法切换连接方式",
-    Endpoint.REMOTE: "未能保存远程连接",
-    Endpoint.PROFILE_DELETE: "无法删除远程连接配置",
-    Endpoint.REMOTE_QR: "无法生成远程配对二维码",
+    Endpoint.PHONE_REVOKE: "无法解除手机配对", Endpoint.INTERFACE: "无法更改局域网网卡",
+    Endpoint.PROFILE_SWITCH: "无法切换连接方式", Endpoint.REMOTE: "未能保存远程连接",
+    Endpoint.PROFILE_DELETE: "无法删除远程连接配置", Endpoint.REMOTE_QR: "无法生成远程配对二维码",
     Endpoint.SAVE_SETTINGS: "未能保存桌面设置",
 }
 
@@ -104,7 +97,9 @@ class MainWindow(QMainWindow):
             open_agents=lambda: self.tabs.setCurrentIndex(1),
             open_devices=lambda: self.tabs.setCurrentIndex(2),
         )
-        self.agents = AgentsPage(self.perform, on_refresh=lambda: self.read(Endpoint.AGENTS, self._render_agents))
+        self.agents = AgentsPage(
+            self.perform, on_refresh=self._manual_refresh_agents, on_toast=self.show_toast,
+        )
         self.devices = DevicesPage(
             self.perform, self.submit, self.refresh_phones, self._open_remote_settings,
             self._report_error, on_toast=self.show_toast,
@@ -118,10 +113,7 @@ class MainWindow(QMainWindow):
             ("状态", self.status), ("Agent", self.agents),
             ("手机与连接", self.devices), ("设置", self.settings),
         ):
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setWidget(content.widget)
-            self.tabs.addTab(scroll, title)
+            self.tabs.addTab(make_stable_scroll_area(content.widget), title)
         self.tabs.currentChanged.connect(self.refresh_page)
         shell.addWidget(self.tabs, stretch=1)
 
@@ -327,6 +319,15 @@ class MainWindow(QMainWindow):
         self.devices.render_phones(data.get("phones", []))
         self.devices.update_offer(data.get("active_offer"))
 
+    def _manual_refresh_agents(self):
+        def _done(data):
+            self._render_agents(data)
+            agents = data.get("agents", [])
+            attn = sum(1 for a in agents if a.get("status") in ("error", "awaiting_trust"))
+            msg = f"已完成检查，{attn} 项待处理" if attn else "已完成全部 Agent 检查"
+            self.show_toast(msg, tone="warn" if attn else "good")
+        self.read(Endpoint.AGENTS, _done)
+
     def _render_agents(self, data):
         agents = data.get("agents", [])
         self.agents.render(agents)
@@ -420,7 +421,7 @@ class MainWindow(QMainWindow):
 
     def perform(self, endpoint, on_success=None, body=None, on_error=None, **target):
         if self._busy or self._quitting or self.client.runtime is None:
-            return
+            return False
         self.feedback.set_shown(False)
         self._busy = True
         self._update_controls()
@@ -454,6 +455,7 @@ class MainWindow(QMainWindow):
                 self.refresh_phones()
             self.refresh()
         self.client.submit(endpoint, finished, body, **target)
+        return True
 
     def show_diagnostics(self, visible):
         self.drawer.setChecked(visible)

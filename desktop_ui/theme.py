@@ -335,6 +335,9 @@ def _build_stylesheet(p: SoftGlassPalette, surface_solid: str) -> str:
         QScrollBar::handle:vertical:hover {{
             background: {scroll_hover};
         }}
+        QScrollBar:vertical[scrollable="false"]::handle:vertical {{
+            background: transparent;
+        }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
             background: transparent;

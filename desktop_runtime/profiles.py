@@ -303,7 +303,7 @@ class ProfileController:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         queue = Outbox(path, producer_id="desktop-collector", timeout=0.15)
         try:
-            return _ProfileSender(Sender(queue, post),
+            return _ProfileSender(Sender(queue, post, enable_telemetry=True),
                                   self._local_ingest if profile.mode == "lan" else None)
         except BaseException:
             queue.db.close()

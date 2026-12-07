@@ -1,5 +1,6 @@
 """Detect all 8 local agents and edit only the hook groups registered by this installation."""
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ from platform_adapters.atomic_fs import atomic_write, timestamped_backup
 from platform_adapters.locks import RoutingLock
 
 from ._agent_hooks import (
-    HookConflict, NAMES, SOURCES, codex_key, codex_state, config_dir, digest, expected_groups,
+    HookConflict, NAMES, SOURCES, config_dir, digest, expected_groups,
     helper_args, hook_command, hook_groups, json_bytes, known_apps, plain_file, read_document,
     read_raw_file, trusted,
 )
@@ -18,6 +19,13 @@ from ._agent_hooks_extended import (
     resolve_qoder_config_dir, zcode_command_token, zcode_process_handler,
 )
 from ._agent_hooks_toml import TomlHookError, parse_kimi_toml, rewrite_kimi_toml
+from ._agent_ownership import (
+    CORRUPT_MANIFEST_DETAIL, CORRUPT_RECORD_DETAIL, UPGRADE_DETAIL, contains_unowned,
+    discover_live_corrupt_entries, has_instance_hooks_json, inspect_recorded_json,
+    inspect_recorded_kimi, install_recorded_json, install_recorded_kimi, is_instance_handler,
+    load_salvage_entries, remove_recorded_json, salvage_install_json, salvage_kimi,
+    salvage_remove_json, schema_drifted, validate_ownership_record,
+)
 
 _ALIASES = {
     "claude_code": "claude", "codex_cli": "codex", "codex_desktop": "codex",
@@ -77,25 +85,38 @@ class AgentManager:
         command = hook_command(self.helper, self.state_file, SOURCES[agent], self.platform, self.env)
         return command, expected_groups(agent, command)
 
-    def _entries(self):
-        raw, journal = read_document(self.manifest)
+    def _salvage_corrupt_manifest(self, base_entries=None):
+        entries = dict(base_entries) if isinstance(base_entries, dict) else load_salvage_entries(self.manifest)
+        discover_live_corrupt_entries(self.paths, self.state_file, self._command_and_desired, entries)
+        return {"agents": entries}, True
+
+    def _load_journal(self):
+        try:
+            raw, journal = read_document(self.manifest)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            if not plain_file(self.manifest):
+                raise
+            return self._salvage_corrupt_manifest()
         if raw is None:
-            return {"agents": {}}
+            return {"agents": {}}, False
         entries = journal.get("agents") if isinstance(journal, dict) else None
         if not isinstance(entries, dict):
-            raise HookConflict("Ownership records are corrupt. Restore managed-hooks.json from a backup.")
+            return self._salvage_corrupt_manifest()
         pending = journal.get("pending")
         if pending is not None:
+            if not isinstance(pending, dict) or pending.get("agent") not in self.paths:
+                seed = {k: v for k, v in entries.items() if isinstance(k, str) and isinstance(v, dict)}
+                return self._salvage_corrupt_manifest(seed)
             path = self.paths[pending["agent"]]
-            if str(path) != pending["path"]:
+            if str(path) != pending.get("path"):
                 raise HookConflict("Hook path changed during an update. Restore the original config directory.")
-            raw = read_raw_file(path)
-            if digest(raw) == pending["after"]:
-                self._record(entries, pending["agent"], pending["record"])
-            elif digest(raw) != pending["before"]:
+            target_raw = read_raw_file(path)
+            if digest(target_raw) == pending.get("after"):
+                self._record(entries, pending["agent"], pending.get("record"))
+            elif digest(target_raw) != pending.get("before"):
                 raise HookConflict("Hook update interrupted by an external edit. Check the timestamped backup.")
             atomic_write(self.manifest, json_bytes({"agents": entries}))
-        return {"agents": entries}
+        return {"agents": entries}, False
 
     @staticmethod
     def _record(entries, agent, record):
@@ -104,8 +125,16 @@ class AgentManager:
         else:
             entries[agent] = record
 
-    def _commit(self, journal, agent, path, raw, new_bytes, record):
+    def _write_manifest_only(self, journal, agent, record):
+        if plain_file(self.manifest):
+            timestamped_backup(self.manifest)
+        self._record(journal["agents"], agent, record)
+        atomic_write(self.manifest, json_bytes({"agents": journal["agents"]}))
+
+    def _commit(self, journal, agent, path, raw, new_bytes, record, *, force_manifest=False):
         if digest(raw) == digest(new_bytes):
+            if force_manifest or journal["agents"].get(agent) != record:
+                self._write_manifest_only(journal, agent, record)
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if read_raw_file(path) != raw:
@@ -114,15 +143,16 @@ class AgentManager:
             timestamped_backup(path)
         if plain_file(self.manifest):
             timestamped_backup(self.manifest)
+        clean_journal = {"agents": journal["agents"]}
         pending = {"agent": agent, "path": str(path), "before": digest(raw),
                    "after": digest(new_bytes), "record": record}
-        atomic_write(self.manifest, json_bytes({**journal, "pending": pending}))
+        atomic_write(self.manifest, json_bytes({**clean_journal, "pending": pending}))
         if read_raw_file(path) != raw:
-            atomic_write(self.manifest, json_bytes(journal))
+            atomic_write(self.manifest, json_bytes(clean_journal))
             raise HookConflict("Hook configuration changed during the update. Retry after the agent finishes editing.")
         atomic_write(path, new_bytes)
-        self._record(journal["agents"], agent, record)
-        atomic_write(self.manifest, json_bytes(journal))
+        self._record(clean_journal["agents"], agent, record)
+        atomic_write(self.manifest, json_bytes(clean_journal))
 
     def _status(self, agent, installed, status, detail, guidance="", *, owned=False, signal=None, repair=False):
         return {"id": agent, "name": NAMES[agent], "installed": installed, "status": status,
@@ -130,19 +160,73 @@ class AgentManager:
                 "can_enable": status == "not_enabled", "can_repair": repair,
                 "can_disable": owned, "last_signal_at": signal, "guidance": guidance}
 
-    def _apply_kimi(self, action, journal, record, installed):
+    def _finish_connected_status(self, agent, path, doc, record, installed):
+        if agent != "kimi_code":
+            policy_err = check_agent_policy_conflict(agent, doc, platform=self.platform, env=self.env)
+            if policy_err:
+                raise HookConflict(policy_err)
+        signal, recent = self.last_signal(agent)
+        if signal and self._timestamp(signal) < self._timestamp(record["registered_at"]):
+            signal, recent = None, False
+        if agent == "codex" and not trusted(path, record["slots"], platform=self.platform, env=self.env):
+            detail = ("Recent Codex signal observed, but not all managed hooks are trusted."
+                      if recent else "Codex hooks are registered.")
+            return self._status(agent, installed, "awaiting_trust", detail,
+                                "Review and trust Agent Monitor in Codex CLI /hooks or Codex Desktop Settings → Hooks.",
+                                owned=True, signal=signal)
+        return self._status(agent, installed, "connected_active" if recent else "connected_idle",
+                            "Recent agent signal observed." if recent else "Hook configuration verified.",
+                            owned=True, signal=signal)
+
+    def _handle_corrupt_kimi(self, action, journal, manifest_corrupt, record, raw, hooks_list, installed):
         agent, path = "kimi_code", self.paths["kimi_code"]
-        owned = record is not None
+        command, desired = self._command_and_desired(agent)
+        has_live = any(is_instance_handler(agent, it, self.state_file, command) for it in hooks_list)
+        from_corrupt_manifest = manifest_corrupt or (isinstance(record, dict) and record.get("corrupt_manifest") is True)
+        detail = CORRUPT_MANIFEST_DETAIL if from_corrupt_manifest else CORRUPT_RECORD_DETAIL
+        if action in ("check", "enable"):
+            return self._status(
+                agent, installed, "error", detail,
+                "Choose Repair to rebuild ownership metadata, or Disable to remove managed hooks.",
+                owned=bool(has_live or record is not None), repair=True,
+            )
+        if action == "disable":
+            new_bytes, _ = salvage_kimi("disable", raw, hooks_list, desired, self.state_file, command)
+            if new_bytes != raw and new_bytes is not None:
+                self._commit(journal, agent, path, raw, new_bytes, None, force_manifest=True)
+            else:
+                if read_raw_file(path) != raw:
+                    raise HookConflict("Hook configuration changed during the update. Retry.")
+                self._write_manifest_only(journal, agent, None)
+            return self._inactive(agent, self._installed(agent))
+        if not self._helper_ready():
+            raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
+        if not installed and not has_live:
+            self._write_manifest_only(journal, agent, None)
+            return self._inactive(agent, False)
+        new_bytes, slots = salvage_kimi("repair", raw, hooks_list, desired, self.state_file, command)
+        new_rec = {"path": str(path), "command": command, "digest": digest(command.encode()),
+                   "slots": slots, "registered_at": datetime.now(timezone.utc).isoformat()}
+        self._commit(journal, agent, path, raw, new_bytes, new_rec, force_manifest=True)
+        return self._finish_connected_status(agent, path, {}, new_rec, True)
+
+    def _apply_kimi(self, action, journal, manifest_corrupt, record, installed):
+        agent, path = "kimi_code", self.paths["kimi_code"]
         raw = read_raw_file(path)
         try:
             _, doc, _ = parse_kimi_toml(raw)
         except TomlHookError as exc:
             raise HookConflict(str(exc)) from exc
         hooks_list = doc.get("hooks", [])
+        rec_state = validate_ownership_record(agent, path, record)
+        if rec_state == "corrupt":
+            return self._handle_corrupt_kimi(action, journal, manifest_corrupt, record, raw, hooks_list, installed)
+        owned = rec_state == "valid"
         if not installed and not owned:
             return self._inactive(agent, installed)
         command, desired = self._command_and_desired(agent)
-        missing, live_indices = self._inspect_kimi(path, hooks_list, record)
+        missing, live_indices = inspect_recorded_kimi(hooks_list, record if owned else None)
+        drifted = owned and schema_drifted(record, command, desired)
 
         if action == "disable":
             if len(missing) != len(record["slots"]):
@@ -155,22 +239,21 @@ class AgentManager:
             else:
                 if read_raw_file(path) != raw:
                     raise HookConflict("Hook configuration changed during the update. Retry.")
-                timestamped_backup(self.manifest)
-                self._record(journal["agents"], agent, None)
-                atomic_write(self.manifest, json_bytes(journal))
+                self._write_manifest_only(journal, agent, None)
             return self._inactive(agent, self._installed(agent))
 
         if action in ("enable", "repair"):
             if not self._helper_ready():
                 raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
-            if owned and action == "enable" and (missing or record["command"] != command):
-                return self._needs_repair(agent, installed, missing)
-            if not owned or missing or record["command"] != command:
-                new_bytes, slots = self._install_kimi(raw, hooks_list, desired, record, missing, live_indices)
+            if owned and action == "enable" and (missing or drifted):
+                return self._needs_repair(agent, installed, missing, upgrade=drifted and record["command"] == command)
+            if not owned or missing or drifted:
+                new_bytes, slots = install_recorded_kimi(raw, hooks_list, desired, record, missing, live_indices)
                 record = {"path": str(path), "command": command, "digest": digest(command.encode()),
                           "slots": slots, "registered_at": datetime.now(timezone.utc).isoformat()}
                 self._commit(journal, agent, path, raw, new_bytes, record)
                 owned = True
+                missing, drifted = [], False
 
         if not owned:
             if any(entry in hooks_list for entry in desired.values()):
@@ -178,49 +261,95 @@ class AgentManager:
             return self._inactive(agent, installed)
         if missing and action == "check":
             return self._needs_repair(agent, installed, missing)
-        if record["command"] != command or not self._helper_ready():
-            return self._needs_repair(agent, installed, [])
-        signal, recent = self.last_signal(agent)
-        if signal and self._timestamp(signal) < self._timestamp(record["registered_at"]):
-            signal, recent = None, False
-        return self._status(agent, installed, "connected_active" if recent else "connected_idle",
-                            "Recent agent signal observed." if recent else "Hook configuration verified.",
-                            owned=True, signal=signal)
+        if drifted or not self._helper_ready():
+            return self._needs_repair(agent, installed, [], upgrade=drifted and record["command"] == command and self._helper_ready())
+        return self._finish_connected_status(agent, path, {}, record, installed)
+
+    def _handle_corrupt_json(self, agent, action, journal, manifest_corrupt, record, path, raw, doc, groups,
+                             installed, had_hooks_key, prior_zcode_enabled):
+        command, desired = self._command_and_desired(agent)
+        has_live = has_instance_hooks_json(agent, groups, self.state_file, command)
+        from_corrupt_manifest = manifest_corrupt or (isinstance(record, dict) and record.get("corrupt_manifest") is True)
+        detail = CORRUPT_MANIFEST_DETAIL if from_corrupt_manifest else CORRUPT_RECORD_DETAIL
+        if action in ("check", "enable"):
+            return self._status(
+                agent, installed, "error", detail,
+                "Choose Repair to rebuild ownership metadata, or Disable to remove managed hooks.",
+                owned=bool(has_live or record is not None), repair=True,
+            )
+        if action == "disable":
+            changed = salvage_remove_json(agent, doc, groups, record, self.state_file, command)
+            if changed:
+                self._commit(journal, agent, path, raw, json_bytes(doc), None, force_manifest=True)
+            else:
+                if read_raw_file(path) != raw:
+                    raise HookConflict("Hook configuration changed during the update. Retry.")
+                self._write_manifest_only(journal, agent, None)
+            return self._inactive(agent, self._installed(agent))
+        if not self._helper_ready():
+            raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
+        if not installed and not has_live:
+            self._write_manifest_only(journal, agent, None)
+            return self._inactive(agent, False)
+        if agent == "antigravity":
+            policy_err = check_agent_policy_conflict(agent, doc, platform=self.platform, env=self.env)
+            if policy_err:
+                raise HookConflict(policy_err)
+        slots = salvage_install_json(
+            agent, path, doc, groups, desired, self.state_file, command, platform=self.platform, env=self.env,
+        )
+        new_rec = {
+            "path": str(path), "command": command, "digest": digest(command.encode()),
+            "slots": slots, "registered_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if agent == "zcode":
+            prev_dict = record if isinstance(record, dict) else {}
+            new_rec["prior_hooks_enabled"] = prev_dict.get("prior_hooks_enabled", prior_zcode_enabled)
+            new_rec["had_hooks_key"] = prev_dict.get("had_hooks_key", had_hooks_key)
+        self._commit(journal, agent, path, raw, json_bytes(doc), new_rec, force_manifest=True)
+        return self._finish_connected_status(agent, path, doc, new_rec, True)
 
     def _apply(self, agent, action):
         installed = False
         owned = False
         try:
             with RoutingLock(self.data_dir / "managed-hooks.lock"):
-                journal = self._entries()
+                journal, manifest_corrupt = self._load_journal()
                 record = journal["agents"].get(agent)
-                owned = record is not None
                 installed = self._installed(agent)
-                if action == "disable" and not owned:
-                    return self._inactive(agent, installed)
                 if agent == "kimi_code":
-                    return self._apply_kimi(action, journal, record, installed)
+                    if action == "disable" and record is None:
+                        return self._inactive(agent, installed)
+                    return self._apply_kimi(action, journal, manifest_corrupt, record, installed)
 
                 path = self.paths[agent]
+                rec_state = validate_ownership_record(agent, path, record)
+                owned = rec_state == "valid"
+                if action == "disable" and rec_state == "none":
+                    return self._inactive(agent, installed)
                 raw, doc = read_document(path)
                 had_hooks_key = "hooks" in doc
                 prior_zcode_enabled = (doc.get("hooks", {}).get("enabled")
                                        if agent == "zcode" and isinstance(doc.get("hooks"), dict) else None)
                 groups = hook_groups(doc, agent)
+                if rec_state == "corrupt":
+                    return self._handle_corrupt_json(
+                        agent, action, journal, manifest_corrupt, record, path, raw, doc, groups,
+                        installed, had_hooks_key, prior_zcode_enabled,
+                    )
                 if not installed and not owned:
                     return self._inactive(agent, installed)
                 command, desired = self._command_and_desired(agent)
-                missing = self._inspect(agent, path, groups, record)
+                missing = inspect_recorded_json(agent, groups, record if owned else None)
+                drifted = owned and schema_drifted(record, command, desired)
                 if action == "disable":
                     if len(missing) != len(record["slots"]):
-                        self._remove(agent, doc, groups, record, missing)
+                        remove_recorded_json(agent, doc, groups, record, missing)
                         self._commit(journal, agent, path, raw, json_bytes(doc), None)
                     else:
                         if read_raw_file(path) != raw:
                             raise HookConflict("Hook configuration changed during the update. Retry.")
-                        timestamped_backup(self.manifest)
-                        self._record(journal["agents"], agent, None)
-                        atomic_write(self.manifest, json_bytes(journal))
+                        self._write_manifest_only(journal, agent, None)
                     return self._inactive(agent, self._installed(agent))
 
                 if action in ("enable", "repair"):
@@ -230,13 +359,16 @@ class AgentManager:
                         policy_err = check_agent_policy_conflict(agent, doc, platform=self.platform, env=self.env)
                         if policy_err:
                             raise HookConflict(policy_err)
-                    if owned and action == "enable" and (missing or record["command"] != command):
-                        return self._needs_repair(agent, installed, missing)
-                    if not owned or missing or record["command"] != command or (
+                    if owned and action == "enable" and (missing or drifted):
+                        return self._needs_repair(agent, installed, missing, upgrade=drifted and record["command"] == command)
+                    if not owned or missing or drifted or (
                         agent == "zcode" and doc.get("hooks", {}).get("enabled") is not True
                     ):
                         prev_record = record
-                        slots = self._install(agent, path, doc, groups, desired, prev_record, missing)
+                        slots = install_recorded_json(
+                            agent, path, doc, groups, desired, prev_record, missing,
+                            platform=self.platform, env=self.env,
+                        )
                         record = {
                             "path": str(path), "command": command, "digest": digest(command.encode()),
                             "slots": slots, "registered_at": datetime.now(timezone.utc).isoformat(),
@@ -252,8 +384,9 @@ class AgentManager:
                             )
                         self._commit(journal, agent, path, raw, json_bytes(doc), record)
                         owned = True
+                        missing, drifted = [], False
                 if not owned:
-                    if self._contains_unowned(agent, groups, desired):
+                    if contains_unowned(agent, groups, desired):
                         raise HookConflict("An identical hook has no ownership record. Review it in the agent settings.")
                     if agent == "antigravity":
                         policy_err = check_agent_policy_conflict(agent, doc, platform=self.platform, env=self.env)
@@ -262,23 +395,11 @@ class AgentManager:
                     return self._inactive(agent, installed)
                 if missing and action == "check":
                     return self._needs_repair(agent, installed, missing)
-                if record["command"] != command or not self._helper_ready():
-                    return self._needs_repair(agent, installed, [])
-                policy_err = check_agent_policy_conflict(agent, doc, platform=self.platform, env=self.env)
-                if policy_err:
-                    raise HookConflict(policy_err)
-                signal, recent = self.last_signal(agent)
-                if signal and self._timestamp(signal) < self._timestamp(record["registered_at"]):
-                    signal, recent = None, False
-                if agent == "codex" and not trusted(path, record["slots"], platform=self.platform, env=self.env):
-                    detail = ("Recent Codex signal observed, but not all managed hooks are trusted."
-                              if recent else "Codex hooks are registered.")
-                    return self._status(agent, installed, "awaiting_trust", detail,
-                                        "Review and trust Agent Monitor in Codex CLI /hooks or Codex Desktop Settings → Hooks.",
-                                        owned=True, signal=signal)
-                return self._status(agent, installed, "connected_active" if recent else "connected_idle",
-                                    "Recent agent signal observed." if recent else "Hook configuration verified.",
-                                    owned=True, signal=signal)
+                if drifted or not self._helper_ready():
+                    return self._needs_repair(
+                        agent, installed, [], upgrade=drifted and record["command"] == command and self._helper_ready(),
+                    )
+                return self._finish_connected_status(agent, path, doc, record, installed)
         except HookConflict as exc:
             return self._status(agent, installed, "error", str(exc),
                                 "Review the hook configuration and timestamped backups before retrying.", owned=owned)
@@ -314,162 +435,11 @@ class AgentManager:
                             "Agent Monitor hooks are disabled." if installed else "Agent installation not found.",
                             "Enable Agent Monitor hooks." if installed else "Install the agent, then check again.")
 
-    def _needs_repair(self, agent, installed, missing):
-        return self._status(agent, installed, "error", "Managed hooks are missing." if missing else
-                            "The packaged helper command has changed or is unavailable.",
+    def _needs_repair(self, agent, installed, missing, *, upgrade=False):
+        detail = ("Managed hooks are missing." if missing
+                  else (UPGRADE_DETAIL if upgrade else "The packaged helper command has changed or is unavailable."))
+        return self._status(agent, installed, "error", detail,
                             "Restore the packaged helper if needed, then choose Repair.", owned=True, repair=True)
-
-    @staticmethod
-    def _contains_unowned(agent, groups, desired):
-        return any((key in groups if agent == "antigravity" else group in groups.get(key, []))
-                   for key, group in desired.items())
-
-    @staticmethod
-    def _inspect_kimi(path, hooks_list, record):
-        if record is None:
-            return [], {}
-        if record["path"] != str(path):
-            raise HookConflict("Agent config directory changed. Restore the recorded path before editing hooks.")
-        command = record["command"]
-        expected = expected_groups("kimi_code", command)
-        slots = record["slots"]
-        if (record["digest"] != digest(command.encode()) or slots.keys() != expected.keys()
-                or any(entry["group"] != expected[key] for key, entry in slots.items())):
-            raise HookConflict("Hook ownership metadata is corrupt. Restore the ownership backup.")
-        missing, live_indices = [], {}
-        matched_set = set()
-        for key, entry in slots.items():
-            index, owned = entry["index"], entry["group"]
-            if type(index) is not int or index < 0:
-                raise HookConflict("Invalid owned hook slot metadata.")
-            matches = [i for i, item in enumerate(hooks_list) if item == owned]
-            if len(matches) > 1:
-                raise HookConflict("A managed Kimi hook was duplicated. Restore it before retrying.")
-            if len(matches) == 1:
-                live_indices[key] = matches[0]
-                matched_set.add(matches[0])
-            else:
-                missing.append(key)
-        for key in missing:
-            index = slots[key]["index"]
-            if index < len(hooks_list) and index not in matched_set and hooks_list[index].get("event") == key:
-                raise HookConflict("A managed Kimi hook was edited. Restore it before retrying.")
-        return missing, live_indices
-
-    @staticmethod
-    def _install_kimi(raw, hooks_list, desired, record, missing, live_indices):
-        if not record and any(entry in hooks_list for entry in desired.values()):
-            raise HookConflict("An unowned Kimi hook occupies the managed slot. Review ~/.kimi-code/config.toml.")
-        replace_map, appends, slots = {}, [], {}
-        next_index = len(hooks_list)
-        for key, entry in desired.items():
-            if key in live_indices and key not in missing:
-                idx = live_indices[key]
-                if any(item == entry for i, item in enumerate(hooks_list) if i != idx):
-                    raise HookConflict("A matching Kimi hook already exists outside the owned slot.")
-                replace_map[idx] = entry
-                slots[key] = {"index": idx, "group": entry}
-            else:
-                if entry in hooks_list:
-                    raise HookConflict("A matching Kimi hook already exists outside the owned slot.")
-                appends.append(entry)
-                slots[key] = {"index": next_index, "group": entry}
-                next_index += 1
-        try:
-            new_bytes, _ = rewrite_kimi_toml(raw, replace_by_index=replace_map, append_entries=appends)
-        except TomlHookError as exc:
-            raise HookConflict(str(exc)) from exc
-        return new_bytes, slots
-
-    @staticmethod
-    def _inspect(agent, path, groups, record):
-        if record is None:
-            return []
-        if record["path"] != str(path):
-            raise HookConflict("Agent config directory changed. Restore the recorded path before editing hooks.")
-        command = record["command"]
-        expected = expected_groups(agent, command)
-        slots = record["slots"]
-        if (record["digest"] != digest(command.encode()) or slots.keys() != expected.keys()
-                or any(entry["group"] != expected[key] for key, entry in slots.items())):
-            raise HookConflict("Hook ownership metadata is corrupt. Restore the ownership backup.")
-        missing = []
-        for key, entry in slots.items():
-            index, owned = entry["index"], entry["group"]
-            if agent == "antigravity":
-                if key not in groups:
-                    missing.append(key)
-                elif groups[key] != owned:
-                    raise HookConflict("The managed Antigravity group was edited. Restore it before retrying.")
-                continue
-            items = groups.get(key, [])
-            if type(index) is not int or index < 0:
-                raise HookConflict("Invalid owned hook slot metadata.")
-            matches = [i for i, item in enumerate(items) if item == owned]
-            if matches == [index]:
-                continue
-            if not matches and index >= len(items):
-                missing.append(key)
-                continue
-            raise HookConflict("A managed hook was edited, moved, or duplicated. Restore it before retrying.")
-        return missing
-
-    def _install(self, agent, path, doc, groups, desired, record, missing):
-        old = record["slots"] if record else {}
-        states, _ = codex_state(path, platform=self.platform, env=self.env) if agent == "codex" else ({}, False)
-        if not record and self._contains_unowned(agent, groups, desired):
-            raise HookConflict("An unowned hook occupies the managed slot. Review the agent settings.")
-        if agent == "zcode":
-            doc["hooks"]["enabled"] = True
-        slots = {}
-        for key, group in desired.items():
-            if agent == "antigravity":
-                index = None
-                groups[key] = group
-            else:
-                items = groups.setdefault(key, [])
-                if key in old and key not in missing:
-                    index = old[key]["index"]
-                    if any(item == group for i, item in enumerate(items) if i != index):
-                        raise HookConflict("A matching hook already exists outside the owned slot.")
-                    items[index] = group
-                else:
-                    if group in items:
-                        raise HookConflict("A matching hook already exists outside the owned slot.")
-                    index = len(items)
-                    if agent == "codex" and not (key in old and old[key] == {"index": index, "group": group}):
-                        while codex_key(path, key, index) in states:
-                            items.append({"hooks": []})
-                            index += 1
-                    items.append(group)
-            slots[key] = {"index": index, "group": group}
-        return slots
-
-    @staticmethod
-    def _remove(agent, doc, groups, record, missing):
-        slots = record["slots"]
-        for key, entry in slots.items():
-            if key in missing:
-                continue
-            if agent == "antigravity":
-                del groups[key]
-                continue
-            items, index = groups[key], entry["index"]
-            if agent == "codex" and index + 1 < len(items):
-                items[index] = {"hooks": []}
-            else:
-                del items[index]
-                if not items:
-                    del groups[key]
-        if agent == "zcode":
-            prior = record.get("prior_hooks_enabled")
-            if prior is False:
-                doc["hooks"]["enabled"] = False
-            elif prior is None:
-                if not groups and not record.get("had_hooks_key", True) and set(doc["hooks"].keys()) <= {"enabled", "events"}:
-                    del doc["hooks"]
-                else:
-                    doc["hooks"].pop("enabled", None)
 
     def detect_all(self):
         return [self.check(agent) for agent in NAMES]

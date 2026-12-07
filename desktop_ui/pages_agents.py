@@ -1,11 +1,12 @@
 """Local coding agent onboarding page supporting all 8 agents with Keyed diff reuse."""
 from functools import partial
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from desktop_ui.brand_icons import AgentBadgeWidget, brand_order_index, resolve_brand
-from desktop_ui.controls import RefreshSpinButton, SoftGlassButton
+from desktop_ui.collapsible import ElidedCaptionLabel
+from desktop_ui.controls import RefreshSpinButton, StatusButton
 from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AnimatedCollapsible, SlidingCapsuleNav
 from desktop_ui.theme_palette import current_palette
@@ -15,52 +16,98 @@ from desktop_ui.widgets import (
 )
 
 AGENT_STATES = {
-    "not_installed": ("○ 未安装", "neutral"),
-    "not_enabled": ("○ 未启用", "neutral"),
-    "awaiting_trust": ("◐ 等待信任确认", "warn"),
-    "connected_idle": ("✓ 已接入，等待活动", "good"),
-    "connected_active": ("● 运行中", "running"),
-    "error": ("⚠ 异常", "bad"),
+    "not_installed": ("○ 未安装", "neutral"), "not_enabled": ("○ 未启用", "neutral"),
+    "awaiting_trust": ("◐ 等待信任确认", "warn"), "connected_idle": ("✓ 已接入，等待活动", "good"),
+    "connected_active": ("● 运行中", "running"), "error": ("⚠ 异常", "bad"),
 }
 STATUS_RANK = {
     "connected_active": 0, "error": 1, "awaiting_trust": 2,
     "connected_idle": 3, "not_enabled": 4, "not_installed": 5,
 }
 ACTIONS = (
-    ("启用", "enable", "can_enable"),
-    ("检查接入", "check", "installed"),
-    ("修复", "repair", "can_repair"),
-    ("撤销接入", "disable", "can_disable"),
+    ("启用", "enable", "can_enable"), ("检查接入", "check", "installed"),
+    ("修复", "repair", "can_repair"), ("撤销接入", "disable", "can_disable"),
 )
+LOADING_LABELS = {"enable": "启用中…", "check": "检查中…", "repair": "修复中…", "disable": "撤销中…"}
 GUIDANCE = {
     "not_installed": "安装对应的应用后，再检查接入。",
     "not_enabled": "启用后，AgentMonitor 将以只读方式接收这个应用上报的活动。",
     "awaiting_trust": "在对应的应用中确认信任后，点击「检查接入」。",
     "connected_idle": "开始一个新会话后，这里会显示收到的活动。",
     "connected_active": "已收到这个应用的实时活动。",
-    "error": "可以尝试点击「修复」，或核对下方异常原因与配置文件。",
 }
 ERROR_DETAILS = {
     "Managed hooks are missing.": "托管的 Hook 条目缺失",
+    "Managed hooks need an update for this version.": "托管的 Hook 配置需随版本升级补全",
     "The packaged helper command has changed or is unavailable.": "Hook 辅助程序路径已变更或不可用",
+    "Hook helper is unavailable. Restore the packaged helper and retry.": "Hook 辅助程序不可用，请恢复完整应用包后重试",
+    "Hook ownership metadata is corrupt. Restore the ownership backup.": "Hook 所有权记录已损坏",
+    "Ownership records are corrupt. Restore managed-hooks.json from a backup.": "本地所有权记录文件（managed-hooks.json）已损坏",
     "Could not read or update the hook configuration.": "无法读取或更新 Hook 配置文件",
-    "Claude Code settings disable user hooks. Check the agent's hook policy.":
-        "Claude Code 配置禁用了用户级 Hook",
-    "Claude Code managed policy disables user hooks. Check managed-settings.json.":
-        "Claude Code 系统托管策略禁用了用户级 Hook，请核对 managed-settings.json",
-    "WorkBuddy settings disable user hooks. Check ~/.workbuddy/settings.json.":
-        "WorkBuddy 配置禁用了用户级 Hook，请核对 ~/.workbuddy/settings.json",
-    "Qwen Code settings disable user hooks (disableAllHooks=true).":
-        "Qwen Code 配置禁用了用户级 Hook（disableAllHooks=true）",
-    "Qoder settings disable user hooks. Check ~/.qoder/settings.json.":
-        "Qoder 配置禁用了用户级 Hook，请核对 ~/.qoder/settings.json（或 ~/.qoder-cn/settings.json）",
-    "ZCode settings disable hooks (hooks.enabled=false). Enable hooks in ~/.zcode/cli/config.json.":
-        "ZCode 未启用 Hooks（hooks.enabled=false），请在 ~/.zcode/cli/config.json 开启",
+    "Agent config directory changed. Restore the recorded path before editing hooks.": "Agent 配置目录路径已变更，请先恢复原配置路径",
+    "A managed hook was edited, moved, or duplicated. Restore it before retrying.": "托管的 Hook 条目已被外部修改、移位或重复",
+    "The managed Antigravity group was edited. Restore it before retrying.": "Antigravity 托管 Hook 组已被外部修改",
+    "A managed Kimi hook was edited. Restore it before retrying.": "托管的 Kimi Hook 条目已被外部修改",
+    "A managed Kimi hook was duplicated. Restore it before retrying.": "托管的 Kimi Hook 条目存在重复",
+    "An identical hook has no ownership record. Review it in the agent settings.": "配置文件中已存在无归属记录的相同 Hook",
+    "An identical hook has no ownership record. Review it in ~/.kimi-code/config.toml.": "~/.kimi-code/config.toml 中已存在无归属记录的相同 Hook",
+    "An unowned hook occupies the managed slot. Review the agent settings.": "配置文件中已存在未托管的相同 Hook",
+    "An unowned Kimi hook occupies the managed slot. Review ~/.kimi-code/config.toml.": "~/.kimi-code/config.toml 中已存在未托管的相同 Hook",
+    "Claude Code settings disable user hooks. Check the agent's hook policy.": "Claude Code 配置禁用了用户级 Hook",
+    "Claude Code managed policy disables user hooks. Check managed-settings.json.": "Claude Code 系统托管策略禁用了用户级 Hook，请核对 managed-settings.json",
+    "WorkBuddy settings disable user hooks. Check ~/.workbuddy/settings.json.": "WorkBuddy 配置禁用了用户级 Hook，请核对 ~/.workbuddy/settings.json",
+    "Qwen Code settings disable user hooks (disableAllHooks=true).": "Qwen Code 配置禁用了用户级 Hook（disableAllHooks=true）",
+    "Qoder settings disable user hooks. Check ~/.qoder/settings.json.": "Qoder 配置禁用了用户级 Hook，请核对 ~/.qoder/settings.json（或 ~/.qoder-cn/settings.json）",
+    "ZCode settings disable hooks (hooks.enabled=false). Enable hooks in ~/.zcode/cli/config.json.": "ZCode 未启用 Hooks（hooks.enabled=false），请在 ~/.zcode/cli/config.json 开启",
     "An active manual 'agent_monitor' hook group exists in hooks.json and would duplicate events with 'agent_monitor_desktop'. Remove the manual group before enabling desktop hooks.":
         "hooks.json 中已存在手动 agent_monitor 组，启用桌面托管会重复上报，请先移除手动组",
-    "Agent Monitor hooks are disabled in Codex. Enable them in Codex Hooks settings.":
-        "Codex 中已禁用 AgentMonitor Hook，请在 Codex Hooks 设置中重新启用",
+    "Agent Monitor hooks are disabled in Codex. Enable them in Codex Hooks settings.": "Codex 中已禁用 AgentMonitor Hook，请在 Codex Hooks 设置中重新启用",
 }
+
+
+def _resolve_guidance(agent: dict, meta) -> str:
+    status = agent.get("status")
+    if status == "awaiting_trust" and meta.awaiting_trust_guidance:
+        return meta.awaiting_trust_guidance
+    if status == "error":
+        can_repair, can_disable = agent.get("can_repair") is True, agent.get("can_disable") is True
+        if can_repair and can_disable:
+            return "可点击「修复」自动补全或重建接入配置，也可点击「撤销接入」移除托管条目。"
+        if can_repair:
+            return "可点击「修复」自动补全或重建接入配置，或核对下方异常原因与配置文件。"
+        if can_disable:
+            return "请根据下方原因调整对应应用的配置后点击「检查接入」，或点击「撤销接入」移除托管记录。"
+        return "请根据下方异常原因核对配置文件后，再点击「检查接入」。"
+    return GUIDANCE.get(status, "请检查接入状态。")
+
+
+def _translate_detail(raw: object) -> str:
+    text = str(raw or "").strip()
+    return ERROR_DETAILS.get(text, diagnostic_text(text)) if text else "未知异常"
+
+
+def _action_outcome(action: str, agent: dict) -> tuple[str | None, str, str, str]:
+    """Return (button_success_label, inline_note, toast_message, tone) for completed agent action."""
+    name = agent.get("name") or resolve_brand(agent.get("id")).display_name
+    st = agent.get("status")
+    if st == "error":
+        reason = _translate_detail(agent.get("detail"))
+        prefix = {"disable": "撤销未完成", "repair": "修复未完成", "enable": "启用未完成"}.get(action, "仍存在异常")
+        return None, f"⚠ {prefix}：{reason}", f"{name} {prefix}：{reason}", "error"
+    if st == "awaiting_trust":
+        if action in ("enable", "repair"):
+            return "已写入", "◐ 已写入配置，请前往应用内确认信任", f"已写入 {name} 配置，请在应用内确认信任", "warn"
+        return None, "◐ 仍在等待信任确认，请在应用内允许后重试", f"{name} 仍在等待信任确认", "warn"
+    if st in ("connected_active", "connected_idle"):
+        if action == "enable":
+            return "已启用", "✓ 已启用只读接入", f"已启用 {name} 只读接入", "good"
+        if action == "repair":
+            return "已修复", "✓ 已修复接入配置", f"已修复 {name} 接入配置", "good"
+        return "已确认", "✓ 检查通过，接入正常", f"{name} 接入正常", "good"
+    if action == "disable":
+        return "已撤销", "✓ 已撤销只读接入", f"已撤销 {name} 的只读接入", "good"
+    note = "当前未启用接入" if st == "not_enabled" else "尚未检测到已安装应用"
+    return "已检查", note, f"{name}：{note}", "info"
 
 
 class AgentCardWidget(SoftGlassCard):
@@ -70,8 +117,7 @@ class AgentCardWidget(SoftGlassCard):
         super().__init__(elevated=False, parent=parent)
         self.agent_id = agent_id
         self._agent: dict = {}
-        self._busy = False
-        self._ready = True
+        self._busy, self._ready = False, True
         self._flag_enabled: dict[str, bool] = {}
 
         box = QVBoxLayout(self)
@@ -117,27 +163,54 @@ class AgentCardWidget(SoftGlassCard):
         body.setSpacing(8)
         self.guidance_label = label("", style="muted")
         body.addWidget(self.guidance_label)
-
         self.error_label = label("", style="caption", mono=True)
+        self.error_label.setMinimumWidth(0)
         self.error_label.hide()
         body.addWidget(self.error_label)
 
         actions_row = QHBoxLayout()
         actions_row.setSpacing(8)
-        self.action_buttons: dict[str, SoftGlassButton] = {}
+        self.action_buttons: dict[str, StatusButton] = {}
         for text, operation, _ in ACTIONS:
-            btn = SoftGlassButton(text)
+            btn = StatusButton(text)
             btn.clicked.connect(partial(on_action, agent_id, operation))
             self.action_buttons[operation] = btn
             actions_row.addWidget(btn)
-        actions_row.addStretch()
+        self.action_feedback = ElidedCaptionLabel()
+        self.action_feedback.hide()
+        self._action_spacer = QWidget()
+        self._action_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        actions_row.addWidget(self.action_feedback, stretch=1, alignment=Qt.AlignmentFlag.AlignVCenter)
+        actions_row.addWidget(self._action_spacer, stretch=1)
         body.addLayout(actions_row)
         box.addLayout(body)
 
+        self._feedback_timer = QTimer(self)
+        self._feedback_timer.setSingleShot(True)
+        self._feedback_timer.setInterval(4000)
+        self._feedback_timer.timeout.connect(self.clear_action_feedback)
+
+    def show_action_feedback(self, text: str, *, tone: str = "info", auto_hide: bool = True) -> None:
+        self._feedback_timer.stop()
+        p = current_palette()
+        color = {"good": p.ended, "warn": p.attention, "error": p.failed}.get(tone, p.text_secondary)
+        self.action_feedback.setStyleSheet(f"color: {color};")
+        self.action_feedback.setText(text)
+        has_text = bool(text)
+        self.action_feedback.setVisible(has_text)
+        self._action_spacer.setVisible(not has_text)
+        if has_text and auto_hide:
+            self._feedback_timer.start()
+
+    def clear_action_feedback(self) -> None:
+        self._feedback_timer.stop()
+        self.action_feedback.setText("")
+        self.action_feedback.hide()
+        self._action_spacer.show()
+
     def update_data(self, agent: dict) -> None:
         self._agent = agent
-        status = agent.get("status")
-        meta = resolve_brand(agent.get("id"))
+        status, meta = agent.get("status"), resolve_brand(agent.get("id"))
         active = status == "connected_active"
         accent = (meta.accent_dark if current_palette().dark else meta.accent_light) if active else None
         self.set_elevated(active, accent=accent)
@@ -145,17 +218,12 @@ class AgentCardWidget(SoftGlassCard):
         self.name_label.setText(agent.get("name") or meta.display_name)
         self.form_chip.setText(meta.form_chip)
         set_pill(self.state_pill, *AGENT_STATES.get(status, ("◌ 状态待确认", "neutral")))
-
-        guidance = GUIDANCE.get(status, "请检查接入状态。")
-        if status == "awaiting_trust" and meta.awaiting_trust_guidance:
-            guidance = meta.awaiting_trust_guidance
-        self.guidance_label.setText(guidance)
+        self.guidance_label.setText(_resolve_guidance(agent, meta))
 
         if status == "error":
             parts = []
             if agent.get("detail"):
-                raw = str(agent["detail"])
-                parts.append(ERROR_DETAILS.get(raw, diagnostic_text(raw)))
+                parts.append(_translate_detail(agent["detail"]))
             if agent.get("config_path"):
                 parts.append(f"配置：{diagnostic_text(agent['config_path'])}")
             self.error_label.setText(" · ".join(parts))
@@ -172,25 +240,29 @@ class AgentCardWidget(SoftGlassCard):
             self.meta_line.hide()
 
         for text, operation, flag in ACTIONS:
-            btn = self.action_buttons[operation]
-            enabled = agent.get(flag) is True
+            btn, enabled = self.action_buttons[operation], agent.get(flag) is True
             self._flag_enabled[operation] = enabled
             btn.setAccessibleName(f"{agent['name']} · {text}")
-            primary = (operation == "enable" and enabled) or (operation == "repair" and enabled)
+            primary = (operation in ("enable", "repair")) and enabled
             danger = operation == "disable" and enabled
-            restyle = btn.property("primary") != primary or btn.property("danger") != danger
-            btn.setProperty("primary", primary)
-            btn.setProperty("danger", danger)
-            if restyle:
+            if btn.property("primary") != primary or btn.property("danger") != danger:
+                btn.setProperty("primary", primary)
+                btn.setProperty("danger", danger)
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
-            # Reduce button noise: keep actionable buttons + check; hide redundant disabled buttons
             show_btn = enabled or operation == "check"
+            if not show_btn and btn.status != "idle":
+                btn.set_status("idle")
             btn.setVisible(show_btn)
         self._apply_enabled()
 
     def set_busy(self, busy: bool, ready: bool) -> None:
         self._busy, self._ready = busy, ready
+        if not ready:
+            self.clear_action_feedback()
+            for btn in self.action_buttons.values():
+                if btn.status != "idle":
+                    btn.set_status("idle")
         self._apply_enabled()
 
     def _apply_enabled(self) -> None:
@@ -216,18 +288,16 @@ def _metric_chip(caption_text: str, role: str) -> tuple[QWidget, SlidingNumber]:
 class AgentsPage:
     """Scalable 8-agent management page with summary bar, segmented filter, and Keyed card reuse."""
 
-    def __init__(self, perform, on_refresh=None):
+    def __init__(self, perform, on_refresh=None, on_toast=None):
         self.perform = perform
         self._on_refresh = on_refresh
+        self._on_toast = on_toast or (lambda *a, **kw: None)
         self._agents: list[dict] | None = None
         self._cards: dict[str, AgentCardWidget] = {}
         self._filter_idx = 0
-        self._busy = False
-        self._ready = True
+        self._busy, self._ready = False, True
 
         self.widget, layout = page("Agent", "管理这台电脑上各个 AI 编程应用的只读监控接入。", chip_text="本地 Hook")
-
-        # Top overview & filter bar
         bar_card, bar_box = card(elevated=True, spacing=10, margins=(16, 12, 16, 12))
         top_row = QHBoxLayout()
         top_row.setSpacing(10)
@@ -258,7 +328,6 @@ class AgentsPage:
         self.rows.setSpacing(10)
         layout.addLayout(self.rows)
 
-        # Collapsible section for uninstalled agents so 8 agents fit cleanly in viewport
         self.uninstalled_header = SoftGlassDisclosureHeader("未安装的其他 Agent (0)")
         self.uninstalled_header.clicked.connect(self._toggle_uninstalled)
         self.uninstalled_header.hide()
@@ -296,7 +365,6 @@ class AgentsPage:
         if agents == self._agents:
             return
         self._agents = [dict(item) for item in agents]
-
         seen_ids = set()
         for agent in self._agents:
             aid = agent["id"]
@@ -310,6 +378,9 @@ class AgentsPage:
 
         for stale_id in [k for k in self._cards if k not in seen_ids]:
             old = self._cards.pop(stale_id)
+            old.clear_action_feedback()
+            for btn in old.action_buttons.values():
+                btn.set_status("idle")
             old.hide()
             old.setParent(None)
             old.deleteLater()
@@ -329,8 +400,7 @@ class AgentsPage:
     def _place_ordered(self, target_layout: QVBoxLayout, ordered_widgets: list[AgentCardWidget]) -> None:
         desired_ids = [w.agent_id for w in ordered_widgets]
         current_ids = [
-            target_layout.itemAt(i).widget().agent_id
-            for i in range(target_layout.count())
+            target_layout.itemAt(i).widget().agent_id for i in range(target_layout.count())
             if isinstance(target_layout.itemAt(i).widget(), AgentCardWidget)
         ]
         if current_ids == desired_ids:
@@ -338,8 +408,7 @@ class AgentsPage:
                 w.show()
             return
         while target_layout.count():
-            item = target_layout.takeAt(0)
-            w = item.widget()
+            w = target_layout.takeAt(0).widget()
             if w is not None and w not in ordered_widgets:
                 w.hide()
         for w in ordered_widgets:
@@ -365,16 +434,12 @@ class AgentsPage:
             [a for a in agents if a.get("status") == "not_installed"],
             key=lambda a: (brand_order_index(a.get("id")), a.get("name", "")),
         )
-
         if self._filter_idx == 1:
-            shown_main = [a for a in installed if a.get("status") in ("connected_active", "connected_idle")]
-            shown_uninstalled = []
+            shown_main, shown_uninstalled = [a for a in installed if a.get("status") in ("connected_active", "connected_idle")], []
         elif self._filter_idx == 2:
-            shown_main = []
-            shown_uninstalled = uninstalled
+            shown_main, shown_uninstalled = [], uninstalled
         else:
-            shown_main = installed
-            shown_uninstalled = uninstalled
+            shown_main, shown_uninstalled = installed, uninstalled
 
         self._place_ordered(self.rows, [self._cards[a["id"]] for a in shown_main if a["id"] in self._cards])
         self._place_ordered(self.uninstalled_rows, [self._cards[a["id"]] for a in shown_uninstalled if a["id"] in self._cards])
@@ -388,12 +453,44 @@ class AgentsPage:
         elif not has_uninstalled:
             self.uninstalled_header.setChecked(False)
             self.uninstalled_collapse.set_expanded(False, instant=True)
-
-        if not shown_main and not shown_uninstalled:
-            self.empty_label.setText("当前筛选条件下暂无匹配的 Agent。")
-            self.empty_card.show()
         else:
-            self.empty_card.hide()
+            self.uninstalled_collapse.refresh_height()
+
+        self.empty_label.setText("当前筛选条件下暂无匹配的 Agent。")
+        self.empty_card.setVisible(not shown_main and not shown_uninstalled)
 
     def _act(self, agent_id: str, action: str) -> None:
-        self.perform(Endpoint.AGENT_ACTION, item=agent_id, action=action)
+        if self._busy or not self._ready:
+            return
+        card_widget = self._cards.get(agent_id)
+        btn = card_widget.action_buttons.get(action) if card_widget is not None else None
+        if btn is not None:
+            btn.set_status("loading", LOADING_LABELS.get(action, "处理中…"))
+        if card_widget is not None:
+            card_widget.show_action_feedback(LOADING_LABELS.get(action, "正在处理…"), tone="info", auto_hide=False)
+
+        def _succeeded(data):
+            updated = data if isinstance(data, dict) and data.get("id") else None
+            if updated is not None and self._agents is not None:
+                self.render([updated if item.get("id") == updated["id"] else item for item in self._agents])
+            target_card = self._cards.get(agent_id)
+            target_btn = target_card.action_buttons.get(action) if target_card is not None else None
+            agent_doc = updated or (target_card._agent if target_card is not None else {"id": agent_id})
+            ok_label, inline_note, toast_msg, tone = _action_outcome(action, agent_doc)
+            if target_btn is not None:
+                target_btn.set_status("success", ok_label) if (ok_label and target_btn.isVisible()) else target_btn.set_status("idle")
+            if target_card is not None:
+                target_card.show_action_feedback(inline_note, tone=tone)
+            self._on_toast(toast_msg, tone=tone)
+
+        def _failed(*_):
+            target_card = self._cards.get(agent_id)
+            if target_card is not None:
+                if action in target_card.action_buttons:
+                    target_card.action_buttons[action].set_status("idle")
+                target_card.show_action_feedback("⚠ 请求未完成，请查看顶部提示", tone="error")
+
+        if self.perform(Endpoint.AGENT_ACTION, on_success=_succeeded, on_error=_failed, item=agent_id, action=action) is False:
+            _failed()
+            if card_widget is not None:
+                card_widget.clear_action_feedback()

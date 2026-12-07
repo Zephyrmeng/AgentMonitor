@@ -133,23 +133,33 @@ class StatusButton(SoftGlassButton):
             self._idle_text = text
         super().setText(text)
 
+    def sizeHint(self) -> QSize:
+        base = super().sizeHint()
+        if self._status in ("loading", "success"):
+            return QSize(max(base.width(), self.fontMetrics().horizontalAdvance(self.text()) + 46), base.height())
+        return base
+
     def set_status(self, status: str, label_text: str | None = None) -> None:
         self._status = status
         self._reset_timer.stop()
         if status == "loading":
             if label_text is not None:
                 super().setText(label_text)
+            self.setStyleSheet("padding-left: 28px; padding-right: 14px;")
             self._loop.start()
         elif status == "success":
             self._loop.stop()
             if label_text is not None:
                 super().setText(label_text)
+            self.setStyleSheet("padding-left: 28px; padding-right: 14px;")
             self._check_sp.set_value(SCALE_ICON if not prefers_reduced_motion() else 1.0)
             self._check_sp.set_target(1.0)
             self._reset_timer.start()
         else:
             self._loop.stop()
+            self.setStyleSheet("")
             super().setText(label_text if label_text is not None else self._idle_text)
+        self.updateGeometry()
         self.update()
 
     def _on_phase(self, phase: float) -> None: self._spin_phase = phase; self.update()
@@ -160,7 +170,10 @@ class StatusButton(SoftGlassButton):
         if self._status not in ("loading", "success"): return
         p, painter = current_palette(), QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        fg = QColor(p.on_primary if self.property("primary") else (p.ended if self._status == "success" else p.running))
+        fg = QColor(
+            p.on_primary if (self.property("primary") and self.isEnabled())
+            else (p.ended if self._status == "success" else p.running)
+        )
         cx, cy = 16.0, self.height() / 2.0
         if self._status == "loading":
             if prefers_reduced_motion():

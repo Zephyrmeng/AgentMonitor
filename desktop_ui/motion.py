@@ -5,12 +5,13 @@ from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from desktop_ui.collapsible import AnimatedBanner, AnimatedCollapsible, _DisclosureVeil
 from desktop_ui.motion_engine import (
     COPY_FEEDBACK_MS, DURATION_DISCLOSURE_MS, DURATION_PANEL_IN_MS, DURATION_PRESS_MS,
     DURATION_SELECTION_MS, DURATION_SWAP_MS, EASE_ENTER, EASE_LEAVE, EASE_OUT,
     SCALE_CHOICE, SCALE_PRESS, SCALE_TOAST, SHIFT_TABS,
     SPRING_HIGHLIGHT, SPRING_PRESS, SPRING_SELECTION, SPRING_TOAST,
-    TRANSITION_COLOR, TRANSITION_DISCLOSURE, TRANSITION_DISMISS, TRANSITION_FADE,
+    TRANSITION_COLOR, TRANSITION_DISMISS, TRANSITION_FADE,
     TRANSITION_PANEL_IN, TRANSITION_PANEL_OUT,
     SpringChannel, TweenChannel, TweenSpec, clamp01, ease_out_curve, ease_soft_curve, lerp_color, motion_config,
 )
@@ -329,108 +330,6 @@ class SoftGlassTabView(QWidget):
             old_pix, self._stack.grab(), 1 if index > old_index else -1,
             prefers_reduced_motion(), lambda: setattr(self, "_fade_anim", None),
         )
-
-
-class _DisclosureVeil(QWidget):
-    def __init__(self, parent: QWidget):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._progress = 1.0; self.hide()
-
-    def set_progress(self, progress: float, active: bool):
-        self._progress = clamp01(progress)
-        if active:
-            self.setGeometry(self.parentWidget().rect()); self.raise_(); self.show(); self.update()
-        else:
-            self.hide()
-
-    def paintEvent(self, event):
-        painter, bg = QPainter(self), QColor(current_palette().canvas_base)
-        alpha = max(0, min(255, int(round((1.0 - self._progress) * 215))))
-        if alpha > 0:
-            painter.fillRect(self.rect(), QColor(bg.red(), bg.green(), bg.blue(), alpha))
-        if not prefers_reduced_motion() and self.height() > 12:
-            fh = min(16.0, float(self.height()))
-            g = QLinearGradient(0.0, self.height() - fh, 0.0, float(self.height()))
-            g.setColorAt(0.0, QColor(bg.red(), bg.green(), bg.blue(), 0))
-            g.setColorAt(1.0, QColor(bg.red(), bg.green(), bg.blue(), 190))
-            painter.fillRect(QRectF(0.0, self.height() - fh, float(self.width()), fh), g)
-        painter.end()
-
-
-class AnimatedCollapsible(QWidget):
-    """Height + opacity disclosure (350ms ease.soft), bottom fade veil, A1 fade-only reduced, A17 inert."""
-
-    progressChanged = Signal(float)
-
-    def __init__(self, content: QWidget, *, max_expanded_height: int | None = 180, parent=None):
-        super().__init__(parent)
-        self._content, self._max_expanded = content, max_expanded_height
-        self._expanded, self._progress, self._saved_enabled = False, 0.0, True
-        layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0); layout.addWidget(content)
-        self._veil = _DisclosureVeil(self)
-        self.setMaximumHeight(0); self._content.setEnabled(False); self.hide()
-        self._tween = TweenChannel(
-            TRANSITION_DISCLOSURE, 0.0, on_change=self._on_progress, on_finished=self._on_finished,
-            owner=self, keep_on_reduced=True,
-        )
-
-    @property
-    def is_expanded(self) -> bool: return self._expanded
-    @property
-    def progress(self) -> float: return self._progress
-    def _target_height(self) -> int:
-        if self._max_expanded is not None: return self._max_expanded
-        h = self._content.sizeHint().height()
-        if h <= 0 and self._content.layout() is not None: h = self._content.layout().sizeHint().height()
-        return max(h, 36)
-
-    def set_expanded(self, expanded: bool, *, instant: bool = False):
-        if self._expanded == expanded: return
-        self._expanded, reduced = expanded, prefers_reduced_motion()
-        if expanded:
-            self._content.setEnabled(self._saved_enabled); self.show()
-            if reduced or instant:
-                self.setMaximumHeight(self._max_expanded if self._max_expanded is not None else 16777215)
-        else:
-            fw = QApplication.focusWidget()
-            if fw is not None and self.isAncestorOf(fw): fw.clearFocus()
-            self._saved_enabled = self._content.isEnabled(); self._content.setEnabled(False)
-        self._tween.animate_to(1.0 if expanded else 0.0, spec=TRANSITION_FADE if reduced else TRANSITION_DISCLOSURE, instant=instant)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self._veil.isVisible(): self._veil.setGeometry(self.rect())
-
-    def _on_progress(self, value: float):
-        self._progress = clamp01(value)
-        if not prefers_reduced_motion(): self.setMaximumHeight(int(round(self._target_height() * self._progress)))
-        self._veil.set_progress(self._progress, self._tween.running); self.progressChanged.emit(self._progress)
-
-    def _on_finished(self):
-        self._veil.set_progress(self._progress, False)
-        if self._expanded: self.setMaximumHeight(self._max_expanded if self._max_expanded is not None else 16777215)
-        else: self.setMaximumHeight(0); self.hide()
-
-
-class AnimatedBanner(AnimatedCollapsible):
-    def __init__(self, content: QWidget | None = None, *, tone: str = "error", parent=None):
-        self._own_label: QLabel | None = None
-        if content is None:
-            lbl = QLabel(""); lbl.setTextFormat(Qt.TextFormat.PlainText); lbl.setWordWrap(True)
-            lbl.setProperty("bannerTone", tone); self._own_label = content = lbl
-        super().__init__(content, max_expanded_height=None, parent=parent)
-
-    def setText(self, text: str) -> None:
-        if self._own_label is not None: self._own_label.setText(text)
-    def text(self) -> str:
-        return self._own_label.text() if self._own_label is not None else ""
-    def set_tone(self, tone: str) -> None:
-        if self._own_label is not None and self._own_label.property("bannerTone") != tone:
-            self._own_label.setProperty("bannerTone", tone)
-            self._own_label.style().unpolish(self._own_label); self._own_label.style().polish(self._own_label)
-    def set_shown(self, visible: bool, *, instant: bool = False) -> None:
-        self.set_expanded(visible, instant=instant)
 
 
 class _ToastItem(QWidget):
