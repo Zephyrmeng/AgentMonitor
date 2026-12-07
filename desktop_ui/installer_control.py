@@ -42,9 +42,10 @@ def uninstall_cleanup() -> int:
         if res.error.code != "ipc_unavailable":
             return 1
     try:
-        from desktop_runtime._quota_settings import apply_claude_statusline_bridge
+        from desktop_runtime._quota_settings import apply_claude_statusline_bridge, clear_kimi_quota_key
         from desktop_runtime.agent_manager import AgentManager
         from platform_adapters.autostart import AutostartManager
+        from platform_adapters.secrets import SecretStore
 
         helper = Path(sys.executable).with_name(
             "agent-monitor-hook.exe" if sys.platform == "win32" else "agent-monitor-hook"
@@ -59,6 +60,10 @@ def uninstall_cleanup() -> int:
             )
         except Exception:
             conflict = True
+        try:
+            clear_kimi_quota_key(SecretStore(data_dir))
+        except Exception:
+            pass
         AutostartManager(sys.executable).disable()
         return 1 if conflict else 0
     except Exception:

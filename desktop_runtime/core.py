@@ -22,7 +22,9 @@ from ._core_remote import (
     build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile,
 )
 from ._core_status import inspect_activity
-from ._quota_settings import disable_core_claude_bridge, load_quota_settings, update_core_settings
+from ._quota_settings import (
+    build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings,
+)
 from .agent_manager import AgentManager
 from .diagnostics import VERSION
 from .identity import load_or_create_identity
@@ -440,7 +442,7 @@ class DesktopCore:
             "autostart": self.autostart.is_enabled(),
             "theme": self.settings.get("theme", "system"),
             "display_name": self.display_name,
-            **load_quota_settings(self.settings).to_public_dict(),
+            **build_public_quota_settings(self),
         }
 
     def disable_claude_statusline_bridge(self):

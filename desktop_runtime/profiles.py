@@ -283,13 +283,14 @@ class ProfileController:
     def quota_settings(self):
         return self._quota_settings
 
-    def apply_quota_settings(self, quota_settings) -> None:
+    def apply_quota_settings(self, quota_settings, *, invalidate_cache: bool = False) -> None:
         from ._quota_settings import configure_sender_telemetry
 
         self._quota_settings = quota_settings
         if self._sender is not None:
             configure_sender_telemetry(
-                self._sender.sender, self.profiles.data_dir, quota_settings, home_dir=self._home_dir,
+                self._sender.sender, self.profiles.data_dir, quota_settings,
+                home_dir=self._home_dir, secret_store=self._secrets, invalidate_cache=invalidate_cache,
             )
             self._sender.sender.next_heartbeat = monotonic()
 
@@ -326,7 +327,8 @@ class ProfileController:
 
             sender = Sender(queue, post, enable_telemetry=True)
             configure_sender_telemetry(
-                sender, self.profiles.data_dir, self._quota_settings, home_dir=self._home_dir,
+                sender, self.profiles.data_dir, self._quota_settings,
+                home_dir=self._home_dir, secret_store=self._secrets,
             )
             return _ProfileSender(sender, self._local_ingest if profile.mode == "lan" else None)
         except BaseException:

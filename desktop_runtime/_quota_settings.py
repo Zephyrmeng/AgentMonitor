@@ -3,32 +3,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import inspect
-import json
 from pathlib import Path
-import shlex
-import sys
 
-from collector.claude_statusline_bridge import (
-    plan_claude_statusline_unwrap,
-    plan_claude_statusline_wrap,
-)
 from collector.telemetry_loop import TelemetryLoop
-from platform_adapters.atomic_fs import atomic_write, timestamped_backup
-from platform_adapters.locks import RoutingLock
+from collector.usage_probe_common import find_cli_binary
 
-from ._agent_hooks import HookConflict, digest, json_bytes, read_document, read_raw_file
+from ._agent_hooks import HookConflict
+from ._claude_bridge_ops import apply_claude_statusline_bridge, is_claude_statusline_bridge_active
 
-ONLINE_QUOTA_SOURCES = ("antigravity", "kimi_code", "qoder", "zcode")
+ONLINE_QUOTA_SOURCES = (
+    "codex_cli",
+    "antigravity",
+    "kimi_code",
+    "qoder",
+    "zcode",
+    "deepseek_harness",
+)
+KIMI_QUOTA_SECRET_SLOT = "kimi_code_quota_key"
+_MAX_KIMI_KEY_LEN = 512
 MIN_ONLINE_QUOTA_INTERVAL_S = 300
 MAX_ONLINE_QUOTA_INTERVAL_S = 86400
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-_STATUSLINE_SCRIPT = Path(__file__).with_name("_statusline_script.py").resolve()
-_BRIDGE_MARKERS = (
-    "collector.claude_statusline_bridge",
-    "claude_statusline_bridge.py",
-    "_statusline_script.py",
-    "--claude-statusline-bridge",
-)
 
 
 @dataclass(frozen=True)
@@ -86,6 +80,17 @@ def load_quota_settings(settings_dict: dict | None) -> QuotaSettings:
 def validate_quota_settings_patch(changes: dict) -> dict:
     """Validate and normalize incoming IPC /settings fields; clamp interval >= 300s."""
     cleaned = dict(changes)
+    clear_kimi = cleaned.get("clear_kimi_quota_api_key") is True
+    if "kimi_quota_api_key" in cleaned:
+        if clear_kimi:
+            raise ValueError("Cannot save and clear kimi_quota_api_key in the same request.")
+        raw_key = cleaned["kimi_quota_api_key"]
+        if type(raw_key) is not str:
+            raise ValueError("Invalid kimi_quota_api_key.")
+        norm_key = raw_key.strip()
+        if not norm_key or len(norm_key) > _MAX_KIMI_KEY_LEN or not all(33 <= ord(c) <= 126 for c in norm_key):
+            raise ValueError("Invalid kimi_quota_api_key.")
+        cleaned["kimi_quota_api_key"] = norm_key
     if "online_quota_sources" in cleaned:
         norm_sources = normalize_online_quota_sources(cleaned["online_quota_sources"], strict=True)
         cleaned["online_quota_sources"] = list(norm_sources)
@@ -97,16 +102,56 @@ def validate_quota_settings_patch(changes: dict) -> dict:
     return cleaned
 
 
+def load_kimi_quota_key(secret_store) -> str | None:
+    if secret_store is None:
+        return None
+    try:
+        raw = secret_store.load(KIMI_QUOTA_SECRET_SLOT)
+    except Exception:
+        return None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped and len(stripped) <= _MAX_KIMI_KEY_LEN and all(33 <= ord(c) <= 126 for c in stripped):
+            return stripped
+    return None
+
+
+def has_kimi_quota_key(secret_store) -> bool:
+    return load_kimi_quota_key(secret_store) is not None
+
+
+def save_kimi_quota_key(secret_store, api_key: str) -> None:
+    norm = api_key.strip()
+    if not norm or len(norm) > _MAX_KIMI_KEY_LEN or not all(33 <= ord(c) <= 126 for c in norm):
+        raise ValueError("Invalid Kimi quota API key.")
+    secret_store.store(KIMI_QUOTA_SECRET_SLOT, norm)
+
+
+def clear_kimi_quota_key(secret_store) -> None:
+    if secret_store is not None:
+        secret_store.delete(KIMI_QUOTA_SECRET_SLOT)
+
+
+def probe_cli_installed(name: str, *, home_dir: Path | None = None, env: dict[str, str] | None = None) -> bool:
+    """Read-only boolean check for CLI binary (`agy` / `codex`) without exposing host paths."""
+    path_env = env.get("PATH") if isinstance(env, dict) and "PATH" in env else None
+    resolved_home = Path(home_dir).resolve() if home_dir is not None else None
+    return bool(find_cli_binary(name, path_env=path_env, home=resolved_home))
+
+
 def configure_sender_telemetry(
     sender,
     data_dir: Path,
     quota: QuotaSettings | None,
     *,
     home_dir: Path | None = None,
+    secret_store=None,
+    invalidate_cache: bool = False,
 ) -> TelemetryLoop:
-    """Build or hot-update a TelemetryLoop with locked online_quota_* settings."""
+    """Build or hot-update a TelemetryLoop with locked online_quota_* settings and Kimi key provider."""
     active_quota = quota if quota is not None else QuotaSettings()
     resolved_data_dir = Path(data_dir).resolve()
+    key_provider = (lambda store=secret_store: load_kimi_quota_key(store)) if secret_store is not None else None
     existing = getattr(sender, "telemetry", None)
     if (
         isinstance(existing, TelemetryLoop)
@@ -114,11 +159,24 @@ def configure_sender_telemetry(
         and getattr(existing, "usage_probe", None) is not None
         and hasattr(existing, "configure_online_quota")
     ):
-        existing.configure_online_quota(
-            enabled=bool(active_quota.online_quota_enabled),
-            sources=tuple(active_quota.online_quota_sources),
-            interval_s=float(clamp_online_quota_interval(active_quota.online_quota_interval_s)),
-        )
+        cfg_params = inspect.signature(existing.configure_online_quota).parameters
+        cfg_kw: dict = {
+            "enabled": bool(active_quota.online_quota_enabled),
+            "sources": tuple(active_quota.online_quota_sources),
+            "interval_s": float(clamp_online_quota_interval(active_quota.online_quota_interval_s)),
+        }
+        if "kimi_api_key_provider" in cfg_params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in cfg_params.values()
+        ):
+            cfg_kw["kimi_api_key_provider"] = key_provider
+        elif hasattr(getattr(existing, "online_quota", None), "kimi_api_key_provider"):
+            existing.online_quota.kimi_api_key_provider = key_provider
+        existing.configure_online_quota(**cfg_kw)
+        if invalidate_cache:
+            if hasattr(existing, "online_quota") and hasattr(existing.online_quota, "invalidate"):
+                existing.online_quota.invalidate()
+            elif hasattr(existing, "invalidate_usage_cache"):
+                existing.invalidate_usage_cache()
         return existing
 
     kwargs: dict = {
@@ -128,192 +186,65 @@ def configure_sender_telemetry(
     }
     if kwargs["clock"] is None:
         kwargs.pop("clock")
+    accepted = inspect.signature(TelemetryLoop.__init__).parameters
+    takes_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in accepted.values())
     if existing is not None:
         kwargs["usage_interval"] = existing.usage_interval
         kwargs["liveness_interval"] = existing.liveness_interval
         kwargs["stale_grace_seconds"] = existing.stale_grace_seconds
-        kwargs["codex_dir"] = existing.codex_dir
+        if existing.codex_dir is not None:
+            kwargs["codex_dir"] = existing.codex_dir
     if home_dir is not None:
         base = Path(home_dir).resolve()
-        kwargs.setdefault("codex_dir", base / ".codex")
-        kwargs["claude_dir"] = base / ".claude"
-        kwargs["kimi_dir"] = base / ".kimi-code"
-        kwargs["workbuddy_dir"] = base / ".workbuddy"
-        kwargs["zcode_dir"] = base / ".zcode"
-        kwargs["qwen_dir"] = base / ".qwen"
-        kwargs["qoder_dir"] = base / ".qoder"
+        qoder_primary = (base / ".qoder-cn") if (base / ".qoder-cn").is_dir() and not (base / ".qoder").is_dir() else (base / ".qoder")
+        dir_kwargs = {
+            "codex_dir": kwargs.get("codex_dir") or (base / ".codex"),
+            "antigravity_dir": base / ".gemini/antigravity",
+            "claude_dir": base / ".claude",
+            "kimi_dir": base / ".kimi-code",
+            "workbuddy_dir": base / ".workbuddy",
+            "zcode_dir": base / ".zcode",
+            "qwen_dir": base / ".qwen",
+            "qoder_dir": qoder_primary,
+            "qoder_dirs": (base / ".qoder", base / ".qoder-cn"),
+            "dsh_dir": base / ".dsh",
+        }
+        for key, val in dir_kwargs.items():
+            if takes_var_kw or key in accepted:
+                kwargs[key] = val
 
-    accepted = inspect.signature(TelemetryLoop.__init__).parameters
-    takes_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in accepted.values())
     online_kwargs = {
         "online_quota_enabled": bool(active_quota.online_quota_enabled),
         "online_quota_sources": tuple(active_quota.online_quota_sources),
         "online_quota_interval_s": float(clamp_online_quota_interval(active_quota.online_quota_interval_s)),
     }
+    if key_provider is not None:
+        online_kwargs["kimi_api_key_provider"] = key_provider
     for key, val in online_kwargs.items():
         if takes_var_kw or key in accepted:
             kwargs[key] = val
 
     loop = TelemetryLoop(**kwargs)
+    if key_provider is not None and hasattr(getattr(loop, "online_quota", None), "kimi_api_key_provider"):
+        loop.online_quota.kimi_api_key_provider = key_provider
     for key, val in online_kwargs.items():
-        if not hasattr(loop, key):
+        if key != "kimi_api_key_provider" and not hasattr(loop, key):
             setattr(loop, key, val)
     sender.telemetry = loop
     return loop
 
 
-def _is_bridge_cmd(cmd: object) -> bool:
-    return isinstance(cmd, str) and any(marker in cmd for marker in _BRIDGE_MARKERS)
-
-
-def _extract_bridge_args(cmd: str) -> tuple[str | None, str | None]:
-    """Return (recorded_state_dir, delegate_cmd) parsed from a wrapped statusLine command."""
-    try:
-        tokens = shlex.split(cmd)
-    except ValueError:
-        return None, None
-    state_val = None
-    delegate_val = None
-    for idx, tok in enumerate(tokens[:-1]):
-        if tok == "--state-dir" and state_val is None:
-            state_val = tokens[idx + 1]
-        elif tok == "--delegate-cmd" and delegate_val is None:
-            delegate_val = tokens[idx + 1]
-    return state_val, delegate_val
-
-
-def _bridge_owned_by_instance(cmd: str, state_dir: Path) -> bool:
-    if not _is_bridge_cmd(cmd):
-        return False
-    rec_state, _ = _extract_bridge_args(cmd)
-    if rec_state is None:
-        return True
-    try:
-        return Path(rec_state).resolve() == Path(state_dir).resolve()
-    except OSError:
-        return rec_state == str(state_dir)
-
-
-def is_claude_statusline_bridge_active(claude_settings_path: Path, state_dir: Path) -> bool:
-    """Read-only inspection of whether Claude settings.json currently wraps this instance's bridge."""
-    try:
-        raw, doc = read_document(Path(claude_settings_path))
-    except Exception:
-        return False
-    if raw is None or not isinstance(doc, dict):
-        return False
-    sl = doc.get("statusLine")
-    cmd = sl.get("command") if isinstance(sl, dict) else None
-    return isinstance(cmd, str) and _bridge_owned_by_instance(cmd, state_dir)
-
-
-def _plan_frozen_wrap(doc: dict, helper_executable: str | Path, state_dir: Path) -> dict:
-    updated = json.loads(json.dumps(doc))
-    existing = updated.get("statusLine")
-    delegate: str | None = None
-    padding = None
-    if isinstance(existing, dict):
-        cmd = existing.get("command")
-        padding = existing.get("padding")
-        if isinstance(cmd, str) and cmd.strip():
-            if _is_bridge_cmd(cmd):
-                _, delegate = _extract_bridge_args(cmd)
-            else:
-                delegate = cmd.strip()
-    parts = [str(helper_executable), "--claude-statusline-bridge", "--state-dir", str(Path(state_dir).resolve())]
-    if delegate:
-        parts.extend(["--delegate-cmd", delegate])
-    status_obj: dict = {"type": "command", "command": " ".join(shlex.quote(p) for p in parts)}
-    if type(padding) is int:
-        status_obj["padding"] = padding
-    updated["statusLine"] = status_obj
-    return updated
-
-
-def _plan_source_wrap(doc: dict, python_exe: Path, state_dir: Path) -> dict:
-    # Unwrap any prior AgentMonitor bridge variant first so re-wrapping is strictly idempotent.
-    clean_base = _plan_any_unwrap(doc, state_dir)
-    planned = plan_claude_statusline_wrap(
-        clean_base, python_executable=python_exe, repo_root=_REPO_ROOT, state_dir=state_dir,
-    )
-    bridge_py = str(_REPO_ROOT / "collector" / "claude_statusline_bridge.py")
-    cmd = planned["statusLine"]["command"]
-    tokens = shlex.split(cmd)
-    tokens = [str(_STATUSLINE_SCRIPT) if tok == bridge_py else tok for tok in tokens]
-    planned["statusLine"]["command"] = " ".join(shlex.quote(t) for t in tokens)
-    return planned
-
-
-def _plan_any_unwrap(doc: dict, state_dir: Path) -> dict:
-    existing = doc.get("statusLine")
-    cmd = existing.get("command") if isinstance(existing, dict) else None
-    if not isinstance(cmd, str) or not _bridge_owned_by_instance(cmd, state_dir):
-        return json.loads(json.dumps(doc))
-    if "--claude-statusline-bridge" not in cmd and "_statusline_script.py" not in cmd:
-        return plan_claude_statusline_unwrap(doc)
-    updated = json.loads(json.dumps(doc))
-    _, delegate = _extract_bridge_args(cmd)
-    if delegate:
-        restored: dict = {"type": "command", "command": delegate}
-        if type(existing.get("padding")) is int:
-            restored["padding"] = existing["padding"]
-        updated["statusLine"] = restored
-    else:
-        updated.pop("statusLine", None)
-    return updated
-
-
-def apply_claude_statusline_bridge(
-    *,
-    data_dir: Path,
-    claude_settings_path: Path,
-    claude_installed: bool,
-    enabled: bool,
-    frozen: bool | None = None,
-    executable: str | Path | None = None,
-) -> bool:
-    """Atomically wrap or unwrap Claude Code statusLine with timestamped 0600 backup."""
-    state_dir = Path(data_dir).resolve()
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target = Path(claude_settings_path)
-    is_frozen = getattr(sys, "frozen", False) if frozen is None else bool(frozen)
-    exe_path = Path(executable or sys.executable)
-
-    with RoutingLock(state_dir / "managed-hooks.lock"):
-        raw, doc = read_document(target)
-        if not isinstance(doc, dict):
-            raise HookConflict("Claude Code settings.json is not a JSON object.")
-        if enabled:
-            if not claude_installed and raw is None:
-                raise FileNotFoundError("Claude Code is not installed.")
-            existing_sl = doc.get("statusLine")
-            existing_cmd = existing_sl.get("command") if isinstance(existing_sl, dict) else None
-            if isinstance(existing_cmd, str) and _is_bridge_cmd(existing_cmd) and not _bridge_owned_by_instance(existing_cmd, state_dir):
-                raise HookConflict("Claude statusLine is already managed by another AgentMonitor instance.")
-            if is_frozen:
-                helper_cand = exe_path.with_name("agent-monitor-hook.exe" if sys.platform == "win32" else "agent-monitor-hook")
-                helper_bin = helper_cand if helper_cand.is_file() else exe_path
-                planned = _plan_frozen_wrap(doc, helper_bin, state_dir)
-            else:
-                planned = _plan_source_wrap(doc, exe_path, state_dir)
-        else:
-            if raw is None:
-                return False
-            planned = _plan_any_unwrap(doc, state_dir)
-
-        new_bytes = json_bytes(planned)
-        if digest(raw) == digest(new_bytes):
-            return False
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if read_raw_file(target) != raw:
-            raise HookConflict("Claude settings.json changed during the update. Retry.")
-        if raw is not None:
-            timestamped_backup(target)
-        atomic_write(target, new_bytes)
-        return True
+def build_public_quota_settings(core) -> dict:
+    return {
+        **load_quota_settings(core.settings).to_public_dict(),
+        "agy_cli_installed": probe_cli_installed("agy", home_dir=core.home, env=core.env),
+        "codex_cli_installed": probe_cli_installed("codex", home_dir=core.home, env=core.env),
+        "has_kimi_quota_key": has_kimi_quota_key(core.secret_store),
+    }
 
 
 def disable_core_claude_bridge(core) -> bool:
+    clear_kimi_quota_key(core.secret_store)
     removed = apply_claude_statusline_bridge(
         data_dir=core.data_dir,
         claude_settings_path=core.agents.paths["claude"],
@@ -327,6 +258,8 @@ def disable_core_claude_bridge(core) -> bool:
 
 async def update_core_settings(core, changes: dict, ipc_error_cls) -> dict:
     changed = validate_quota_settings_patch(changes)
+    new_kimi_key = changed.pop("kimi_quota_api_key", None)
+    clear_kimi = changed.pop("clear_kimi_quota_api_key", False) is True
     startup = changed.pop("autostart", None)
     bridge = changed.get("claude_statusline_bridge_enabled")
     previous_startup = core.autostart.is_enabled()
@@ -356,11 +289,18 @@ async def update_core_settings(core, changes: dict, ipc_error_cls) -> dict:
                 "Verify ~/.claude/settings.json is valid JSON and writable.", True,
             ) from None
     try:
+        if new_kimi_key is not None:
+            save_kimi_quota_key(core.secret_store, new_kimi_key)
+        elif clear_kimi:
+            clear_kimi_quota_key(core.secret_store)
         if "display_name" in changed and changed["display_name"] != core.display_name:
             await core._change_lan(host=core.lan.host, alias=changed["display_name"], **changed)
         elif changed:
             core._save_settings(**changed)
-        core.controller.apply_quota_settings(load_quota_settings(core.settings))
+        core.controller.apply_quota_settings(
+            load_quota_settings(core.settings),
+            invalidate_cache=bool(new_kimi_key is not None or clear_kimi),
+        )
     except Exception:
         if bridge_mutated:
             try:

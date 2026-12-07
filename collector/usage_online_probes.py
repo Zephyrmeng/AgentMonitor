@@ -3,41 +3,36 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
-import http.client
-import json
-import math
-import shutil
-import ssl
-import subprocess
-import threading
-import time
-import urllib.parse
+import http.client, json, math, os, ssl, subprocess, threading, time, urllib.parse
+from pathlib import Path
 
 from collector.claude_statusline_bridge import format_utc, parse_timestamp
-from collector.usage_online_parsers import (
-    discover_kimi_credentials,
-    discover_qoder_credentials,
-    discover_zcode_credentials,
-    is_auth_error_text,
-    parse_antigravity_cli_usage_output,
-    parse_kimi_coding_usages,
-    parse_moonshot_balance,
-    parse_qoder_usage_info,
-    parse_zcode_quota_limit,
+from collector.usage_dsh_probe import probe_deepseek_online_quota
+from collector.usage_online_cache import (
+    load_online_quota_cache, refresh_cached_overlay_expiry as _refresh_cached_overlay_expiry,
+    resolve_online_quota_cache_path, sanitize_cached_overlay, save_online_quota_cache,
 )
-from collector.usage_probe_common import base_source_summary, normalize_antigravity_buckets
+from collector.usage_online_codex import default_codex_rpc_runner, probe_codex_online_quota
+from collector.usage_online_parsers import (
+    discover_kimi_credentials, discover_qoder_credentials, discover_zcode_credentials,
+    is_auth_error_text, parse_antigravity_cli_usage_output, parse_kimi_coding_usages,
+    parse_moonshot_balance, parse_qoder_usage_info, parse_zcode_quota_limit,
+)
+from collector.usage_probe_common import base_source_summary, build_augmented_cli_path, find_cli_binary
 
-ONLINE_QUOTA_SOURCES = ("antigravity", "kimi_code", "qoder", "zcode")
+ONLINE_QUOTA_SOURCES = ("codex_cli", "antigravity", "kimi_code", "qoder", "zcode", "deepseek_harness")
+ONLINE_QUOTA_SUPPORTED_SOURCES = ONLINE_QUOTA_SOURCES
 ONLINE_QUOTA_ALLOWED_SET = frozenset(ONLINE_QUOTA_SOURCES)
 MIN_ONLINE_QUOTA_INTERVAL_S = 300.0
 MAX_HTTP_TIMEOUT_S = 4.0
 MAX_CLI_TIMEOUT_S = 8.0
 _MAX_HTTP_RESPONSE_BYTES = 131072
+_UNSET = object()
 
 # Strict public official endpoint allowlist: never internal private RPCs, never localhost ports.
 ALLOWED_ONLINE_QUOTA_HOSTS = frozenset({
     "api.kimi.com", "api.kimi.ai", "api.moonshot.cn", "api.moonshot.ai",
-    "api.qoder.com", "api.qoder.com.cn", "api.z.ai", "open.bigmodel.cn",
+    "api.qoder.com", "api.qoder.com.cn", "api.z.ai", "open.bigmodel.cn", "api.deepseek.com",
 })
 
 
@@ -102,13 +97,11 @@ def default_https_get_json(
 def default_agy_cli_runner(agy_bin: str, *, timeout: float = MAX_CLI_TIMEOUT_S) -> tuple[int, str, str]:
     """Execute official `agy -p "/usage"` non-interactively without shell=True and <=8s timeout."""
     bounded_timeout = min(MAX_CLI_TIMEOUT_S, max(0.1, float(timeout)))
+    env = {**os.environ, "PATH": build_augmented_cli_path(extra_dirs=[Path(agy_bin).parent])}
     proc = subprocess.run(
         [agy_bin, "-p", "/usage"],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=bounded_timeout,
-        check=False,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=bounded_timeout, check=False, env=env,
     )
     return proc.returncode, (proc.stdout or "")[:_MAX_HTTP_RESPONSE_BYTES], (proc.stderr or "")[:16384]
 
@@ -159,11 +152,7 @@ def _status_to_error_overlay(status: int, now_iso: str, data: dict | None = None
 
 
 def probe_antigravity_online_quota(
-    *,
-    now=None,
-    which_resolver=shutil.which,
-    cli_runner=default_agy_cli_runner,
-    cli_timeout: float = MAX_CLI_TIMEOUT_S,
+    *, now=None, which_resolver=find_cli_binary, cli_runner=default_agy_cli_runner, cli_timeout: float = MAX_CLI_TIMEOUT_S,
 ) -> dict | None:
     """Opt-in read-only Antigravity quota query via official `agy -p "/usage"` CLI."""
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
@@ -188,16 +177,17 @@ def probe_antigravity_online_quota(
 
 
 def probe_kimi_online_quota(
-    *, kimi_dir=None, now=None, http_get=default_https_get_json, http_timeout: float = MAX_HTTP_TIMEOUT_S,
+    *, kimi_dir=None, override_api_key: str | None = None, now=None,
+    http_get=default_https_get_json, http_timeout: float = MAX_HTTP_TIMEOUT_S,
 ) -> dict | None:
     """Opt-in read-only Kimi Coding `/coding/v1/usages` or Moonshot `/v1/users/me/balance` query."""
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
     now_iso = format_utc(now_dt) or "1970-01-01T00:00:00Z"
-    cred = discover_kimi_credentials(kimi_dir=kimi_dir, now=now_dt)
+    cred = discover_kimi_credentials(kimi_dir=kimi_dir, now=now_dt, override_api_key=override_api_key)
     if cred is None:
         return None
-    if cred.get("expired") is True:
-        return {"quota_state": "auth_expired", "source_updated_at": now_iso}
+    if cred.get("idle_oauth_expired") is True or cred.get("expired") is True:
+        return {"quota_state": "stale", "source_updated_at": now_iso}
 
     headers = {"Authorization": f"Bearer {cred['token']}"}
     status, data = http_get(cred["url"], headers, timeout=min(MAX_HTTP_TIMEOUT_S, float(http_timeout)))
@@ -212,12 +202,7 @@ def probe_kimi_online_quota(
 
 
 def probe_qoder_online_quota(
-    *,
-    qoder_dir=None,
-    now=None,
-    http_get=default_https_get_json,
-    sdk_getter=None,
-    http_timeout: float = MAX_HTTP_TIMEOUT_S,
+    *, qoder_dir=None, now=None, http_get=default_https_get_json, sdk_getter=None, http_timeout: float = MAX_HTTP_TIMEOUT_S,
 ) -> dict | None:
     """Opt-in read-only Qoder monthly credits query via official SDK (daemon-timed) or regional REST."""
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
@@ -261,24 +246,6 @@ def probe_zcode_online_quota(
     return parsed if parsed is not None else _status_to_error_overlay(status, now_iso, data)
 
 
-def _refresh_cached_overlay_expiry(overlay: dict, now_dt: datetime) -> dict:
-    refreshed = deepcopy(overlay)
-    expired = False
-    for pct_key, rst_key in (
-        ("window_5h_used_pct", "window_5h_reset_at"),
-        ("window_7d_used_pct", "window_7d_reset_at"),
-        ("cycle_used_pct", "cycle_reset_at"),
-    ):
-        rst_dt = parse_timestamp(refreshed.get(rst_key))
-        if rst_dt is not None and rst_dt <= now_dt:
-            refreshed[pct_key], refreshed[rst_key], expired = 0.0, None, True
-    if isinstance(refreshed.get("buckets"), list):
-        refreshed["buckets"] = normalize_antigravity_buckets(refreshed["buckets"], now=now_dt)
-    if expired and refreshed.get("quota_state") == "fresh":
-        refreshed["quota_state"] = "window_reset"
-    return refreshed
-
-
 def merge_local_and_online_usage(
     local_summary: dict | None, online_overlays: dict[str, dict], *, now=None,
 ) -> dict | None:
@@ -313,10 +280,8 @@ def merge_local_and_online_usage(
                 merged["quota_state"] = overlay["quota_state"]
         else:
             entry = base_source_summary(
-                src_name,
-                quota_kind=overlay.get("quota_kind", "local_usage_only"),
-                quota_state=overlay.get("quota_state", "fresh"),
-                source_updated_at=overlay.get("source_updated_at") or captured_at,
+                src_name, quota_kind=overlay.get("quota_kind", "local_usage_only"),
+                quota_state=overlay.get("quota_state", "fresh"), source_updated_at=overlay.get("source_updated_at") or captured_at,
             )
             for key, val in overlay.items():
                 if val is not None or key in entry:
@@ -332,30 +297,26 @@ class OnlineQuotaCoordinator:
     """Thread-safe >=300s cooldown coordinator; refreshes online quotas on background daemon threads by default."""
 
     def __init__(
-        self,
-        *,
-        enabled: bool = False,
-        sources: object = (),
-        interval_s: object = MIN_ONLINE_QUOTA_INTERVAL_S,
-        background: bool = True,
-        kimi_dir=None,
-        qoder_dir=None,
-        zcode_dir=None,
-        http_get=default_https_get_json,
-        cli_runner=default_agy_cli_runner,
-        which_resolver=shutil.which,
-        qoder_sdk_getter=None,
-        clock=time.time,
+        self, *, enabled: bool = False, sources: object = (), interval_s: object = MIN_ONLINE_QUOTA_INTERVAL_S,
+        background: bool = True, codex_dir=None, kimi_dir=None, qoder_dir=None, zcode_dir=None, dsh_dir=None,
+        state_dir=None, kimi_api_key_provider=None, http_get=default_https_get_json,
+        cli_runner=default_agy_cli_runner, codex_rpc_runner=default_codex_rpc_runner,
+        which_resolver=find_cli_binary, qoder_sdk_getter=None, clock=time.time,
     ):
         self.enabled = bool(enabled)
         self.sources = normalize_online_quota_sources(sources)
         self.interval_s = clamp_online_quota_interval(interval_s)
         self.background = bool(background)
+        self.codex_dir = codex_dir
         self.kimi_dir = kimi_dir
         self.qoder_dir = qoder_dir
         self.zcode_dir = zcode_dir
+        self.dsh_dir = dsh_dir
+        self.state_dir = state_dir
+        self.kimi_api_key_provider = kimi_api_key_provider
         self.http_get = http_get
         self.cli_runner = cli_runner
+        self.codex_rpc_runner = codex_rpc_runner
         self.which_resolver = which_resolver
         self.qoder_sdk_getter = qoder_sdk_getter
         self.clock = clock
@@ -364,9 +325,19 @@ class OnlineQuotaCoordinator:
         self._generation = 0
         self._in_flight: set[str] = set()
         self._next_poll_at: dict[str, float] = {}
-        self._cached_overlays: dict[str, dict | None] = {}
+        allow_home = all(d is None for d in (codex_dir, kimi_dir, qoder_dir, zcode_dir, dsh_dir))
+        self._cache_path, self._may_create_cache = resolve_online_quota_cache_path(state_dir, allow_default_home=allow_home)
+        self._persisted_quotas: dict[str, dict] = load_online_quota_cache(
+            self._cache_path, allowed_sources=ONLINE_QUOTA_ALLOWED_SET,
+        )
+        self._cached_overlays: dict[str, dict | None] = {
+            s: {**deepcopy(self._persisted_quotas[s]), "quota_state": "stale"}
+            for s in self.sources if self.enabled and s in self._persisted_quotas
+        }
 
-    def configure(self, *, enabled: bool | None = None, sources=None, interval_s=None) -> None:
+    def configure(
+        self, *, enabled: bool | None = None, sources=None, interval_s=None, kimi_api_key_provider=_UNSET,
+    ) -> None:
         with self._cond:
             self._generation += 1
             if enabled is not None:
@@ -375,6 +346,9 @@ class OnlineQuotaCoordinator:
                 self.sources = normalize_online_quota_sources(sources)
             if interval_s is not None:
                 self.interval_s = clamp_online_quota_interval(interval_s)
+            if kimi_api_key_provider is not _UNSET:
+                self.kimi_api_key_provider = kimi_api_key_provider
+                self._next_poll_at.pop("kimi_code", None)
             if not self.enabled:
                 self._next_poll_at.clear()
                 self._cached_overlays.clear()
@@ -387,6 +361,9 @@ class OnlineQuotaCoordinator:
                     self._cached_overlays.pop(key, None)
                     self._next_poll_at.pop(key, None)
                     self._in_flight.discard(key)
+            for s in self.sources:
+                if s not in self._cached_overlays and s in self._persisted_quotas:
+                    self._cached_overlays[s] = {**deepcopy(self._persisted_quotas[s]), "quota_state": "stale"}
             self._cond.notify_all()
 
     def invalidate(self) -> None:
@@ -402,40 +379,71 @@ class OnlineQuotaCoordinator:
         with self._cond:
             return self._cond.wait_for(lambda: not self._in_flight, timeout=max(0.01, float(timeout)))
 
+    def _resolve_kimi_override_key(self) -> str | None:
+        if not callable(self.kimi_api_key_provider):
+            return None
+        try:
+            val = self.kimi_api_key_provider()
+            return val.strip() if isinstance(val, str) and val.strip() else None
+        except Exception:
+            return None
+
     def _probe_one(self, source: str, now_dt: datetime) -> dict | None:
+        if source == "codex_cli":
+            return probe_codex_online_quota(
+                codex_dir=self.codex_dir, now=now_dt,
+                which_resolver=self.which_resolver, rpc_runner=self.codex_rpc_runner,
+            )
         if source == "antigravity":
             return probe_antigravity_online_quota(
                 now=now_dt, which_resolver=self.which_resolver, cli_runner=self.cli_runner,
             )
         if source == "kimi_code":
-            return probe_kimi_online_quota(kimi_dir=self.kimi_dir, now=now_dt, http_get=self.http_get)
+            return probe_kimi_online_quota(
+                kimi_dir=self.kimi_dir, override_api_key=self._resolve_kimi_override_key(),
+                now=now_dt, http_get=self.http_get,
+            )
         if source == "qoder":
             return probe_qoder_online_quota(
                 qoder_dir=self.qoder_dir, now=now_dt, http_get=self.http_get, sdk_getter=self.qoder_sdk_getter,
             )
         if source == "zcode":
             return probe_zcode_online_quota(zcode_dir=self.zcode_dir, now=now_dt, http_get=self.http_get)
+        if source == "deepseek_harness":
+            return probe_deepseek_online_quota(dsh_dir=self.dsh_dir, now=now_dt, http_get=self.http_get)
         return None
 
     def _execute_and_commit(self, src: str, gen: int) -> None:
+        fresh: dict | None = None
         try:
             now_dt = datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
             now_iso = format_utc(now_dt) or "1970-01-01T00:00:00Z"
             try:
                 fresh = self._probe_one(src, now_dt)
             except Exception:
-                fresh = {"quota_state": "probe_error", "source_updated_at": now_iso}
-        finally:
-            with self._cond:
-                self._in_flight.discard(src)
-                if self._generation == gen and self.enabled and src in self.sources:
-                    prev = self._cached_overlays.get(src)
-                    if isinstance(fresh, dict) and "quota_kind" not in fresh and isinstance(prev, dict) and "quota_kind" in prev:
-                        preserved = deepcopy(prev)
-                        preserved["quota_state"] = fresh.get("quota_state", "probe_error")
-                        fresh = preserved
+                fresh = None if src == "codex_cli" else {"quota_state": "probe_error", "source_updated_at": now_iso}
+        except Exception:
+            fresh = None if src == "codex_cli" else {"quota_state": "probe_error", "source_updated_at": "1970-01-01T00:00:00Z"}
+        persist_snapshot: dict[str, dict] | None = None
+        with self._cond:
+            self._in_flight.discard(src)
+            if self._generation == gen and self.enabled and src in self.sources:
+                prev = self._cached_overlays.get(src) or self._persisted_quotas.get(src)
+                if isinstance(fresh, dict) and "quota_kind" in fresh:
+                    self._cached_overlays[src] = deepcopy(fresh)
+                    clean = sanitize_cached_overlay(fresh)
+                    if clean is not None:
+                        self._persisted_quotas[src] = clean
+                        persist_snapshot = deepcopy(self._persisted_quotas)
+                elif isinstance(fresh, dict) and isinstance(prev, dict) and "quota_kind" in prev:
+                    preserved = deepcopy(prev)
+                    preserved["quota_state"] = fresh.get("quota_state", "probe_error")
+                    self._cached_overlays[src] = preserved
+                else:
                     self._cached_overlays[src] = deepcopy(fresh) if isinstance(fresh, dict) else None
-                self._cond.notify_all()
+            self._cond.notify_all()
+        if persist_snapshot is not None:
+            save_online_quota_cache(self._cache_path, persist_snapshot, may_create_dir=self._may_create_cache)
 
     def poll_overlays(self, now_monotonic: float) -> dict[str, dict]:
         to_refresh: list[tuple[str, int]] = []

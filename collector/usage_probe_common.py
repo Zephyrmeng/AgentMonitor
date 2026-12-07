@@ -1,11 +1,13 @@
 """Shared O_NOFOLLOW file/SQLite helpers and Antigravity bucket rules for offline usage probes."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import stat
 import time
@@ -311,3 +313,113 @@ def select_antigravity_primary_bucket(buckets: object, *, now=None) -> dict | No
     if not normalized:
         return None
     return next((b for b in normalized if b.get("is_primary_bucket") is True), normalized[0])
+
+
+def _nvm_version_sort_key(dir_name: str) -> tuple[int, ...]:
+    nums = [int(part) for part in re.findall(r"\d+", dir_name)[:4]]
+    return tuple(nums) if nums else (0,)
+
+
+def _candidate_cli_bin_dirs(
+    extra_dirs: Sequence[Path | str] | None = None,
+    *,
+    home: Path | None = None,
+    include_system_dirs: bool = True,
+) -> list[Path]:
+    eff_home = Path(home).expanduser() if home is not None else Path.home()
+    candidates: list[Path] = []
+    if extra_dirs:
+        for item in extra_dirs:
+            if item is not None and str(item).strip():
+                candidates.append(Path(str(item).strip()).expanduser())
+    candidates.append(eff_home / ".local" / "bin")
+    if include_system_dirs and os.name != "nt":
+        candidates.extend((Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
+    candidates.extend((
+        eff_home / ".bun" / "bin",
+        eff_home / ".volta" / "bin",
+        eff_home / ".cargo" / "bin",
+        eff_home / ".npm-global" / "bin",
+    ))
+    nvm_nodes = eff_home / ".nvm" / "versions" / "node"
+    try:
+        if nvm_nodes.is_dir() and not nvm_nodes.is_symlink():
+            ver_dirs = [
+                Path(e.path) for e in os.scandir(nvm_nodes)
+                if not e.is_symlink() and e.is_dir(follow_symlinks=False)
+            ]
+            ver_dirs.sort(key=lambda p: _nvm_version_sort_key(p.name), reverse=True)
+            for vdir in ver_dirs[:8]:
+                candidates.append(vdir / "bin")
+    except OSError:
+        pass
+    if os.name == "nt" or "APPDATA" in os.environ or "LOCALAPPDATA" in os.environ:
+        appdata = os.environ.get("APPDATA", "").strip()
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if appdata and include_system_dirs:
+            candidates.append(Path(appdata) / "npm")
+        if local_app and include_system_dirs:
+            candidates.extend((
+                Path(local_app) / "Programs" / "Antigravity" / "bin",
+                Path(local_app) / "Programs" / "codex" / "bin",
+            ))
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for d in candidates:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(d)
+    return deduped
+
+
+def build_augmented_cli_path(
+    base_path: str | None = None,
+    *,
+    home: Path | None = None,
+    extra_dirs: Sequence[Path | str] | None = None,
+) -> str:
+    """Build a deduplicated PATH string enriched with standard user/Homebrew/nvm CLI directories."""
+    raw_base = os.environ.get("PATH", "") if base_path is None else base_path
+    parts: list[str] = [p for p in raw_base.split(os.pathsep) if p]
+    seen = set(parts)
+    for cand in _candidate_cli_bin_dirs(extra_dirs, home=home, include_system_dirs=(home is None)):
+        s = str(cand)
+        if s not in seen:
+            try:
+                if cand.is_dir():
+                    seen.add(s)
+                    parts.append(s)
+            except OSError:
+                continue
+    return os.pathsep.join(parts)
+
+
+def find_cli_binary(
+    name: str,
+    extra_dirs: Sequence[Path | str] | None = None,
+    *,
+    path_env: str | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Locate an executable CLI binary across PATH and common macOS/Linux/Windows user bin directories."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    clean = name.strip()
+    if "/" in clean or "\\" in clean or "\x00" in clean:
+        return None
+    eff_path = os.environ.get("PATH") if path_env is None else path_env
+    if eff_path:
+        direct = shutil.which(clean, path=eff_path)
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
+    exts = (".exe", ".cmd", ".bat", "") if os.name == "nt" else ("",)
+    for bin_dir in _candidate_cli_bin_dirs(extra_dirs, home=home, include_system_dirs=(home is None)):
+        for ext in exts:
+            cand = bin_dir / f"{clean}{ext}"
+            try:
+                if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
+                    return str(cand)
+            except OSError:
+                continue
+    return None

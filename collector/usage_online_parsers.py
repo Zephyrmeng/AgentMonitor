@@ -6,6 +6,7 @@ import json
 import re
 
 from collector.claude_statusline_bridge import format_utc, normalize_pct, parse_timestamp
+from collector.usage_dsh_probe import discover_deepseek_credentials, parse_deepseek_balance
 from collector.usage_online_creds import (
     discover_kimi_credentials,
     discover_qoder_credentials,
@@ -350,11 +351,13 @@ def parse_zcode_quota_limit(payload: dict, *, now=None) -> dict | None:
 
 
 __all__ = [
+    "discover_deepseek_credentials",
     "discover_kimi_credentials",
     "discover_qoder_credentials",
     "discover_zcode_credentials",
     "is_auth_error_text",
     "parse_antigravity_cli_usage_output",
+    "parse_deepseek_balance",
     "parse_kimi_coding_usages",
     "parse_moonshot_balance",
     "parse_qoder_usage_info",

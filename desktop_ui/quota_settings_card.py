@@ -1,19 +1,26 @@
-"""Soft Glass '配额同步（只读）' card for SettingsPage (opt-in online quota & Claude statusLine bridge)."""
+"""Soft Glass '配额同步（只读）' card for SettingsPage (6-source opt-in, agy guide & Kimi SecretStore key)."""
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QSizePolicy, QVBoxLayout, QWidget,
+)
 
-from desktop_ui.controls import SoftGlassComboBox, SoftGlassSwitch
+from desktop_ui.collapsible import ElidedCaptionLabel
+from desktop_ui.controls import AnimatedCopyButton, SoftGlassComboBox, SoftGlassSwitch, StatusButton
 from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AnimatedBanner
-from desktop_ui.widgets import card, label, section_header
+from desktop_ui.motion_engine import FieldShakeHelper
+from desktop_ui.widgets import button, card, label, section_header
 
+AGY_INSTALL_CMD = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 QUOTA_SOURCE_LABELS: tuple[tuple[str, str], ...] = (
+    ("codex_cli", "Codex 实时同步（app-server）"),
     ("antigravity", "Antigravity（agy CLI）"),
     ("kimi_code", "Kimi Code"),
     ("qoder", "Qoder"),
     ("zcode", "ZCode"),
+    ("deepseek_harness", "DeepSeek Harness（官方余额）"),
 )
 PRESET_INTERVALS: tuple[tuple[str, int], ...] = (
     ("每 5 分钟（最低 300 秒）", 300),
@@ -24,13 +31,15 @@ PRESET_INTERVALS: tuple[tuple[str, int], ...] = (
 
 
 class QuotaSettingsSection:
-    """Encapsulates read-only quota sync controls with optimistic toggles (A5) and rollback."""
+    """Encapsulates read-only quota sync controls with optimistic toggles (A5), agy guide, and Kimi key."""
 
     def __init__(self, perform, *, parent_widget: QWidget, on_toast=None):
         self._perform = perform
         self._on_toast = on_toast or (lambda *a, **kw: None)
         self._busy = False
         self._ready = True
+        self._agy_installed = False
+        self._has_kimi_key = False
         self._snapshot = {
             "claude_statusline_bridge_enabled": False,
             "online_quota_enabled": False,
@@ -40,8 +49,9 @@ class QuotaSettingsSection:
 
         self.header_layout = section_header("配额同步（只读）", "手机端总览展示")
         self.card, box = card(spacing=10)
+        self.card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         box.addWidget(label(
-            "默认已纯本地离线统计全部 8 个 Agent 的今日 Token / Credits 消耗（Codex 天然包含 5h / 7d 剩余额度），无需开启联网。",
+            "默认已纯本地离线统计全部 9 个 Agent 的今日 Token / Credits 消耗（Codex 天然包含 5h / 7d 剩余额度），无需开启联网。",
             style="muted",
         ))
 
@@ -61,25 +71,25 @@ class QuotaSettingsSection:
         ))
         box.addWidget(claude_tile)
 
-        # 2) Opt-in low-frequency read-only online quota queries
+        # 2) Opt-in low-frequency read-only online quota queries (2 cols x 3 rows = 6 sources)
         online_tile = QFrame()
         online_tile.setProperty("tile", True)
         online_box = QVBoxLayout(online_tile)
-        online_box.setContentsMargins(14, 11, 14, 11)
+        online_box.setContentsMargins(12, 11, 12, 11)
         online_box.setSpacing(8)
         self.online_enabled = SoftGlassSwitch("联网只读查询剩余额度（Opt-in，默认关闭）")
         self.online_enabled.setAccessibleName("联网只读查询剩余额度")
         self.online_enabled.clicked.connect(self._on_online_changed)
         online_box.addWidget(self.online_enabled)
         online_box.addWidget(label(
-            "仅低频只读读取对应应用已有的本地登录状态或官方 CLI 用量输出，不执行 OAuth 刷新、不覆盖本地登录凭证、不探测私有端口；远端查询失败时始终保留本地离线消耗统计。",
+            "仅低频只读读取对应应用已有的本地登录状态或官方 CLI / app-server 输出，不执行 OAuth 刷新、不覆盖本地登录凭证、不探测私有端口；查询失败时始终保留本地离线统计。",
             style="caption",
         ))
 
         grid = QGridLayout()
-        grid.setContentsMargins(2, 2, 2, 2)
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(6)
+        grid.setContentsMargins(0, 2, 0, 2)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
         self.source_switches: dict[str, SoftGlassSwitch] = {}
         for idx, (src_id, title) in enumerate(QUOTA_SOURCE_LABELS):
             sw = SoftGlassSwitch(title)
@@ -88,6 +98,36 @@ class QuotaSettingsSection:
             self.source_switches[src_id] = sw
             grid.addWidget(sw, idx // 2, idx % 2)
         online_box.addLayout(grid)
+
+        # Antigravity `agy` CLI readiness or 1-line official install command
+        self.agy_ready_label = label(
+            "✓ 已检测到 agy CLI（与 Antigravity.app 自动共享系统登录态，无需重新登录）。",
+            style="caption",
+        )
+        self.agy_ready_label.hide()
+        online_box.addWidget(self.agy_ready_label)
+
+        self.agy_guide_wrap = QWidget()
+        agy_guide_box = QVBoxLayout(self.agy_guide_wrap)
+        agy_guide_box.setContentsMargins(2, 2, 2, 2)
+        agy_guide_box.setSpacing(4)
+        agy_guide_box.addWidget(label(
+            "未检测到 agy CLI（安装后与 Antigravity.app 自动共享登录态，无需重登）：",
+            style="caption",
+        ))
+        agy_cmd_row = QHBoxLayout()
+        agy_cmd_row.setContentsMargins(0, 0, 0, 0)
+        agy_cmd_row.setSpacing(8)
+        self.agy_cmd_label = ElidedCaptionLabel(AGY_INSTALL_CMD)
+        self.agy_cmd_label.setProperty("mono", True)
+        self.agy_copy_btn = AnimatedCopyButton(
+            "复制命令", "✓ 已复制",
+            lambda: QApplication.clipboard().setText(AGY_INSTALL_CMD),
+        )
+        agy_cmd_row.addWidget(self.agy_cmd_label, stretch=1)
+        agy_cmd_row.addWidget(self.agy_copy_btn)
+        agy_guide_box.addLayout(agy_cmd_row)
+        online_box.addWidget(self.agy_guide_wrap)
 
         interval_row = QHBoxLayout()
         interval_row.setSpacing(12)
@@ -102,6 +142,50 @@ class QuotaSettingsSection:
         interval_row.addWidget(self.interval_combo, stretch=1)
         online_box.addLayout(interval_row)
         box.addWidget(online_tile)
+
+        # 3) Optional long-lived Kimi Code quota API key stored in OS Keychain (SecretStore)
+        kimi_tile = QFrame()
+        kimi_tile.setProperty("tile", True)
+        kimi_box = QVBoxLayout(kimi_tile)
+        kimi_box.setContentsMargins(14, 11, 14, 11)
+        kimi_box.setSpacing(6)
+        kimi_head = QHBoxLayout()
+        kimi_head.setContentsMargins(0, 0, 0, 0)
+        kimi_head.setSpacing(8)
+        kimi_title = label("Kimi 长效配额 Key（可选）", style="section")
+        kimi_title.setWordWrap(False)
+        kimi_head.addWidget(kimi_title)
+        kimi_head.addStretch()
+        self.kimi_key_badge = label("可选", style="chip")
+        self.kimi_key_badge.setWordWrap(False)
+        kimi_head.addWidget(self.kimi_key_badge)
+        kimi_box.addLayout(kimi_head)
+        kimi_box.addWidget(label(
+            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅存入系统钥匙串（SecretStore），不修改 ~/.kimi-code。",
+            style="caption",
+        ))
+        kimi_row = QHBoxLayout()
+        kimi_row.setContentsMargins(0, 2, 0, 0)
+        kimi_row.setSpacing(8)
+        self.kimi_key_input = QLineEdit()
+        self.kimi_key_input.setAccessibleName("Kimi 长效配额 Key")
+        self.kimi_key_input.setMaxLength(512)
+        self.kimi_key_input.setMinimumWidth(0)
+        self.kimi_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.kimi_key_input.setInputMethodHints(
+            Qt.InputMethodHint.ImhHiddenText | Qt.InputMethodHint.ImhSensitiveData
+        )
+        self.kimi_key_input.setPlaceholderText("粘贴 Kimi Code Console 长效 Key（sk-kimi-...）")
+        self.kimi_key_input.textChanged.connect(lambda _: self._mark_kimi_invalid(False))
+        self._kimi_shake = FieldShakeHelper(self.kimi_key_input)
+        self.save_kimi_key_btn = StatusButton("保存 Key")
+        self.save_kimi_key_btn.clicked.connect(self._on_save_kimi_key)
+        self.clear_kimi_key_btn = button("清除", self._on_clear_kimi_key, danger=True)
+        kimi_row.addWidget(self.kimi_key_input, stretch=1)
+        kimi_row.addWidget(self.save_kimi_key_btn)
+        kimi_row.addWidget(self.clear_kimi_key_btn)
+        kimi_box.addLayout(kimi_row)
+        box.addWidget(kimi_tile)
 
         self.feedback = AnimatedBanner(tone="info", parent=parent_widget)
         box.addWidget(self.feedback)
@@ -123,6 +207,10 @@ class QuotaSettingsSection:
         for sw in self.source_switches.values():
             sw.setEnabled(sub_allow)
         self.interval_combo.setEnabled(sub_allow)
+        self.agy_copy_btn.setEnabled(self._ready)
+        self.kimi_key_input.setEnabled(allow)
+        self.save_kimi_key_btn.setEnabled(allow)
+        self.clear_kimi_key_btn.setEnabled(allow and self._has_kimi_key)
 
     def _set_feedback(self, text: str, *, tone: str = "info") -> None:
         self.feedback.set_tone(tone)
@@ -146,6 +234,10 @@ class QuotaSettingsSection:
         sources = [s for s in (raw_sources if isinstance(raw_sources, list) else []) if s in valid_ids]
         raw_iv = settings.get("online_quota_interval_s", 300)
         interval = max(300, raw_iv) if type(raw_iv) is int else 300
+        if "agy_cli_installed" in settings:
+            self._agy_installed = settings.get("agy_cli_installed") is True
+        if "has_kimi_quota_key" in settings:
+            self._has_kimi_key = settings.get("has_kimi_quota_key") is True
         self._snapshot = {
             "claude_statusline_bridge_enabled": bridge,
             "online_quota_enabled": online,
@@ -159,6 +251,13 @@ class QuotaSettingsSection:
             for src_id, sw in self.source_switches.items():
                 with QSignalBlocker(sw):
                     sw.setChecked(src_id in sources)
+        self.agy_ready_label.setVisible(self._agy_installed)
+        self.agy_guide_wrap.setVisible(not self._agy_installed)
+        self.kimi_key_badge.setText("✓ 已存入钥匙串" if self._has_kimi_key else "可选")
+        self.kimi_key_input.setPlaceholderText(
+            "已安全保存长效 Key（输入新 Key 可覆盖）" if self._has_kimi_key
+            else "粘贴 Kimi Code Console 长效 Key（sk-kimi-...）"
+        )
         self._apply_enabled()
 
     def selected_sources(self) -> list[str]:
@@ -188,8 +287,7 @@ class QuotaSettingsSection:
             with QSignalBlocker(self.claude_bridge):
                 self.claude_bridge.setChecked(prev)
             err = args[0] if args else None
-            code = getattr(err, "code", "")
-            if code == "claude_not_installed":
+            if getattr(err, "code", "") == "claude_not_installed":
                 self._set_feedback("未检测到已安装的 Claude Code，请先安装后再开启本地配额旁路。", tone="warn")
             else:
                 self._set_feedback("未能更新 Claude Code 的 settings.json，请核对配置文件格式与读写权限。", tone="error")
@@ -203,8 +301,7 @@ class QuotaSettingsSection:
 
     def _on_online_changed(self) -> None:
         self._apply_enabled()
-        prev = dict(self._snapshot)
-        prev["online_quota_sources"] = list(self._snapshot["online_quota_sources"])
+        prev = {**self._snapshot, "online_quota_sources": list(self._snapshot["online_quota_sources"])}
         payload = {
             "online_quota_enabled": self.online_enabled.isChecked(),
             "online_quota_sources": self.selected_sources(),
@@ -236,3 +333,58 @@ class QuotaSettingsSection:
 
         if self._perform(Endpoint.SAVE_SETTINGS, body=payload, on_success=_saved, on_error=_failed) is False:
             self.render(prev)
+
+    def _mark_kimi_invalid(self, invalid: bool) -> None:
+        if self.kimi_key_input.property("invalid") != invalid:
+            self.kimi_key_input.setProperty("invalid", invalid)
+            self.kimi_key_input.style().unpolish(self.kimi_key_input)
+            self.kimi_key_input.style().polish(self.kimi_key_input)
+
+    def _on_save_kimi_key(self) -> None:
+        raw = self.kimi_key_input.text().strip()
+        if not raw or len(raw) > 512 or not all(33 <= ord(c) <= 126 for c in raw):
+            self._mark_kimi_invalid(True)
+            self._kimi_shake.trigger()
+            self._set_feedback("请输入有效的 Kimi 长效配额 Key（不含空格或换行）。", tone="warn")
+            return
+        self.save_kimi_key_btn.set_status("loading", "保存中…")
+
+        def _saved(data):
+            self.kimi_key_input.clear()
+            self.save_kimi_key_btn.set_status("success", "已保存")
+            if isinstance(data, dict):
+                self.render(data)
+            else:
+                self._has_kimi_key = True
+                self._apply_enabled()
+            self._set_feedback("Kimi 长效配额 Key 已安全存入系统钥匙串。", tone="good")
+            self._on_toast("已保存 Kimi 长效配额 Key", tone="good")
+
+        def _failed(*_):
+            self.save_kimi_key_btn.set_status("idle")
+            self._set_feedback("未能保存 Kimi 长效配额 Key，请检查密钥格式与系统钥匙串权限。", tone="error")
+
+        if self._perform(
+            Endpoint.SAVE_SETTINGS, body={"kimi_quota_api_key": raw}, on_success=_saved, on_error=_failed,
+        ) is False:
+            self.save_kimi_key_btn.set_status("idle")
+
+    def _on_clear_kimi_key(self) -> None:
+        def _cleared(data):
+            self.kimi_key_input.clear()
+            self.save_kimi_key_btn.set_status("idle")
+            if isinstance(data, dict):
+                self.render(data)
+            else:
+                self._has_kimi_key = False
+                self._apply_enabled()
+            self._set_feedback("已从系统钥匙串清除 Kimi 长效配额 Key。", tone="info")
+            self._on_toast("已清除 Kimi 配额 Key", tone="info")
+
+        def _failed(*_):
+            self._set_feedback("未能清除 Kimi 长效配额 Key，请重试。", tone="error")
+
+        self._perform(
+            Endpoint.SAVE_SETTINGS, body={"clear_kimi_quota_api_key": True},
+            on_success=_cleared, on_error=_failed,
+        )

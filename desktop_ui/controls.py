@@ -399,10 +399,10 @@ class SoftGlassSwitch(QCheckBox):
 
     def sizeHint(self) -> QSize:
         fm = self.fontMetrics()
-        return QSize(max(fm.horizontalAdvance(self.text()) + 68, 120), max(fm.height() + 8, 28))
+        return QSize(max(fm.horizontalAdvance(self.text()) + 58, 112), max(fm.height() + 8, 28))
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(120, max(self.fontMetrics().height() + 8, 28))
+        return QSize(112, max(self.fontMetrics().height() + 8, 28))
 
     def paintEvent(self, event):
         p, painter = current_palette(), QPainter(self)
@@ -437,7 +437,7 @@ class SoftGlassSwitch(QCheckBox):
         painter.setBrush(QColor("#FFFFFF"))
         painter.drawRoundedRect(knob, knob_d / 2.0, knob_d / 2.0)
 
-        text_rect = QRectF(tw + 14.0, 0.0, max(self.width() - tw - 16.0, 1.0), float(self.height()))
+        text_rect = QRectF(tw + 11.0, 0.0, max(self.width() - tw - 13.0, 1.0), float(self.height()))
         painter.setPen(QColor(p.text_primary if self.isEnabled() else p.text_tertiary))
         painter.setFont(self.font())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())

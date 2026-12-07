@@ -10,6 +10,7 @@ from .reconciler import CLI_PROCESS_SOURCES, find_reconcilable_sessions, probe_l
 from .usage_online_probes import (
     MIN_ONLINE_QUOTA_INTERVAL_S,
     OnlineQuotaCoordinator,
+    _UNSET,
     clamp_online_quota_interval,
     normalize_online_quota_sources,
 )
@@ -47,6 +48,7 @@ class TelemetryLoop:
         online_quota_enabled: bool = False,
         online_quota_sources: tuple[str, ...] | list[str] | set[str] = (),
         online_quota_interval_s: float = MIN_ONLINE_QUOTA_INTERVAL_S,
+        kimi_api_key_provider=None,
         online_quota_coordinator: OnlineQuotaCoordinator | None = None,
         process_probe=None,
         enable_reconciler: bool | None = None,
@@ -121,9 +123,13 @@ class TelemetryLoop:
                 enabled=online_quota_enabled,
                 sources=online_quota_sources,
                 interval_s=online_quota_interval_s,
+                codex_dir=self.codex_dir,
                 kimi_dir=self.kimi_dir,
                 qoder_dir=self.qoder_dir,
                 zcode_dir=self.zcode_dir,
+                dsh_dir=self.dsh_dir,
+                state_dir=self.state_dir,
+                kimi_api_key_provider=kimi_api_key_provider,
                 clock=self.clock,
             )
         )
@@ -152,10 +158,25 @@ class TelemetryLoop:
     def online_quota_interval_s(self, value) -> None:
         self.online_quota.configure(interval_s=clamp_online_quota_interval(value))
 
+    @property
+    def kimi_api_key_provider(self):
+        return self.online_quota.kimi_api_key_provider
+
+    @kimi_api_key_provider.setter
+    def kimi_api_key_provider(self, value) -> None:
+        self.online_quota.configure(kimi_api_key_provider=value)
+
     def configure_online_quota(
-        self, *, enabled: bool | None = None, sources=None, interval_s: float | None = None,
+        self,
+        *,
+        enabled: bool | None = None,
+        sources=None,
+        interval_s: float | None = None,
+        kimi_api_key_provider=_UNSET,
     ) -> None:
-        self.online_quota.configure(enabled=enabled, sources=sources, interval_s=interval_s)
+        self.online_quota.configure(
+            enabled=enabled, sources=sources, interval_s=interval_s, kimi_api_key_provider=kimi_api_key_provider,
+        )
 
     def invalidate_usage_cache(self) -> None:
         self._cached_usage = None

@@ -49,7 +49,7 @@ def test_defaults_interval_clamping_source_filtering_and_allowlist_security():
         sender = Sender(
             q, lambda body: 200,
             online_quota_enabled=True,
-            online_quota_sources=["kimi_code", "codex_cli", "ANTIGRAVITY", "invalid", "kimi_code"],
+            online_quota_sources=["kimi_code", "claude_code", "ANTIGRAVITY", "invalid", "kimi_code"],
             online_quota_interval_s=30,
         )
         assert sender.telemetry.online_quota_enabled is True
@@ -167,12 +167,12 @@ def test_kimi_online_probe_coding_usages_oauth_readonly_and_moonshot_balance(tmp
     assert res["window_5h_used_pct"] == 15 and res["window_7d_used_pct"] == 24
     assert res["plan_label"] == "Advanced"
 
-    # Expired local OAuth token must NEVER refresh or mutate file on disk; reports auth_expired cleanly!
+    # Expired local OAuth token must NEVER refresh or mutate file on disk; reports stale cleanly!
     expired_bytes = json.dumps({"access_token": "sk-kimi-old", "expires_at": NOW_TS - 10}).encode("utf-8")
     cred_file.write_bytes(expired_bytes)
     called_urls.clear()
     res_exp = probe_kimi_online_quota(kimi_dir=kimi_dir, now=NOW_ISO, http_get=mock_kimi_http)
-    assert res_exp == {"quota_state": "auth_expired", "source_updated_at": NOW_ISO}
+    assert res_exp == {"quota_state": "stale", "source_updated_at": NOW_ISO}
     assert called_urls == [] and cred_file.read_bytes() == expired_bytes
 
     # Moonshot Open Platform balance mode

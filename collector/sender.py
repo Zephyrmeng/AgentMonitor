@@ -183,9 +183,9 @@ class Sender:
                  clock=time.time, monotonic=time.monotonic,
                  enable_telemetry=False, usage_probe=None, usage_interval=60.0,
                  liveness_probe=None, liveness_interval=30.0,
-                 stale_grace_seconds=45.0, codex_dir=None,
+                 stale_grace_seconds=45.0, codex_dir=None, state_dir=None,
                  online_quota_enabled=False, online_quota_sources=(),
-                 online_quota_interval_s=300.0):
+                 online_quota_interval_s=300.0, kimi_api_key_provider=None):
         if heartbeat_interval <= 0:
             raise ValueError("Invalid heartbeat interval")
         if type(batch_size) is not int or not 1 <= batch_size <= 256:
@@ -203,9 +203,11 @@ class Sender:
             liveness_interval=liveness_interval,
             stale_grace_seconds=stale_grace_seconds,
             codex_dir=resolved_codex_dir,
+            state_dir=state_dir,
             online_quota_enabled=online_quota_enabled,
             online_quota_sources=online_quota_sources,
             online_quota_interval_s=online_quota_interval_s,
+            kimi_api_key_provider=kimi_api_key_provider,
             clock=clock,
         )
 

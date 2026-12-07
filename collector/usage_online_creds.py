@@ -4,6 +4,7 @@ Strictly read-only: never refreshes OAuth tokens, never writes or mutates any us
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import json
 import os
@@ -115,15 +116,29 @@ def _parse_kimi_config_toml(text: str) -> tuple[str | None, str | None]:
     return base_url, token
 
 
-def discover_kimi_credentials(kimi_dir: str | Path | None = None, *, now=None) -> dict | None:
-    """Discover read-only Kimi Code OAuth token or API key without ever refreshing or mutating files."""
+def discover_kimi_credentials(
+    kimi_dir: str | Path | None = None,
+    *,
+    now=None,
+    override_api_key: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict | None:
+    """Discover read-only Kimi Code long-lived API key or OAuth token without mutating files.
+
+    Priority: explicit override_api_key > KIMI_CODE_API_KEY / KIMI_API_KEY > config.toml key
+    > unexpired OAuth token > MOONSHOT_API_KEY > {'idle_oauth_expired': True}.
+    """
+    eff_env = os.environ if env is None else env
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
-    explicit = kimi_dir is not None or "AGENT_MONITOR_KIMI_DIR" in os.environ
+    explicit = kimi_dir is not None or "AGENT_MONITOR_KIMI_DIR" in eff_env
+    use_env = (env is not None) or (not explicit)
     base = resolve_single_dir(kimi_dir, "AGENT_MONITOR_KIMI_DIR", ".kimi-code", ("KIMI_CODE_HOME",))
     dirs = [base] if (explicit or base is None) else [base, Path.home() / ".kimi"]
 
     region_host = "api.kimi.com"
-    cfg_url = cfg_token = None
+    cfg_url = cfg_token = valid_oauth_tok = None
+    saw_expired_oauth = False
+
     for cand_dir in dirs:
         if cand_dir is None:
             continue
@@ -147,7 +162,7 @@ def discover_kimi_credentials(kimi_dir: str | Path | None = None, *, now=None) -
                 region_host = "api.kimi.ai"
 
         cred_dir = base_res / "credentials"
-        if not cred_dir.is_symlink() and cred_dir.is_dir():
+        if valid_oauth_tok is None and not cred_dir.is_symlink() and cred_dir.is_dir():
             for fname in ("kimi-code.json", "credentials.json", "oauth.json"):
                 cred_obj = read_readonly_json(cred_dir / fname, base_resolved=base_res)
                 if not cred_obj:
@@ -157,21 +172,42 @@ def discover_kimi_credentials(kimi_dir: str | Path | None = None, *, now=None) -
                     continue
                 exp_dt = parse_timestamp(cred_obj.get("expires_at"))
                 if now_dt is not None and exp_dt is not None and exp_dt <= now_dt:
-                    return {"expired": True}
-                return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": tok}
+                    saw_expired_oauth = True
+                    continue
+                valid_oauth_tok = tok
+                break
 
-    tok = cfg_token
-    if tok is None and not explicit:
-        tok = clean_token(os.environ.get("KIMI_API_KEY") or os.environ.get("MOONSHOT_API_KEY"))
-    if not tok:
-        return None
-    if cfg_url and ("moonshot.cn" in cfg_url or "moonshot.ai" in cfg_url) and not tok.startswith("sk-kimi-"):
-        host = "api.moonshot.ai" if "moonshot.ai" in cfg_url else "api.moonshot.cn"
-        unit = "$" if host == "api.moonshot.ai" else "¥"
-        return {"mode": "moonshot_balance", "url": f"https://{host}/v1/users/me/balance", "token": tok, "unit": unit}
-    if not tok.startswith("sk-kimi-") and not (cfg_url and "coding" in cfg_url) and os.environ.get("MOONSHOT_API_KEY") and not cfg_token:
-        return {"mode": "moonshot_balance", "url": "https://api.moonshot.cn/v1/users/me/balance", "token": tok, "unit": "¥"}
-    return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": tok}
+    override_tok = clean_token(override_api_key)
+    if override_tok:
+        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": override_tok}
+
+    env_kimi_tok = (
+        clean_token(eff_env.get("KIMI_CODE_API_KEY") or eff_env.get("KIMI_API_KEY"))
+        if use_env
+        else None
+    )
+    if env_kimi_tok:
+        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": env_kimi_tok}
+
+    if cfg_token:
+        if cfg_url and ("moonshot.cn" in cfg_url or "moonshot.ai" in cfg_url) and not cfg_token.startswith("sk-kimi-"):
+            host = "api.moonshot.ai" if "moonshot.ai" in cfg_url else "api.moonshot.cn"
+            unit = "$" if host == "api.moonshot.ai" else "¥"
+            return {"mode": "moonshot_balance", "url": f"https://{host}/v1/users/me/balance", "token": cfg_token, "unit": unit}
+        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": cfg_token}
+
+    if valid_oauth_tok:
+        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": valid_oauth_tok}
+
+    env_ms_tok = clean_token(eff_env.get("MOONSHOT_API_KEY")) if use_env else None
+    if env_ms_tok:
+        if env_ms_tok.startswith("sk-kimi-") or (cfg_url and "coding" in cfg_url):
+            return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": env_ms_tok}
+        return {"mode": "moonshot_balance", "url": "https://api.moonshot.cn/v1/users/me/balance", "token": env_ms_tok, "unit": "¥"}
+
+    if saw_expired_oauth:
+        return {"idle_oauth_expired": True}
+    return None
 
 
 def discover_qoder_credentials(qoder_dir: str | Path | list | tuple | None = None) -> dict | None:
@@ -282,3 +318,8 @@ def discover_zcode_credentials(zcode_dir: str | Path | None = None) -> dict | No
     if proj_id:
         headers["bigmodel-project"] = proj_id
     return {"is_byok": False, "url": f"https://{host}/api/monitor/usage/quota/limit", "token": token, "headers": headers}
+
+
+def discover_deepseek_credentials(*, dsh_dir: str | Path | None = None, env=None) -> dict | None:
+    from collector.usage_dsh_probe import discover_deepseek_credentials as _discover
+    return _discover(dsh_dir=dsh_dir, env=env)

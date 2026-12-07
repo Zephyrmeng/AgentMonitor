@@ -26,6 +26,7 @@ _SETTINGS_FIELDS = {
     "autostart": bool, "theme": str, "display_name": str,
     "online_quota_enabled": bool, "online_quota_sources": list,
     "online_quota_interval_s": int, "claude_statusline_bridge_enabled": bool,
+    "kimi_quota_api_key": str, "clear_kimi_quota_api_key": bool,
 }
 
 

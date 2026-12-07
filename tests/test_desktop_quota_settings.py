@@ -15,11 +15,14 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from desktop_runtime._quota_settings import (
+    KIMI_QUOTA_SECRET_SLOT,
     ONLINE_QUOTA_SOURCES,
     QuotaSettings,
     apply_claude_statusline_bridge,
     configure_sender_telemetry,
+    has_kimi_quota_key,
     is_claude_statusline_bridge_active,
+    load_kimi_quota_key,
     load_quota_settings,
 )
 from platform_adapters.atomic_fs import atomic_write
@@ -29,8 +32,10 @@ from platform_adapters.secrets import SecretStore
 @pytest.fixture(scope="module")
 def app():
     QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    from desktop_ui.app import DesktopApplication
+
     existing = QtWidgets.QApplication.instance()
-    instance = existing if existing is not None else QtWidgets.QApplication([])
+    instance = existing if existing is not None else DesktopApplication([])
     instance.setQuitOnLastWindowClosed(False)
     return instance
 
@@ -122,14 +127,30 @@ def test_legacy_settings_defaults_interval_clamping_and_telemetry_hot_reload(tmp
             assert initial["online_quota_sources"] == []
             assert initial["online_quota_interval_s"] == 300
             assert initial["claude_statusline_bridge_enabled"] is False
+            assert initial["agy_cli_installed"] is False
+            assert initial["codex_cli_installed"] is False
+            assert initial["has_kimi_quota_key"] is False
 
-            # Invalid source names or negative intervals return 400 invalid_request.
+            # Finder minimal PATH="" still detects ~/.local/bin/agy without leaking paths in settings JSON.
+            local_agy = core.home / ".local/bin" / ("agy.cmd" if os.name == "nt" else "agy")
+            local_agy.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(local_agy, b"#!/bin/sh\nexit 0\n")
+            if os.name != "nt":
+                local_agy.chmod(0o755)
+            after_agy = (await ipc.get("settings")).json()
+            assert after_agy["agy_cli_installed"] is True
+            assert str(core.home) not in json.dumps(after_agy)
+
+            # Invalid source names, negative intervals, or malformed Kimi keys return 400 invalid_request.
             for invalid in (
                 {"online_quota_sources": ["codex"]},
                 {"online_quota_sources": [123]},
                 {"online_quota_interval_s": 0},
                 {"online_quota_interval_s": -10},
                 {"online_quota_enabled": "yes"},
+                {"kimi_quota_api_key": "   "},
+                {"kimi_quota_api_key": "sk-kimi-bad space"},
+                {"kimi_quota_api_key": "sk-kimi-123", "clear_kimi_quota_api_key": True},
             ):
                 resp = await ipc.post("settings", json=invalid)
                 assert resp.status_code == 400, (invalid, resp.text)
@@ -141,24 +162,54 @@ def test_legacy_settings_defaults_interval_clamping_and_telemetry_hot_reload(tmp
             assert tuple(sender.telemetry.online_quota_sources) == ()
             assert float(sender.telemetry.online_quota_interval_s) == 300.0
 
-            # Interval < 300 (e.g. 60s) is clamped to >= 300s, duplicates/order normalized, and hot-reloaded!
+            # Locked 6-source order, interval >= 300s clamping, and Kimi SecretStore key (zero plaintext leak).
+            assert ONLINE_QUOTA_SOURCES == (
+                "codex_cli", "antigravity", "kimi_code", "qoder", "zcode", "deepseek_harness",
+            )
+            secret_key = "sk-kimi-long-lived-quota-secret-98765"
             updated_resp = await ipc.post("settings", json={
                 "online_quota_enabled": True,
-                "online_quota_sources": ["zcode", "antigravity", "zcode", "kimi_code"],
+                "online_quota_sources": ["deepseek_harness", "zcode", "codex_cli", "antigravity", "zcode", "kimi_code"],
                 "online_quota_interval_s": 60,
+                "kimi_quota_api_key": f"  {secret_key}  ",
             })
             assert updated_resp.status_code == 200
             saved = updated_resp.json()
             assert saved["online_quota_enabled"] is True
-            assert saved["online_quota_sources"] == ["antigravity", "kimi_code", "zcode"]
+            assert saved["online_quota_sources"] == [
+                "codex_cli", "antigravity", "kimi_code", "zcode", "deepseek_harness",
+            ]
             assert saved["online_quota_interval_s"] == 300
+            assert saved["has_kimi_quota_key"] is True
+            assert secret_key not in json.dumps(saved)
+            assert secret_key not in core.settings_path.read_text(encoding="utf-8")
+            assert secret_key not in (core.data_dir / "profiles.json").read_text(encoding="utf-8")
+            assert load_kimi_quota_key(core.secret_store) == secret_key
 
-            # Active TelemetryLoop received the hot-reloaded configuration without stopping monitoring!
+            diag_resp = await ipc.post("diagnostics/export")
+            assert diag_resp.status_code == 200
+            assert secret_key.encode("utf-8") not in Path(diag_resp.json()["path"]).read_bytes()
+
+            # Active TelemetryLoop received hot-reloaded 6-source configuration & live Kimi key provider!
             live_loop = core.controller._sender.sender.telemetry
             assert live_loop.online_quota_enabled is True
-            assert tuple(live_loop.online_quota_sources) == ("antigravity", "kimi_code", "zcode")
+            assert tuple(live_loop.online_quota_sources) == (
+                "codex_cli", "antigravity", "kimi_code", "zcode", "deepseek_harness",
+            )
             assert float(live_loop.online_quota_interval_s) == 300.0
             assert Path(live_loop.state_dir) == core.data_dir
+            if hasattr(getattr(live_loop, "online_quota", None), "kimi_api_key_provider") and callable(
+                live_loop.online_quota.kimi_api_key_provider
+            ):
+                assert live_loop.online_quota.kimi_api_key_provider() == secret_key
+
+            # Clearing Kimi key removes it from SecretStore; uninstall-cleanup also purges any stored key.
+            cleared = (await ipc.post("settings", json={"clear_kimi_quota_api_key": True})).json()
+            assert cleared["has_kimi_quota_key"] is False and has_kimi_quota_key(core.secret_store) is False
+            await ipc.post("settings", json={"kimi_quota_api_key": secret_key})
+            assert has_kimi_quota_key(core.secret_store) is True
+            assert (await ipc.post("uninstall-cleanup")).status_code == 200
+            assert core.secret_store.load(KIMI_QUOTA_SECRET_SLOT) is None
 
     asyncio.run(exercise())
 
@@ -358,24 +409,46 @@ def test_settings_page_quota_card_interactions_optimistic_rollback_and_no_overfl
     })
     assert "请勾选" in q.feedback.text()
 
-    # 3) Toggling Antigravity + Kimi Code and selecting 10-minute interval persists exact contract payload
-    q.source_switches["antigravity"].click()
+    # 3) Toggling Codex app-server + DeepSeek Harness persists exact 6-source contract, agy guide & Kimi key UI
+    assert q.agy_guide_wrap.isHidden() is False and q.agy_ready_label.isHidden() is True
+    assert "Codex 实时同步（app-server）" in q.source_switches["codex_cli"].text()
+    assert "DeepSeek Harness（官方余额）" in q.source_switches["deepseek_harness"].text()
+    q.source_switches["codex_cli"].click()
     calls.pop()["on_success"]({
-        "online_quota_enabled": True, "online_quota_sources": ["antigravity"], "online_quota_interval_s": 300,
+        "online_quota_enabled": True, "online_quota_sources": ["codex_cli"], "online_quota_interval_s": 300,
+        "agy_cli_installed": True,
     })
-    q.source_switches["kimi_code"].click()
+    assert q.agy_ready_label.isHidden() is False and q.agy_guide_wrap.isHidden() is True
+    q.source_switches["deepseek_harness"].click()
     req = calls.pop()
     assert req["body"] == {
         "online_quota_enabled": True,
-        "online_quota_sources": ["antigravity", "kimi_code"],
+        "online_quota_sources": ["codex_cli", "deepseek_harness"],
         "online_quota_interval_s": 300,
     }
     req["on_success"]({
         "online_quota_enabled": True,
-        "online_quota_sources": ["antigravity", "kimi_code"],
+        "online_quota_sources": ["codex_cli", "deepseek_harness"],
         "online_quota_interval_s": 300,
     })
     assert "已启用 2 个来源" in q.feedback.text()
+
+    # Kimi key password field rejects blank/space input locally, saves cleanly, clears input, and enables Clear
+    assert q.clear_kimi_key_btn.isEnabled() is False
+    q.kimi_key_input.setText("bad key with spaces")
+    q.save_kimi_key_btn.click()
+    assert not calls and "有效的 Kimi" in q.feedback.text()
+    q.kimi_key_input.setText("sk-kimi-valid-key-999")
+    q.save_kimi_key_btn.click()
+    kreq = calls.pop()
+    assert kreq["body"] == {"kimi_quota_api_key": "sk-kimi-valid-key-999"}
+    kreq["on_success"]({"has_kimi_quota_key": True, "online_quota_enabled": True, "online_quota_sources": ["codex_cli"]})
+    assert q.kimi_key_input.text() == "" and q.clear_kimi_key_btn.isEnabled() is True
+    q.clear_kimi_key_btn.click()
+    creq = calls.pop()
+    assert creq["body"] == {"clear_kimi_quota_api_key": True}
+    creq["on_success"]({"has_kimi_quota_key": False, "online_quota_enabled": True, "online_quota_sources": ["codex_cli"]})
+    assert q.clear_kimi_key_btn.isEnabled() is False
 
     # 4) Verify zero horizontal clipping/overflow inside MainWindow scroll area at both 840px and min 620px
     win = MainWindow()
@@ -398,8 +471,13 @@ def test_settings_page_quota_card_interactions_optimistic_rollback_and_no_overfl
             assert win.settings.quota.card.minimumSizeHint().width() <= vp_w
             assert win.settings.quota.card.width() <= vp_w
     finally:
+        from PySide6.QtCore import QCoreApplication, QEvent
+
         win.tray.hide()
-        win.close()
+        win.timer.stop()
+        win.hide()
         win.deleteLater()
+        page.widget.hide()
         page.widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QApplication.processEvents()
