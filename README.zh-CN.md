@@ -34,9 +34,15 @@
 <table>
   <tr>
     <td align="center" valign="top" width="25%"><img src="docs/assets/overview-light.png" width="100%" alt="Agent Monitor 手机端浅色总览与额度进度演示图"/><br/><sub>手机总览与额度（浅色）</sub></td>
-    <td align="center" valign="top" width="25%"><img src="docs/assets/overview-dark.png" width="100%" alt="Agent Monitor 手机端深色柔光总览演示图"/><br/><sub>手机柔光总览（深色）</sub></td>
+    <td align="center" valign="top" width="25%"><img src="docs/assets/overview-dark.png" width="100%" alt="Agent Monitor 手机端深色总览与多助手额度抽屉展开演示图"/><br/><sub>手机总览与多助手额度（深色）</sub></td>
     <td align="center" valign="top" width="25%"><img src="docs/assets/attention-light.png" width="100%" alt="Agent Monitor 手机端关注页待审批与失败提醒演示图"/><br/><sub>待审批与异常列表</sub></td>
     <td align="center" valign="top" width="25%"><img src="docs/assets/detail-light.png" width="100%" alt="Agent Monitor 手机端单任务详情与分支协作关系演示图"/><br/><sub>任务详情与子任务归属</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="100%"><img src="docs/assets/widgets-showcase.png" width="100%" alt="Agent Monitor 手机桌面 4 种尺寸纯白小组件（活跃、待机、离线）与小米 HyperOS 4 超级岛实况胶囊预览"/><br/><sub>桌面小组件（4×3 / 4×2 / 4×1 / 2×1 活跃、待机与离线态）与 HyperOS 4 超级岛实况预览</sub></td>
   </tr>
 </table>
 

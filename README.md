@@ -34,9 +34,15 @@ All desktop and phone screenshots below show **synthetic demo data** — no priv
 <table>
   <tr>
     <td align="center" valign="top" width="25%"><img src="docs/assets/overview-light.png" width="100%" alt="Agent Monitor Android Overview and quota bars in light mode"/><br/><sub>Phone Overview &amp; Quota (Light)</sub></td>
-    <td align="center" valign="top" width="25%"><img src="docs/assets/overview-dark.png" width="100%" alt="Agent Monitor Android soft-glass Overview in dark mode"/><br/><sub>Phone Soft-Glass Overview (Dark)</sub></td>
+    <td align="center" valign="top" width="25%"><img src="docs/assets/overview-dark.png" width="100%" alt="Agent Monitor Android Overview with expanded multi-agent quota drawer in dark mode"/><br/><sub>Phone Overview &amp; Quota Drawer (Dark)</sub></td>
     <td align="center" valign="top" width="25%"><img src="docs/assets/attention-light.png" width="100%" alt="Agent Monitor Android Attention tab showing approval and failed alerts"/><br/><sub>Approvals &amp; Alerts Inbox</sub></td>
     <td align="center" valign="top" width="25%"><img src="docs/assets/detail-light.png" width="100%" alt="Agent Monitor Android session detail and sub-task lineage view"/><br/><sub>Session Detail &amp; Sub-Tasks</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="100%"><img src="docs/assets/widgets-showcase.png" width="100%" alt="Agent Monitor 4 home-screen widget sizes across active, standby, and offline states alongside HyperOS 4 Super Island Live Updates preview"/><br/><sub>Home-Screen Widgets (4×3 / 4×2 / 4×1 / 2×1 Active, Standby &amp; Offline) &amp; HyperOS 4 Super Island Live Updates</sub></td>
   </tr>
 </table>
 
