@@ -1,41 +1,76 @@
 package dev.agentmonitor
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 
+private val quotaMiniChipShape = RoundedCornerShape(9.dp)
+private val quotaExpandedRowShape = RoundedCornerShape(11.dp)
 private val quotaTrackShape = RoundedCornerShape(999.dp)
 private val tokenBadgeShape = RoundedCornerShape(7.dp)
 
-internal fun shouldShowUsageSummary(snapshot: MonitorSnapshot?): Boolean =
-    snapshot?.usageSummary?.sources?.isNotEmpty() == true
+internal fun shouldShowQuotaOverflowBadge(
+    overflowCount: Int,
+    scrollMaxValue: Int,
+    canScrollForward: Boolean,
+): Boolean = overflowCount > 0 && scrollMaxValue > 0 && canScrollForward
+
+internal fun shouldShowUsageSummary(snapshot: MonitorSnapshot?): Boolean {
+    val usage = snapshot?.usageSummary ?: return false
+    if (usage.sources.isEmpty()) return false
+    val refNow = resolveQuotaReferenceNow(snapshot, usage)
+    return buildOverviewQuotaDockUiModel(usage, refNow).items.isNotEmpty()
+}
 
 internal fun formatCompactTokens(tokens: Long?): String {
     if (tokens == null || tokens < 0L) return "—"
@@ -86,103 +121,289 @@ internal fun UsageSummaryCard(
     usage: UsageSummary,
     modifier: Modifier = Modifier,
 ) {
-    if (usage.sources.isEmpty()) return
-    val colors = LocalSoftGlassColors.current
-    val tint = LocalResolvedEffect.current.useLightSurfaceTint
-    val badgeFill = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.staleSoft
-    val capturedLabel = remember(usage.capturedAt) { "采样 ${DisplayMapper.displayMinutes(usage.capturedAt)}" }
-
-    MonitorCard(
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    OverviewQuotaCompactDock(
+        usage = usage,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
         modifier = modifier,
+        attachedToDeck = false,
+    )
+}
+
+@Composable
+internal fun OverviewQuotaCompactDock(
+    usage: UsageSummary,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    attachedToDeck: Boolean = true,
+    referenceNow: Instant? = DisplayMapper.instant(usage.capturedAt),
+) {
+    val dock = remember(usage, referenceNow) { buildOverviewQuotaDockUiModel(usage, referenceNow) }
+    if (dock.items.isEmpty()) return
+
+    val colors = LocalSoftGlassColors.current
+    val dark = LocalDarkTheme.current
+    val tint = LocalResolvedEffect.current.useLightSurfaceTint
+    val reduceMotion = LocalResolvedEffect.current.reduceMotion
+    val scrollState = rememberScrollState()
+    val chevronAngle by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = if (reduceMotion) snap() else AgentMotionSprings.disclosureSpec(),
+        label = "额度抽屉展开方向",
+    )
+    val dockSubtleOverlay = when {
+        !tint -> Color.Transparent
+        dark -> Color(0xFF0B1018).copy(alpha = 0.18f)
+        else -> Color.White.copy(alpha = 0.22f)
+    }
+    val showOverflowBadge = shouldShowQuotaOverflowBadge(
+        overflowCount = dock.overflowCount,
+        scrollMaxValue = scrollState.maxValue,
+        canScrollForward = scrollState.canScrollForward,
+    )
+    val pressIndication = if (reduceMotion) null else PressScaleIndication.Choice
+
+    V3CardSegment(
+        position = if (attachedToDeck) CardSegmentPosition.BOTTOM else CardSegmentPosition.SINGLE,
         cornerRadius = 22.dp,
-        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        modifier = modifier,
+        elevated = attachedToDeck,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().background(dockSubtleOverlay)) {
+            if (attachedToDeck) {
+                HorizontalDivider(thickness = 0.75.dp, color = colors.dividerSubtle)
+            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(
+                        interactionSource = null,
+                        indication = pressIndication,
+                        role = Role.Button,
+                        onClick = onToggle,
+                    )
+                    .semantics {
+                        stateDescription = if (expanded) "已展开" else "已折叠"
+                        contentDescription = "额度概览，共 ${dock.items.size} 个 Agent"
+                    }
+                    .padding(start = 11.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "配额窗口与今日 Token",
-                    color = colors.textPrimary,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    "额度", color = colors.textSecondary, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    maxLines = 1, softWrap = false,
                 )
-                Text(
-                    text = capturedLabel,
-                    color = colors.textTertiary,
-                    style = tabularStyle(MaterialTheme.typography.labelSmall),
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(scrollState),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (item in dock.items) key(item.key) { QuotaMiniChip(item = item, tint = tint) }
+                }
+                if (showOverflowBadge) {
+                    val moreBg = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.staleSoft
+                    Text(
+                        "+${dock.overflowCount}",
+                        Modifier.background(moreBg, SoftGlassShapes.capsule).padding(horizontal = 5.5.dp, vertical = 2.dp),
+                        color = colors.textTertiary, fontWeight = FontWeight.Bold,
+                        style = tabularStyle(MaterialTheme.typography.labelSmall).copy(fontSize = 10.sp),
+                        maxLines = 1, softWrap = false,
+                    )
+                }
+                MonitorChevron(Modifier.graphicsLayer { rotationZ = chevronAngle }, color = colors.textTertiary)
             }
 
-            usage.sources.forEachIndexed { index, item ->
-                if (index > 0) {
+            AnimateCollapsible(expanded = expanded, reducedMotion = reduceMotion) {
+                Column(Modifier.fillMaxWidth()) {
                     HorizontalDivider(thickness = 0.75.dp, color = colors.dividerSubtle)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "已接入 ${dock.items.size} 个 Agent · 剩余额度与今日消耗",
+                                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+                                color = colors.textTertiary, fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                dock.capturedTimeLabel, color = colors.textTertiary, fontWeight = FontWeight.SemiBold,
+                                style = tabularStyle(MaterialTheme.typography.labelSmall).copy(fontSize = 10.5.sp),
+                                maxLines = 1, softWrap = false,
+                            )
+                        }
+                        for (item in dock.items) key(item.key) { QuotaExpandedSourceRow(item = item, tint = tint) }
+                    }
                 }
-                UsageSourceSection(item = item, badgeFill = badgeFill)
             }
         }
     }
 }
 
 @Composable
-private fun UsageSourceSection(
-    item: UsageSourceSummary,
-    badgeFill: androidx.compose.ui.graphics.Color,
+private fun QuotaMiniChip(
+    item: QuotaSourceUiModel,
+    tint: Boolean,
 ) {
     val colors = LocalSoftGlassColors.current
-    val breakdown = remember(item) { formatUsageTokenBreakdown(item) }
-    val todayTokensLabel = remember(item.todayTotalTokens) {
-        item.todayTotalTokens?.let { "今日 ${formatCompactTokens(it)}" }
+    val chipBg = when (item.severity) {
+        QuotaSeverity.CRITICAL -> colors.failedSoft
+        QuotaSeverity.WARN -> colors.attentionSoft
+        QuotaSeverity.NORMAL, null -> if (tint) colors.textPrimary.copy(alpha = 0.042f) else colors.staleSoft
+    }
+    val textColor = when (item.severity) {
+        QuotaSeverity.CRITICAL -> colors.failed
+        QuotaSeverity.WARN -> colors.attention
+        QuotaSeverity.NORMAL -> colors.textPrimary
+        null -> colors.textSecondary
+    }
+    val barColor = when (item.severity) {
+        QuotaSeverity.CRITICAL -> colors.failed
+        QuotaSeverity.WARN -> colors.attention
+        QuotaSeverity.NORMAL -> colors.running
+        null -> Color.Transparent
+    }
+    val trackColor = colors.dividerSubtle
+    val bottomPad = if (item.showProgressBar) 6.dp else 4.dp
+    val meterDraw = if (item.showProgressBar) {
+        Modifier.drawWithContent {
+            drawContent()
+            val insetX = 4.5.dp.toPx()
+            val barH = 2.dp.toPx()
+            val barW = (size.width - insetX * 2f).coerceAtLeast(0f)
+            val barY = (size.height - barH - 2.dp.toPx()).coerceAtLeast(0f)
+            val radius = CornerRadius(barH / 2f, barH / 2f)
+            if (barW > 0f) {
+                drawRoundRect(trackColor, Offset(insetX, barY), Size(barW, barH), radius)
+                val fillW = (barW * item.progressFraction).coerceIn(0f, barW)
+                if (fillW > 0f) drawRoundRect(barColor, Offset(insetX, barY), Size(fillW, barH), radius)
+            }
+        }
+    } else {
+        Modifier
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        FlowRow(
+    Row(
+        modifier = Modifier
+            .clip(quotaMiniChipShape)
+            .background(chipBg, quotaMiniChipShape)
+            .then(if (!tint) Modifier.border(0.75.dp, colors.lowFxBorder, quotaMiniChipShape) else Modifier)
+            .then(meterDraw)
+            .padding(start = 5.dp, end = 6.5.dp, top = 4.dp, bottom = bottomPad),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AgentBrandHaloIcon(brand = item.brand, visualSize = 16.dp)
+        Text(
+            text = item.compactChipText,
+            color = textColor,
+            style = tabularStyle(MaterialTheme.typography.labelSmall).copy(
+                fontSize = if (item.showProgressBar) 11.5.sp else 10.5.sp,
+            ),
+            fontWeight = if (item.showProgressBar) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun QuotaExpandedSourceRow(
+    item: QuotaSourceUiModel,
+    tint: Boolean,
+) {
+    val colors = LocalSoftGlassColors.current
+    val singleColumnWindows = LocalDensity.current.fontScale >= 1.25f || item.windows.size <= 1
+    val rowBg = if (tint) colors.textPrimary.copy(alpha = 0.036f) else colors.staleSoft
+    val badgeBg = if (tint) colors.textPrimary.copy(alpha = 0.055f) else colors.cardFillLowFx
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(quotaExpandedRowShape)
+            .background(rowBg, quotaExpandedRowShape)
+            .then(if (!tint) Modifier.border(0.75.dp, colors.lowFxBorder, quotaExpandedRowShape) else Modifier)
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            V3MetaChip(DisplayMapper.source(item.source))
-            if (todayTokensLabel != null) {
+            Row(
+                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AgentBrandHaloIcon(brand = item.brand, visualSize = 18.dp)
                 Text(
-                    text = todayTokensLabel,
-                    modifier = Modifier
-                        .background(badgeFill, tokenBadgeShape)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    text = item.displayName,
                     color = colors.textPrimary,
-                    style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (item.todayBadgeText != null) {
+                Text(
+                    text = item.todayBadgeText,
+                    modifier = Modifier
+                        .background(badgeBg, tokenBadgeShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = colors.textSecondary,
+                    style = tabularStyle(
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                    ),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
 
-        if (item.window5hUsedPct != null || item.window5hResetAt != null) {
-            QuotaWindowBar(
-                label = "5 小时配额",
-                pct = item.window5hUsedPct,
-                resetAt = item.window5hResetAt,
-            )
-        }
-        if (item.window7dUsedPct != null || item.window7dResetAt != null) {
-            QuotaWindowBar(
-                label = "7 天配额",
-                pct = item.window7dUsedPct,
-                resetAt = item.window7dResetAt,
-            )
+        if (item.windows.isNotEmpty()) {
+            if (singleColumnWindows) {
+                for (win in item.windows) {
+                    QuotaRemainingWindowCell(window = win, modifier = Modifier.fillMaxWidth())
+                }
+            } else {
+                for (pair in item.windows.chunked(2)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        QuotaRemainingWindowCell(window = pair[0], modifier = Modifier.weight(1f))
+                        if (pair.size > 1) {
+                            QuotaRemainingWindowCell(window = pair[1], modifier = Modifier.weight(1f))
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
         }
 
-        if (breakdown != null) {
+        if (item.detailLine != null) {
             Text(
-                text = breakdown,
+                text = item.detailLine,
                 color = colors.textTertiary,
-                style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)),
+                style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -191,56 +412,59 @@ private fun UsageSourceSection(
 }
 
 @Composable
-private fun QuotaWindowBar(
-    label: String,
-    pct: Double?,
-    resetAt: String?,
+private fun QuotaRemainingWindowCell(
+    window: QuotaWindowUiModel,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoftGlassColors.current
-    val fraction = remember(pct) { quotaProgressFraction(pct) }
-    val metaText = remember(pct, resetAt) { formatQuotaWindowMeta(pct, resetAt) }
-    val barColor = when {
-        pct == null -> colors.stale
-        pct >= 90.0 -> colors.failed
-        pct >= 75.0 -> colors.attention
-        else -> colors.running
+    val accent = when (window.severity) {
+        QuotaSeverity.CRITICAL -> colors.failed
+        QuotaSeverity.WARN -> colors.attention
+        QuotaSeverity.NORMAL -> colors.running
     }
-    val trackBg = colors.textPrimary.copy(alpha = 0.08f)
+    val metaColor = when (window.severity) {
+        QuotaSeverity.CRITICAL -> colors.failed
+        QuotaSeverity.WARN -> colors.attention
+        QuotaSeverity.NORMAL -> colors.textSecondary
+    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = label,
+                text = window.label,
+                modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp),
                 color = colors.textSecondary,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                fontWeight = if (window.isPrimaryPool) FontWeight.Bold else FontWeight.SemiBold,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = metaText,
-                color = if (pct != null && pct >= 90.0) colors.failed else colors.textSecondary,
-                style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)),
+                text = window.metaText,
+                color = metaColor,
+                style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+                softWrap = false,
             )
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
+                .height(4.dp)
                 .clip(quotaTrackShape)
-                .background(trackBg, quotaTrackShape),
+                .background(colors.dividerSubtle, quotaTrackShape),
         ) {
-            if (fraction > 0f) {
+            if (window.progressFraction > 0f) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(fraction)
+                        .fillMaxWidth(window.progressFraction)
                         .fillMaxHeight()
-                        .background(barColor, quotaTrackShape),
+                        .background(accent, quotaTrackShape),
                 )
             }
         }

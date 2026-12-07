@@ -286,10 +286,13 @@ internal fun OverviewSummary(
     onOpenDiagnostics: () -> Unit,
     activeProfile: ConnectionProfile? = null,
     onProfileClick: (() -> Unit)? = null,
+    hasAttachedQuotaDock: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     OverviewCommandDeck(
         snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics,
         activeProfile = activeProfile, onProfileClick = onProfileClick,
+        hasAttachedQuotaDock = hasAttachedQuotaDock, modifier = modifier,
     )
 }
 

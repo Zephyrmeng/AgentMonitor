@@ -19,12 +19,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.time.Duration
+import java.time.Instant
 
 internal enum class RunFilter(val label: String) {
     ALL("全部"), PENDING("待处理"), RUNNING("运行"), FAILED("失败"), ENDED("最近结束");
@@ -196,6 +198,20 @@ internal fun OverviewScreen(
         }
         val projectSegments = remember(uiSections) { flattenOverviewProjectSegments(uiSections) }
         val showConnectionCard = shouldShowOverviewConnectionCard(sampleScenario, profile, phase)
+        val showSummaryDeck = profile != null || sampleScenario != SampleScenario.NONE
+        val usageSnapshot = displaySnapshot ?: snapshot
+        val quotaReferenceNow = remember(usageSnapshot, sampleScenario) {
+            resolveQuotaReferenceNow(
+                snapshot = usageSnapshot,
+                usage = usageSnapshot?.usageSummary,
+                wallNow = if (sampleScenario == SampleScenario.NONE) Instant.now() else null,
+            )
+        }
+        val showUsageDock = remember(usageSnapshot, quotaReferenceNow) {
+            val usage = usageSnapshot?.usageSummary
+            usage != null && buildOverviewQuotaDockUiModel(usage, quotaReferenceNow).items.isNotEmpty()
+        }
+        var quotaExpanded by rememberSaveable(sampleScenario) { mutableStateOf(false) }
         val sectionGap = Modifier.padding(bottom = SoftGlassSpacing.sectionGap)
         LazyColumn(
             modifier = Modifier.fillMaxSize().statusBarScrollScrim(listState),
@@ -222,21 +238,33 @@ internal fun OverviewScreen(
                     )
                 }
             }
-            if (profile != null || sampleScenario != SampleScenario.NONE) {
+            if (showSummaryDeck) {
                 item("summary", contentType = "summary-deck") {
-                    Column(sectionGap) {
-                        OverviewSummary(
-                            snapshot = displaySnapshot,
-                            transport = transport,
-                            queue = queue,
-                            filter = filter,
-                            onFilter = onFilter,
-                            onOpenAttention = onOpenAttention,
-                            onOpenDiagnostics = onOpenDiagnostics,
-                            activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
-                            onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
-                        )
-                    }
+                    OverviewSummary(
+                        snapshot = displaySnapshot,
+                        transport = transport,
+                        queue = queue,
+                        filter = filter,
+                        onFilter = onFilter,
+                        onOpenAttention = onOpenAttention,
+                        onOpenDiagnostics = onOpenDiagnostics,
+                        activeProfile = profile?.takeIf { sampleScenario == SampleScenario.NONE },
+                        onProfileClick = onProfileClick?.takeIf { sampleScenario == SampleScenario.NONE },
+                        hasAttachedQuotaDock = showUsageDock,
+                        modifier = if (showUsageDock) Modifier else sectionGap,
+                    )
+                }
+            }
+            if (showUsageDock) {
+                item("usage-summary", contentType = "usage-summary") {
+                    OverviewQuotaCompactDock(
+                        usage = requireNotNull(usageSnapshot?.usageSummary),
+                        expanded = quotaExpanded,
+                        onToggle = { quotaExpanded = !quotaExpanded },
+                        modifier = sectionGap,
+                        attachedToDeck = showSummaryDeck,
+                        referenceNow = quotaReferenceNow,
+                    )
                 }
             }
             if (liveUpdateNotice != null) item("live-update-notice", contentType = "live-update-notice") {
@@ -246,11 +274,6 @@ internal fun OverviewScreen(
                         onOpenPermission = onOpenLiveUpdatePermission,
                         onRestore = onRestoreLiveUpdate,
                     )
-                }
-            }
-            if (shouldShowUsageSummary(snapshot)) {
-                item("usage-summary", contentType = "usage-summary") {
-                    UsageSummaryCard(requireNotNull(snapshot?.usageSummary), modifier = sectionGap)
                 }
             }
             items(

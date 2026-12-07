@@ -27,10 +27,13 @@ internal object WireProtocol {
         "total_runs", "supported", "unsupported", "unknown", "quarantined_count",
         "today_total_tokens", "today_input_tokens", "today_output_tokens", "today_cached_input_tokens",
     )
-    private val decimals = setOf("window_5h_used_pct", "window_7d_used_pct")
+    private val decimals = setOf(
+        "window_5h_used_pct", "window_7d_used_pct", "cycle_used_pct",
+        "credits_remaining", "credits_total", "today_used_credits", "used_pct",
+    )
     private val booleans = setOf(
         "read_only", "task_id_confirmed", "is_replay", "should_alert", "has_more",
-        "cursor_valid", "reset_required",
+        "cursor_valid", "reset_required", "is_primary_bucket",
     )
     private val nullable = setOf(
         "mac_last_seen_at", "data_as_of", "worktree_id", "task_id", "parent_run_id",
@@ -39,6 +42,10 @@ internal object WireProtocol {
         "activity", "activity_detail", "usage_summary",
         "window_5h_used_pct", "window_5h_reset_at", "window_7d_used_pct", "window_7d_reset_at",
         "today_total_tokens", "today_input_tokens", "today_output_tokens", "today_cached_input_tokens",
+        "quota_kind", "quota_state", "source_updated_at", "plan_label",
+        "cycle_used_pct", "cycle_reset_at", "cycle_window_kind",
+        "credits_remaining", "credits_total", "credits_unit", "today_used_credits",
+        "buckets", "used_pct", "reset_at",
     )
     private val snapshotTopKeys = setOf(
         "protocol_version", "read_only", "snapshot_version", "generated_at", "mac_last_seen_at",
@@ -52,6 +59,7 @@ internal object WireProtocol {
         "source", "run_id", "turn_id", "work_state", "capabilities", "state_observed_at",
         "waiting_since", "event_id", "producer_id", "producer_epoch", "observed_at",
         "event_type", "payload", "captured_at", "sources",
+        "bucket_id", "bucket_label", "window_kind",
     )
 
     private fun checkDepth(element: JsonElement, depth: Int) {
@@ -107,6 +115,27 @@ internal object WireProtocol {
             source.todayInputTokens?.let { require(it >= 0L) }
             source.todayOutputTokens?.let { require(it >= 0L) }
             source.todayCachedInputTokens?.let { require(it >= 0L) }
+            validateSafeText(source.quotaKind, 64)
+            validateSafeText(source.quotaState, 64)
+            source.sourceUpdatedAt?.let(SnapshotValidator::time)
+            validateSafeText(source.planLabel, 64)
+            source.cycleUsedPct?.let { require(it.isFinite() && it in 0.0..100.0) }
+            source.cycleResetAt?.let(SnapshotValidator::time)
+            validateSafeText(source.cycleWindowKind, 64)
+            source.creditsRemaining?.let { require(it.isFinite() && it >= 0.0) }
+            source.creditsTotal?.let { require(it.isFinite() && it >= 0.0) }
+            validateSafeText(source.creditsUnit, 64)
+            source.todayUsedCredits?.let { require(it.isFinite() && it >= 0.0) }
+            source.buckets?.let { buckets ->
+                require(buckets.size <= 6)
+                for (bucket in buckets) {
+                    SnapshotValidator.ids(bucket.bucketId)
+                    validateSafeText(bucket.bucketLabel, 64)
+                    validateSafeText(bucket.windowKind, 64)
+                    bucket.usedPct?.let { require(it.isFinite() && it in 0.0..100.0) }
+                    bucket.resetAt?.let(SnapshotValidator::time)
+                }
+            }
         }
     }
 

@@ -125,4 +125,81 @@ class WireProtocolTest {
         )
         assertEquals(true, encodedQoder.contains("\"source\":\"qoder\""))
     }
+
+    @Test
+    fun usageSourceSummaryAndBucketsMaintainBidirectionalAndForwardCompatibility() {
+        val fullUsageJson = """
+            {"captured_at":"2026-12-07T06:00:00Z","sources":[
+                {"source":"codex_cli","window_5h_used_pct":42.0,"window_5h_reset_at":"2026-12-07T09:00:00Z",
+                 "window_7d_used_pct":26.5,"window_7d_reset_at":"2026-12-11T00:00:00Z",
+                 "today_total_tokens":1240000,"today_input_tokens":310000,"today_output_tokens":90000,
+                 "today_cached_input_tokens":840000,"quota_kind":"rolling_windows","quota_state":"fresh",
+                 "source_updated_at":"2026-12-07T05:59:30Z","plan_label":"Plus",
+                 "cycle_used_pct":null,"cycle_reset_at":null,"cycle_window_kind":null,
+                 "credits_remaining":120.0,"credits_total":null,"credits_unit":"Credits","today_used_credits":null,
+                 "buckets":null},
+                {"source":"antigravity","quota_kind":"multi_bucket","quota_state":"fresh",
+                 "source_updated_at":"2026-12-07T05:58:00Z","today_total_tokens":850000,
+                 "buckets":[
+                     {"bucket_id":"gemini","bucket_label":"Gemini","window_kind":"5h","is_primary_bucket":true,"used_pct":15.0,"reset_at":"2026-12-07T10:30:00Z"},
+                     {"bucket_id":"claude_gpt","bucket_label":"Claude/GPT","window_kind":"5h","is_primary_bucket":false,"used_pct":70.0,"reset_at":null}
+                 ]},
+                {"source":"workbuddy","quota_kind":"local_usage_only","quota_state":"fresh",
+                 "today_used_credits":12.5,"credits_unit":"Credits"},
+                {"source":"qoder","quota_kind":"future_quota_kind_v2","quota_state":"future_state_v2",
+                 "cycle_used_pct":55.0,"cycle_reset_at":"2027-01-01T00:00:00Z","cycle_window_kind":"future_biweekly",
+                 "credits_remaining":900,"credits_total":2000,"credits_unit":"Cr",
+                 "buckets":[{"bucket_id":"addon","bucket_label":"Add-on","window_kind":"future_pack","used_pct":null}]}
+            ]}
+        """.trimIndent()
+
+        // 1. Legacy 9-field UsageSourceSummary still decodes cleanly with all new fields defaulting to null.
+        val legacyJson = """
+            {"captured_at":"2026-12-07T06:00:00Z","sources":[
+                {"source":"codex_cli","window_5h_used_pct":35.0,"today_total_tokens":50000}
+            ]}
+        """.trimIndent()
+        val legacySnap = WireProtocol.snapshot(Raw.snapshot(1, 1).dropLast(1) + ""","usage_summary":$legacyJson}""")
+        val legacySource = legacySnap.usageSummary!!.sources.single()
+        assertEquals(35.0, legacySource.window5hUsedPct ?: -1.0, 0.001)
+        assertEquals(null, legacySource.quotaKind)
+        assertEquals(null, legacySource.buckets)
+        assertEquals(legacySnap, WireProtocol.snapshot(WireProtocol.encodeSnapshot(legacySnap)))
+
+        // 2. Extended multi-agent usage_summary round-trips losslessly in both Snapshot and Heartbeat events.
+        val extRaw = Raw.snapshot(2, 2).dropLast(1) + ""","usage_summary":$fullUsageJson}"""
+        val extSnap = WireProtocol.snapshot(extRaw)
+        val sources = extSnap.usageSummary!!.sources
+        assertEquals(4, sources.size)
+        assertEquals("Plus", sources[0].planLabel)
+        assertEquals(120.0, sources[0].creditsRemaining ?: -1.0, 0.001)
+        assertEquals(true, sources[1].buckets?.first()?.isPrimaryBucket)
+        assertEquals(15.0, sources[1].buckets?.first()?.usedPct ?: -1.0, 0.001)
+        assertEquals(12.5, sources[2].todayUsedCredits ?: -1.0, 0.001)
+        assertEquals("future_quota_kind_v2", sources[3].quotaKind)
+        assertEquals("future_pack", sources[3].buckets?.single()?.windowKind)
+        assertEquals(extSnap, WireProtocol.snapshot(WireProtocol.encodeSnapshot(extSnap)))
+
+        val beatPage = Raw.page(1..1, 1)
+            .replace("approval.requested", "collector.heartbeat")
+            .replace("""{${Raw.identity},"request_id":null}""", """{"status":"alive","usage_summary":$fullUsageJson}""")
+        val beatUsage = (WireProtocol.page(beatPage).events.single().event.payload as HeartbeatPayload).usageSummary
+        assertEquals(4, beatUsage?.sources?.size)
+
+        // 3. Reject malformed bucket/credit values while keeping schema boundaries tight.
+        val invalidPayloads = listOf(
+            fullUsageJson.replace("\"cycle_used_pct\":55.0", "\"cycle_used_pct\":105.0"),
+            fullUsageJson.replace("\"used_pct\":15.0", "\"used_pct\":-0.1"),
+            fullUsageJson.replace("\"today_used_credits\":12.5", "\"today_used_credits\":-1.0"),
+            fullUsageJson.replace("\"credits_remaining\":120.0", "\"credits_remaining\":-5"),
+            fullUsageJson.replace("\"is_primary_bucket\":true", "\"is_primary_bucket\":\"true\""),
+            fullUsageJson.replace("\"bucket_id\":\"gemini\"", "\"bucket_id\":\"bad/id\""),
+            fullUsageJson.replace("\"source_updated_at\":\"2026-12-07T05:59:30Z\"", "\"source_updated_at\":\"not-utc\""),
+        )
+        for (bad in invalidPayloads) {
+            assertThrows(IllegalArgumentException::class.java) {
+                WireProtocol.snapshot(Raw.snapshot(3, 3).dropLast(1) + ""","usage_summary":$bad}""")
+            }
+        }
+    }
 }

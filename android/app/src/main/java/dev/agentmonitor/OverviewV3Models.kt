@@ -78,6 +78,34 @@ internal fun offlineBannerLabel(
 internal fun activeComputerChipLabel(profile: ConnectionProfile?): String? =
     profile?.let { "${it.displayName} · ${it.mode.label}" }
 
+@Immutable
+internal data class DeckHostHeaderModel(
+    val title: String,
+    val modeLabel: String?,
+)
+
+internal fun resolveDeckHostHeader(profile: ConnectionProfile?, link: LinkHealth): DeckHostHeaderModel {
+    if (profile == null) {
+        return DeckHostHeaderModel(title = link.overviewLabel(), modeLabel = null)
+    }
+    val modeLabel = when (link) {
+        LinkHealth.ONLINE -> profile.mode.label
+        LinkHealth.COLLECTOR_STALE -> "心跳过期"
+        LinkHealth.RELAY_DISCONNECTED -> "连接断开"
+        LinkHealth.UNSYNCED -> "同步中"
+    }
+    return DeckHostHeaderModel(title = profile.displayName, modeLabel = modeLabel)
+}
+
+internal fun compactAttentionPillText(queue: AttentionQueue): String? {
+    if (queue.totalCount <= 0L) return null
+    val parts = buildList {
+        if (queue.pendingCount > 0) add("▲${queue.pendingCount}")
+        if (queue.failedCount > 0) add("✕${queue.failedCount}")
+    }
+    return parts.takeIf { it.isNotEmpty() }?.let { "${it.joinToString(" · ")} →" }
+}
+
 internal fun attentionStripText(queue: AttentionQueue): String? {
     if (queue.totalCount <= 0L) return null
     val parts = buildList {

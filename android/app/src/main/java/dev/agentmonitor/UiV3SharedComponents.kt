@@ -386,13 +386,18 @@ internal fun V3CardSegment(
     position: CardSegmentPosition,
     cornerRadius: Dp = 22.dp,
     modifier: Modifier = Modifier,
+    elevated: Boolean = false,
     contentPadding: PaddingValues = V3ZeroPadding,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalSoftGlassColors.current
     val tint = LocalResolvedEffect.current.useLightSurfaceTint
     val squircle = isSquircleEnabled()
-    val cardFill = if (tint) colors.cardFill else colors.cardFillLowFx
+    val cardFill = when {
+        !tint -> colors.cardFillLowFx
+        elevated -> colors.cardElevatedFill
+        else -> colors.cardFill
+    }
     val borderColor = if (tint) colors.cardBorder else colors.lowFxBorder
     val strokeWidth = if (tint) 0.75.dp else 1.dp
     val borderColorState = rememberUpdatedState(borderColor)

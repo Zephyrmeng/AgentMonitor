@@ -310,6 +310,17 @@ data class MonitorSummary(
 
 @Immutable
 @Serializable
+data class UsageBucket(
+    @SerialName("bucket_id") val bucketId: String,
+    @SerialName("bucket_label") val bucketLabel: String,
+    @SerialName("window_kind") val windowKind: String,
+    @SerialName("is_primary_bucket") val isPrimaryBucket: Boolean = false,
+    @SerialName("used_pct") val usedPct: Double? = null,
+    @SerialName("reset_at") val resetAt: String? = null,
+)
+
+@Immutable
+@Serializable
 data class UsageSourceSummary(
     val source: Source,
     @SerialName("window_5h_used_pct") val window5hUsedPct: Double? = null,
@@ -320,6 +331,18 @@ data class UsageSourceSummary(
     @SerialName("today_input_tokens") val todayInputTokens: Long? = null,
     @SerialName("today_output_tokens") val todayOutputTokens: Long? = null,
     @SerialName("today_cached_input_tokens") val todayCachedInputTokens: Long? = null,
+    @SerialName("quota_kind") val quotaKind: String? = null,
+    @SerialName("quota_state") val quotaState: String? = null,
+    @SerialName("source_updated_at") val sourceUpdatedAt: String? = null,
+    @SerialName("plan_label") val planLabel: String? = null,
+    @SerialName("cycle_used_pct") val cycleUsedPct: Double? = null,
+    @SerialName("cycle_reset_at") val cycleResetAt: String? = null,
+    @SerialName("cycle_window_kind") val cycleWindowKind: String? = null,
+    @SerialName("credits_remaining") val creditsRemaining: Double? = null,
+    @SerialName("credits_total") val creditsTotal: Double? = null,
+    @SerialName("credits_unit") val creditsUnit: String? = null,
+    @SerialName("today_used_credits") val todayUsedCredits: Double? = null,
+    val buckets: List<UsageBucket>? = null,
 )
 
 @Immutable

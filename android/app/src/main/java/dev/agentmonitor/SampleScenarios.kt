@@ -95,10 +95,74 @@ object SampleScenarios {
                 coverageCounts(runs.map { it.capabilities.approvalWait }),
                 coverageCounts(runs.map { it.capabilities.parentRelation }),
             ),
+            usageSummary = sampleUsageSummary(asOf),
         )
         return SampleBundle(
             scenario, ReceivedSnapshot(snapshot, generated),
             if (stale) TransportState.DISCONNECTED else TransportState.CONNECTED, timeline,
+        )
+    }
+
+    private fun sampleUsageSummary(asOf: Instant): UsageSummary {
+        val reset5h = asOf.plusSeconds(3 * 3600L).toString()
+        val reset7d = asOf.plusSeconds(4 * 24 * 3600L).toString()
+        return UsageSummary(
+            capturedAt = asOf.toString(),
+            sources = listOf(
+                UsageSourceSummary(
+                    source = Source.ANTIGRAVITY,
+                    quotaKind = "multi_bucket",
+                    quotaState = "fresh",
+                    sourceUpdatedAt = asOf.toString(),
+                    todayTotalTokens = 850_000L,
+                    todayInputTokens = 260_000L,
+                    todayCachedInputTokens = 510_000L,
+                    todayOutputTokens = 80_000L,
+                    buckets = listOf(
+                        UsageBucket("gemini", "Gemini", "5h", isPrimaryBucket = true, usedPct = 15.0, resetAt = reset5h),
+                        UsageBucket("claude_gpt", "Claude/GPT", "5h", isPrimaryBucket = false, usedPct = 70.0, resetAt = reset5h),
+                    ),
+                ),
+                UsageSourceSummary(
+                    source = Source.CODEX_CLI,
+                    window5hUsedPct = 42.0,
+                    window5hResetAt = reset5h,
+                    window7dUsedPct = 26.0,
+                    window7dResetAt = reset7d,
+                    todayTotalTokens = 1_240_000L,
+                    todayInputTokens = 310_000L,
+                    todayCachedInputTokens = 840_000L,
+                    todayOutputTokens = 90_000L,
+                    quotaKind = "rolling_windows",
+                    quotaState = "fresh",
+                    sourceUpdatedAt = asOf.toString(),
+                    planLabel = "Plus",
+                    creditsRemaining = 120.0,
+                    creditsUnit = "Credits",
+                ),
+                UsageSourceSummary(
+                    source = Source.CLAUDE_CODE,
+                    window5hUsedPct = 63.0,
+                    window5hResetAt = reset5h,
+                    window7dUsedPct = 82.0,
+                    window7dResetAt = reset7d,
+                    todayTotalTokens = 310_000L,
+                    todayInputTokens = 96_000L,
+                    todayCachedInputTokens = 182_000L,
+                    todayOutputTokens = 32_000L,
+                    quotaKind = "rolling_windows",
+                    quotaState = "fresh",
+                    sourceUpdatedAt = asOf.toString(),
+                ),
+                UsageSourceSummary(
+                    source = Source.WORKBUDDY,
+                    quotaKind = "local_usage_only",
+                    quotaState = "fresh",
+                    sourceUpdatedAt = asOf.toString(),
+                    todayUsedCredits = 12.5,
+                    creditsUnit = "Credits",
+                ),
+            ),
         )
     }
 
