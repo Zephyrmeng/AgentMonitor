@@ -259,7 +259,10 @@ def _retrieve_task_error(task):
 
 class ProfileController:
     def __init__(self, data_dir, mapping_path, *, local_ingest=None, secret_store=None,
-                 remote_transport=http_transport):
+                 remote_transport=http_transport, quota_settings=None,
+                 home_dir=None):
+        from ._quota_settings import QuotaSettings
+
         self.profiles = ProfileStore(data_dir)
         root = self.profiles.data_dir
         self.state_path = root / "runtime-state.json"
@@ -273,6 +276,22 @@ class ProfileController:
         self._sender = None
         self._local_ingest = local_ingest
         self._remote_transport = remote_transport
+        self._quota_settings = quota_settings if quota_settings is not None else QuotaSettings()
+        self._home_dir = Path(home_dir).resolve() if home_dir is not None else None
+
+    @property
+    def quota_settings(self):
+        return self._quota_settings
+
+    def apply_quota_settings(self, quota_settings) -> None:
+        from ._quota_settings import configure_sender_telemetry
+
+        self._quota_settings = quota_settings
+        if self._sender is not None:
+            configure_sender_telemetry(
+                self._sender.sender, self.profiles.data_dir, quota_settings, home_dir=self._home_dir,
+            )
+            self._sender.sender.next_heartbeat = monotonic()
 
     @property
     def state(self):
@@ -303,8 +322,13 @@ class ProfileController:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         queue = Outbox(path, producer_id="desktop-collector", timeout=0.15)
         try:
-            return _ProfileSender(Sender(queue, post, enable_telemetry=True),
-                                  self._local_ingest if profile.mode == "lan" else None)
+            from ._quota_settings import configure_sender_telemetry
+
+            sender = Sender(queue, post, enable_telemetry=True)
+            configure_sender_telemetry(
+                sender, self.profiles.data_dir, self._quota_settings, home_dir=self._home_dir,
+            )
+            return _ProfileSender(sender, self._local_ingest if profile.mode == "lan" else None)
         except BaseException:
             queue.db.close()
             raise

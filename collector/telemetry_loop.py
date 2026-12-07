@@ -1,4 +1,4 @@
-"""Throttled read-only Codex usage probing and fail-safe zombie session sweeping."""
+"""Throttled read-only multi-agent local usage probing and fail-safe zombie session sweeping."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -7,6 +7,12 @@ import time
 
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
 from .reconciler import CLI_PROCESS_SOURCES, find_reconcilable_sessions, probe_live_cli_sources
+from .usage_online_probes import (
+    MIN_ONLINE_QUOTA_INTERVAL_S,
+    OnlineQuotaCoordinator,
+    clamp_online_quota_interval,
+    normalize_online_quota_sources,
+)
 from .usage_probe import probe_all_local_usage, probe_codex_usage
 
 
@@ -30,8 +36,17 @@ class TelemetryLoop:
         stale_grace_seconds: float = 45.0,
         codex_dir=None,
         antigravity_dir=None,
+        claude_dir=None,
         kimi_dir=None,
         workbuddy_dir=None,
+        zcode_dir=None,
+        qwen_dir=None,
+        qoder_dir=None,
+        state_dir=None,
+        online_quota_enabled: bool = False,
+        online_quota_sources: tuple[str, ...] | list[str] | set[str] = (),
+        online_quota_interval_s: float = MIN_ONLINE_QUOTA_INTERVAL_S,
+        online_quota_coordinator: OnlineQuotaCoordinator | None = None,
         process_probe=None,
         enable_reconciler: bool | None = None,
         clock=time.time,
@@ -95,15 +110,59 @@ class TelemetryLoop:
         self._next_usage_at: float | None = None
         self._cached_usage: dict | None = None
         self._next_liveness_at: float | None = None
+        self.online_quota = (
+            online_quota_coordinator
+            if online_quota_coordinator is not None
+            else OnlineQuotaCoordinator(
+                enabled=online_quota_enabled,
+                sources=online_quota_sources,
+                interval_s=online_quota_interval_s,
+                kimi_dir=self.kimi_dir,
+                qoder_dir=self.qoder_dir,
+                zcode_dir=self.zcode_dir,
+                clock=self.clock,
+            )
+        )
+
+    @property
+    def online_quota_enabled(self) -> bool:
+        return self.online_quota.enabled
+
+    @online_quota_enabled.setter
+    def online_quota_enabled(self, value: bool) -> None:
+        self.online_quota.configure(enabled=bool(value))
+
+    @property
+    def online_quota_sources(self) -> tuple[str, ...]:
+        return self.online_quota.sources
+
+    @online_quota_sources.setter
+    def online_quota_sources(self, value) -> None:
+        self.online_quota.configure(sources=normalize_online_quota_sources(value))
+
+    @property
+    def online_quota_interval_s(self) -> float:
+        return self.online_quota.interval_s
+
+    @online_quota_interval_s.setter
+    def online_quota_interval_s(self, value) -> None:
+        self.online_quota.configure(interval_s=clamp_online_quota_interval(value))
+
+    def configure_online_quota(
+        self, *, enabled: bool | None = None, sources=None, interval_s: float | None = None,
+    ) -> None:
+        self.online_quota.configure(enabled=enabled, sources=sources, interval_s=interval_s)
 
     def invalidate_usage_cache(self) -> None:
         self._cached_usage = None
+        self.online_quota.invalidate()
 
     def heartbeat_payload(self, now_monotonic: float) -> dict:
-        """Build a V1 HeartbeatPayload, refreshing cached usage_summary at most once per window."""
-        if self.usage_probe is None:
+        """Build a V1 HeartbeatPayload, refreshing local usage and optional low-frequency online quota."""
+        has_online = self.online_quota.enabled and bool(self.online_quota.sources)
+        if self.usage_probe is None and not has_online:
             return {"status": "alive"}
-        if self._next_usage_at is None or now_monotonic >= self._next_usage_at:
+        if self.usage_probe is not None and (self._next_usage_at is None or now_monotonic >= self._next_usage_at):
             self._next_usage_at = now_monotonic + self.usage_interval
             try:
                 probed = self.usage_probe()
@@ -113,8 +172,13 @@ class TelemetryLoop:
                     self._cached_usage = None
             except Exception:
                 pass  # Never let quota probing fail or delay heartbeat delivery.
-        if self._cached_usage is not None:
-            return {"status": "alive", "usage_summary": deepcopy(self._cached_usage)}
+        merged = (
+            self.online_quota.enrich_usage_summary(self._cached_usage, now_monotonic)
+            if has_online
+            else deepcopy(self._cached_usage)
+        )
+        if merged is not None:
+            return {"status": "alive", "usage_summary": merged}
         return {"status": "alive"}
 
     def _reconcile_non_codex(self, outbox, now_ts: float, cutoff: float) -> list[dict]:

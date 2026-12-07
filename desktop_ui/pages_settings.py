@@ -11,6 +11,7 @@ from desktop_ui.controls import (
 from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AnimatedBanner, AnimatedCollapsible
 from desktop_ui.motion_engine import FieldShakeHelper
+from desktop_ui.quota_settings_card import QuotaSettingsSection
 from desktop_ui.widgets import (
     SoftGlassConfirmDialog, SoftGlassDisclosureHeader, button, card, diagnostic_text, label, page,
     section_header,
@@ -76,6 +77,9 @@ class SettingsPage:
         form.addRow("电脑显示名称", name_row)
         pref_box.addLayout(form)
         layout.addWidget(pref_card)
+
+        self.quota = QuotaSettingsSection(self.perform, parent_widget=self.widget, on_toast=self._on_toast)
+        self.quota.attach_to(layout)
 
         layout.addLayout(section_header("远程自托管", "进阶配置"))
         remote_card, remote_box = card(spacing=10)
@@ -178,6 +182,7 @@ class SettingsPage:
         allow = ready and not busy
         for ctrl in self._write_controls:
             ctrl.setEnabled(allow)
+        self.quota.set_busy(busy, ready)
 
     def _on_remote_field_edited(self, field: QLineEdit) -> None:
         _mark_invalid(field, False)
@@ -202,6 +207,7 @@ class SettingsPage:
             self.theme.setCurrentIndex(max(0, index))
         if not self.display_name.isModified():
             self.display_name.setText(settings.get("display_name") or "")
+        self.quota.render(settings)
 
     def render_profiles(self, data):
         self._active_profile_id = data.get("active_profile_id")

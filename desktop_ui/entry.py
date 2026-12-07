@@ -38,6 +38,11 @@ def _restore_hook_stdio():
 
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["--claude-statusline-bridge"]:
+        _restore_hook_stdio()
+        from collector.claude_statusline_bridge import main as run_statusline_bridge
+
+        return run_statusline_bridge(arguments[1:])
     if arguments[:1] == ["--hook-helper"] or (
         getattr(sys, "frozen", False) and Path(sys.executable).stem == "agent-monitor-hook"
     ):

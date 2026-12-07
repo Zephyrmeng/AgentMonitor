@@ -22,6 +22,7 @@ from ._core_remote import (
     build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile,
 )
 from ._core_status import inspect_activity
+from ._quota_settings import disable_core_claude_bridge, load_quota_settings, update_core_settings
 from .agent_manager import AgentManager
 from .diagnostics import VERSION
 from .identity import load_or_create_identity
@@ -131,6 +132,7 @@ class DesktopCore:
         self.controller = ProfileController(
             self.data_dir, self.mapping_path, local_ingest=self._ingest_local,
             secret_store=self.secret_store, remote_transport=self._guard_remote,
+            quota_settings=load_quota_settings(self.settings), home_dir=self.home,
         )
         self.store = self.controller.profiles
         profiles = self.store.list_profiles()
@@ -434,25 +436,18 @@ class DesktopCore:
         return build_remote_profile_qr(self, profile_id)
 
     def public_settings(self):
-        return {"autostart": self.autostart.is_enabled(), "theme": self.settings.get("theme", "system"),
-                "display_name": self.display_name}
+        return {
+            "autostart": self.autostart.is_enabled(),
+            "theme": self.settings.get("theme", "system"),
+            "display_name": self.display_name,
+            **load_quota_settings(self.settings).to_public_dict(),
+        }
+
+    def disable_claude_statusline_bridge(self):
+        return disable_core_claude_bridge(self)
 
     async def update_settings(self, changes):
-        changed = dict(changes)
-        startup = changed.pop("autostart", None)
-        previous_startup = self.autostart.is_enabled()
-        if startup is not None and startup != previous_startup:
-            self._set_autostart(startup)
-        try:
-            if "display_name" in changed and changed["display_name"] != self.display_name:
-                await self._change_lan(host=self.lan.host, alias=changed["display_name"], **changed)
-            elif changed:
-                self._save_settings(**changed)
-        except Exception:
-            if startup is not None and startup != previous_startup:
-                self._set_autostart(previous_startup)
-            raise
-        return self.public_settings()
+        return await update_core_settings(self, changes, IPCError)
 
     def _set_autostart(self, enabled):
         if enabled:

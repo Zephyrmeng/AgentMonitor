@@ -411,6 +411,10 @@ class MainWindow(QMainWindow):
             text = "请在已打包的 AgentMonitor 应用中设置登录时启动"
         elif error.code == "viewer_token_missing":
             text = "当前远程中继尚未保存只读查看凭据，请先前往「设置」补充查看凭据"
+        elif error.code == "claude_not_installed":
+            text = "未检测到已安装的 Claude Code，请先安装后再开启本地配额旁路"
+        elif error.code == "claude_statusline_conflict":
+            text = "无法更新 Claude Code 的 settings.json，请检查配置文件格式与权限"
         self.feedback.set_tone("error")
         self.feedback.setText(f"⚠ {text.rstrip('。')}。可在「设置 → 诊断信息」中查看详情。")
         self.feedback.set_shown(True)

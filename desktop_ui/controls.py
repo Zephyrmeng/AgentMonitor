@@ -358,6 +358,7 @@ class SoftGlassSwitch(QCheckBox):
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(28)
         init = 1.0 if self.isChecked() else 0.0
         self._pos, self._stretch, self._color_t = init, 0.0, init
         self._keyboard_focus = False
@@ -400,6 +401,9 @@ class SoftGlassSwitch(QCheckBox):
         fm = self.fontMetrics()
         return QSize(max(fm.horizontalAdvance(self.text()) + 68, 120), max(fm.height() + 8, 28))
 
+    def minimumSizeHint(self) -> QSize:
+        return QSize(120, max(self.fontMetrics().height() + 8, 28))
+
     def paintEvent(self, event):
         p, painter = current_palette(), QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -408,6 +412,8 @@ class SoftGlassSwitch(QCheckBox):
         track = QRectF(2.0, y, tw, th)
         off_col = QColor(157, 179, 208, 72) if p.dark else QColor(70, 86, 110, 62)
         bg = lerp_color(off_col, QColor(p.running), self._color_t)
+        if not self.isEnabled():
+            bg.setAlpha(max(40, int(bg.alpha() * 0.72)))
         if self.hasFocus() and self._keyboard_focus:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(p.running), 1.6))

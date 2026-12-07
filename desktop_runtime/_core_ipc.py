@@ -22,7 +22,11 @@ class IPCError(Exception):
 
 
 _REMOTE_FIELDS = {"viewer_token": str, "label": str, "test_only": bool}
-_SETTINGS_FIELDS = {"autostart": bool, "theme": str, "display_name": str}
+_SETTINGS_FIELDS = {
+    "autostart": bool, "theme": str, "display_name": str,
+    "online_quota_enabled": bool, "online_quota_sources": list,
+    "online_quota_interval_s": int, "claude_statusline_bridge_enabled": bool,
+}
 
 
 async def _body(request, required=None, optional=None):
@@ -203,6 +207,13 @@ def create_ipc_app(core, port, bearer):
                 owned = {item["id"] for item in core.agents.detect_all() if item["can_disable"]}
                 results = core.agents.cleanup_all()
                 removed = [agent for agent in results if agent in owned and results[agent]["status"] != "error"]
+                try:
+                    core.disable_claude_statusline_bridge()
+                except Exception:
+                    failures = [agent for agent, item in results.items() if item["status"] == "error"]
+                    failures.append("claude_statusline")
+                    raise IPCError(409, "cleanup_conflict", "Some Agent Monitor hooks need manual review.",
+                                   "Check the agent page for conflicts, then retry cleanup.", True) from None
                 was_enabled = core.autostart.is_enabled()
                 if was_enabled:
                     core.autostart.disable()

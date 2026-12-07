@@ -42,6 +42,7 @@ def uninstall_cleanup() -> int:
         if res.error.code != "ipc_unavailable":
             return 1
     try:
+        from desktop_runtime._quota_settings import apply_claude_statusline_bridge
         from desktop_runtime.agent_manager import AgentManager
         from platform_adapters.autostart import AutostartManager
 
@@ -51,6 +52,13 @@ def uninstall_cleanup() -> int:
         manager = AgentManager(data_dir, helper, data_dir / "runtime-state.json")
         statuses = manager.cleanup_all()
         conflict = any(item.get("status") == "error" for item in statuses.values())
+        try:
+            apply_claude_statusline_bridge(
+                data_dir=data_dir, claude_settings_path=manager.paths["claude"],
+                claude_installed=manager._installed("claude"), enabled=False,
+            )
+        except Exception:
+            conflict = True
         AutostartManager(sys.executable).disable()
         return 1 if conflict else 0
     except Exception:
