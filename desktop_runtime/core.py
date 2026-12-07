@@ -4,7 +4,9 @@ from contextlib import closing
 import os
 from pathlib import Path
 import secrets
+import socket
 import sys
+import unicodedata
 from uuid import uuid4
 
 import uvicorn
@@ -30,8 +32,26 @@ from .diagnostics import VERSION
 from .identity import load_or_create_identity
 from .lan_server import LanServer, _EmbeddedServer, bind_listener, create_lan_app
 from .pairing_store import PairingStore
-from .pairing_uri import build_uri
+from .pairing_uri import build_uri, valid_name
 from .profiles import Profile, ProfileController, _read_json, delivery_lock, profile_outbox_path
+
+
+def _default_display_name(*, platform=None, hostname=None) -> str:
+    plat = sys.platform if platform is None else platform
+    fallback = "My Mac" if plat == "darwin" else "AgentMonitor Host"
+    try:
+        raw = socket.gethostname() if hostname is None else hostname
+    except Exception:
+        return fallback
+    cleaned = "".join(
+        ch for ch in (raw or "") if unicodedata.category(ch) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+    ).strip()
+    for suffix in (".localdomain", ".local", ".lan"):
+        if cleaned.lower().endswith(suffix):
+            cleaned = cleaned[: -len(suffix)].strip()
+            break
+    cleaned = cleaned[:40].strip()
+    return cleaned if cleaned and cleaned.lower() != "localhost" and valid_name(cleaned) else fallback
 
 
 def _packaged_commands():
@@ -62,6 +82,7 @@ class DesktopCore:
         self._serve_task = self._server = None
         self._owns_lock = False
         self.lan = self.controller = None
+        self._default_display_name = _default_display_name()
         self.secret_store = secret_store if secret_store is not None else SecretStore(self.data_dir)
         helper, executable = _packaged_commands()
         self.helper = helper_executable if helper_executable is not None else helper
@@ -178,7 +199,7 @@ class DesktopCore:
 
     @property
     def display_name(self):
-        return self.settings.get("display_name", "Agent Monitor")
+        return self.settings.get("display_name") or self._default_display_name
 
     @property
     def monitoring(self):
@@ -359,10 +380,15 @@ class DesktopCore:
         return {"revoked": True, "disconnected_streams": disconnected}
 
     def interfaces(self):
-        physical = set(network.list_lan_interfaces())
-        defaults = network._default_addresses()
-        interfaces = [{"name": item.name, "ip": item.bind_host, "is_default": item.address in defaults,
-                       "is_virtual": item not in physical} for item in network.list_lan_interfaces(include_virtual=True)]
+        physical_list = network.list_lan_interfaces()
+        physical = set(physical_list)
+        all_items = network.list_lan_interfaces(include_virtual=True)
+        preferred = network.select_preferred_interface(physical_list) or network.select_preferred_interface(all_items)
+        interfaces = [
+            {"name": item.name, "ip": item.bind_host, "is_default": preferred is not None and item == preferred,
+             "is_virtual": item not in physical}
+            for item in all_items
+        ]
         return {"interfaces": interfaces, "selected_ip": self.settings.get("selected_ip") or "",
                 "diagnostics": list(network.firewall_hints())}
 
@@ -455,7 +481,7 @@ class DesktopCore:
         if enabled:
             if self.login_executable is None:
                 raise IPCError(409, "autostart_unavailable", "Login startup needs the packaged application.",
-                               "Open the packaged Agent Monitor application.", False)
+                               "Open the packaged AgentMonitor application.", False)
             self.autostart.enable(self.login_executable, ("--autostart", "--data-dir", str(self.data_dir)))
         else:
             self.autostart.disable()

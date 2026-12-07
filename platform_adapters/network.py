@@ -11,6 +11,12 @@ _VIRTUAL = re.compile(
     r"\b(?:virtual|vpn|tunnel|loopback|wi-fi direct|wireguard|hyper-v|teredo)\b", re.I,
 )
 _PHYSICAL = re.compile(r"^(?:en|eth|wlan|wlp|wi-fi|wifi|ethernet)", re.I)
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def is_virtual_address(address) -> bool:
+    parsed = ipaddress.ip_address(address) if isinstance(address, str) else address
+    return isinstance(parsed, ipaddress.IPv4Address) and parsed in _FAKE_IP_NET
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,8 @@ def list_lan_interfaces(*, include_virtual=False, adapters=None):
             address = ipaddress.ip_address(raw.split("%")[0])
             if address.is_loopback or address.is_unspecified or address.is_multicast:
                 continue
+            if not include_virtual and is_virtual_address(address):
+                continue
             scope = item.ip[2] if isinstance(item.ip, tuple) else 0
             index = (ipv6_index or adapter.index) if address.version == 6 else adapter.index
             result.append(LanInterface(name, str(address), scope or index or 0, description))
@@ -78,6 +86,8 @@ def select_preferred_interface(interfaces=None):
     candidates = list_lan_interfaces() if interfaces is None else interfaces
     defaults = _default_addresses()
     return min(candidates, default=None, key=lambda item: (
+        is_virtual_address(item.address),
+        any(_VIRTUAL.search(label) for label in (item.name, item.description)),
         item.address not in defaults,
         not any(_PHYSICAL.search(label) for label in (item.name, item.description)),
         ipaddress.ip_address(item.address).is_link_local,
@@ -100,6 +110,6 @@ def port_available(host, port):
 def firewall_hints():
     settings = {"win32": "Windows Defender Firewall (Private networks)",
                 "darwin": "System Settings → Network → Firewall"}.get(sys.platform, "the local firewall")
-    return (f"Allow Agent Monitor on this private network in {settings}.",
+    return (f"Allow AgentMonitor on this private network in {settings}.",
             "Connect both devices to the same network and check guest Wi-Fi client isolation.",
             "If discovery fails, check that local multicast DNS (UDP 5353) is allowed.")

@@ -40,6 +40,7 @@ class QuotaSettingsSection:
         self._ready = True
         self._agy_installed = False
         self._has_kimi_key = False
+        self._kimi_storage = "protected_file"
         self._snapshot = {
             "claude_statusline_bridge_enabled": False,
             "online_quota_enabled": False,
@@ -160,10 +161,11 @@ class QuotaSettingsSection:
         self.kimi_key_badge.setWordWrap(False)
         kimi_head.addWidget(self.kimi_key_badge)
         kimi_box.addLayout(kimi_head)
-        kimi_box.addWidget(label(
-            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅存入系统钥匙串（SecretStore），不修改 ~/.kimi-code。",
+        self.kimi_desc_label = label(
+            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅保存至本机受保护文件（仅当前用户可读），不修改 ~/.kimi-code。",
             style="caption",
-        ))
+        )
+        kimi_box.addWidget(self.kimi_desc_label)
         kimi_row = QHBoxLayout()
         kimi_row.setContentsMargins(0, 2, 0, 0)
         kimi_row.setSpacing(8)
@@ -238,6 +240,8 @@ class QuotaSettingsSection:
             self._agy_installed = settings.get("agy_cli_installed") is True
         if "has_kimi_quota_key" in settings:
             self._has_kimi_key = settings.get("has_kimi_quota_key") is True
+        if settings.get("kimi_key_storage") in ("keychain", "protected_file"):
+            self._kimi_storage = settings["kimi_key_storage"]
         self._snapshot = {
             "claude_statusline_bridge_enabled": bridge,
             "online_quota_enabled": online,
@@ -253,7 +257,15 @@ class QuotaSettingsSection:
                     sw.setChecked(src_id in sources)
         self.agy_ready_label.setVisible(self._agy_installed)
         self.agy_guide_wrap.setVisible(not self._agy_installed)
-        self.kimi_key_badge.setText("✓ 已存入钥匙串" if self._has_kimi_key else "可选")
+        in_kc = self._kimi_storage == "keychain"
+        self.kimi_desc_label.setText(
+            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅存入系统钥匙串（Keychain），不修改 ~/.kimi-code。"
+            if in_kc else
+            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅保存至本机受保护文件（仅当前用户可读），不修改 ~/.kimi-code。"
+        )
+        self.kimi_key_badge.setText(
+            ("✓ 已存入系统钥匙串" if in_kc else "✓ 已存本机受保护文件") if self._has_kimi_key else "可选"
+        )
         self.kimi_key_input.setPlaceholderText(
             "已安全保存长效 Key（输入新 Key 可覆盖）" if self._has_kimi_key
             else "粘贴 Kimi Code Console 长效 Key（sk-kimi-...）"
@@ -278,10 +290,8 @@ class QuotaSettingsSection:
                 self._snapshot["claude_statusline_bridge_enabled"] = desired
             if desired:
                 self._set_feedback("已开启 Claude Code 本地配额旁路（零外网），状态栏刷新时将自动缓存 5h / 7d 窗口。", tone="good")
-                self._on_toast("已开启 Claude 本地配额旁路", tone="good")
             else:
                 self._set_feedback("已关闭旁路并无损还原 Claude Code 原状态栏配置。", tone="info")
-                self._on_toast("已关闭 Claude 本地配额旁路", tone="info")
 
         def _failed(*args):
             with QSignalBlocker(self.claude_bridge):
@@ -318,14 +328,11 @@ class QuotaSettingsSection:
             iv = self._snapshot["online_quota_interval_s"]
             if not enabled:
                 self._set_feedback("已关闭联网只读配额查询，保持纯本地离线消耗统计。", tone="info")
-                self._on_toast("已关闭联网配额查询", tone="info")
             elif not srcs:
                 self._set_feedback("总开关已开启，请勾选上方需要联网只读查询的 Agent。", tone="warn")
-                self._on_toast("请勾选需查询的 Agent", tone="warn")
             else:
                 mins = f"{iv // 60} 分钟" if iv % 60 == 0 else f"{iv} 秒"
                 self._set_feedback(f"配额同步设置已生效：已启用 {len(srcs)} 个来源，每 {mins}低频只读刷新。", tone="good")
-                self._on_toast("配额同步设置已保存", tone="good")
 
         def _failed(*_):
             self.render(prev)
@@ -357,12 +364,12 @@ class QuotaSettingsSection:
             else:
                 self._has_kimi_key = True
                 self._apply_enabled()
-            self._set_feedback("Kimi 长效配额 Key 已安全存入系统钥匙串。", tone="good")
-            self._on_toast("已保存 Kimi 长效配额 Key", tone="good")
+            where = "系统钥匙串" if self._kimi_storage == "keychain" else "本机受保护文件（仅当前用户可读）"
+            self._set_feedback(f"Kimi 长效配额 Key 已保存至{where}。", tone="good")
 
         def _failed(*_):
             self.save_kimi_key_btn.set_status("idle")
-            self._set_feedback("未能保存 Kimi 长效配额 Key，请检查密钥格式与系统钥匙串权限。", tone="error")
+            self._set_feedback("未能保存 Kimi 长效配额 Key，请检查密钥格式与本地存储权限。", tone="error")
 
         if self._perform(
             Endpoint.SAVE_SETTINGS, body={"kimi_quota_api_key": raw}, on_success=_saved, on_error=_failed,
@@ -378,8 +385,8 @@ class QuotaSettingsSection:
             else:
                 self._has_kimi_key = False
                 self._apply_enabled()
-            self._set_feedback("已从系统钥匙串清除 Kimi 长效配额 Key。", tone="info")
-            self._on_toast("已清除 Kimi 配额 Key", tone="info")
+            where = "系统钥匙串" if self._kimi_storage == "keychain" else "本机受保护文件"
+            self._set_feedback(f"已从{where}清除 Kimi 长效配额 Key。", tone="info")
 
         def _failed(*_):
             self._set_feedback("未能清除 Kimi 长效配额 Key，请重试。", tone="error")

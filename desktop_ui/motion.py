@@ -335,19 +335,35 @@ class SoftGlassTabView(QWidget):
 class _ToastItem(QWidget):
     closed = Signal(object)
 
-    def __init__(self, message: str, tone: str, duration_ms: int, parent=None):
+    def __init__(self, message: str, tone: str, duration_ms: int, parent=None, *, group_key: str | None = None):
         super().__init__(parent)
-        self.message, self.tone, self._dismissing = message, tone, False
+        self.message, self.tone, self.group_key, self._dismissing = message, tone, group_key, False
         self._y = 0.0 if prefers_reduced_motion() else 24.0
         self._scale = 1.0 if prefers_reduced_motion() else SCALE_TOAST
         self._opacity = 0.0
         box = QHBoxLayout(self); box.setContentsMargins(14, 10, 14, 10)
-        lbl = QLabel(message); lbl.setTextFormat(Qt.TextFormat.PlainText); lbl.setWordWrap(True); box.addWidget(lbl, 1)
-        self.setMaximumWidth(340); self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._label = QLabel(message); self._label.setTextFormat(Qt.TextFormat.PlainText)
+        self._label.setWordWrap(True); box.addWidget(self._label, 1)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sync_geometry()
         self._y_sp = SpringChannel(SPRING_TOAST, self._y, on_change=lambda v: self._upd("_y", v), owner=self, pixel_space=True)
         self._s_sp = SpringChannel(SPRING_TOAST, self._scale, on_change=lambda v: self._upd("_scale", v), owner=self)
         self._op_tw = TweenChannel(TRANSITION_FADE, 0.0, on_change=lambda v: self._upd("_opacity", clamp01(v)), owner=self, keep_on_reduced=True)
         self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.setInterval(duration_ms); self._timer.timeout.connect(self.dismiss)
+
+    def _sync_geometry(self) -> None:
+        fm = self._label.fontMetrics()
+        target_w = min(max(fm.horizontalAdvance(self.message) + 36, 224), 340)
+        text_h = fm.boundingRect(0, 0, target_w - 28, 400, int(Qt.TextFlag.TextWordWrap), self.message).height()
+        self.setFixedWidth(target_w)
+        self.setMinimumHeight(max(38, text_h + 20))
+
+    def update_content(self, message: str, tone: str, duration_ms: int) -> None:
+        self.message, self.tone = message, tone
+        self._label.setText(message)
+        self._sync_geometry()
+        self._timer.start(duration_ms)
+        self.update()
 
     def _upd(self, attr: str, val: float): setattr(self, attr, val); self.update()
     def start_enter(self): self._y_sp.set_target(0.0); self._s_sp.set_target(1.0); self._op_tw.animate_to(1.0); self._timer.start()
@@ -379,9 +395,22 @@ class ToastHost(QWidget):
         self._box = QVBoxLayout(self); self._box.setContentsMargins(0, 0, 0, 0); self._box.setSpacing(8)
         self._box.setAlignment(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight); self.hide()
 
-    def show_toast(self, message: str, *, tone: str = "good", duration_ms: int = 2600) -> _ToastItem:
+    def show_toast(
+        self, message: str, *, tone: str = "good", duration_ms: int = 2600, key: str | None = None
+    ) -> _ToastItem:
+        existing = next(
+            (
+                it for it in reversed(self._items)
+                if not it._dismissing and (it.message == message or (key is not None and it.group_key == key))
+            ),
+            None,
+        )
+        if existing is not None:
+            existing.update_content(message, tone, duration_ms)
+            self.reposition()
+            return existing
         while len(self._items) >= 3: self._remove_item(self._items[0])
-        item = _ToastItem(message, tone, duration_ms, self); item.closed.connect(self._remove_item)
+        item = _ToastItem(message, tone, duration_ms, self, group_key=key); item.closed.connect(self._remove_item)
         self._items.append(item); self._box.addWidget(item, alignment=Qt.AlignmentFlag.AlignRight)
         self.show(); self.reposition(); item.start_enter(); return item
 
@@ -392,7 +421,8 @@ class ToastHost(QWidget):
 
     def reposition(self):
         parent = self.parentWidget()
-        if parent is None: return
-        self.adjustSize()
-        w, h = min(max(self.sizeHint().width(), 220), 360), max(self.sizeHint().height(), 44)
-        self.setGeometry(parent.width() - w - 18, parent.height() - h - 18, w, h); self.raise_()
+        if parent is None or not self._items: return
+        for it in self._items: it._sync_geometry()
+        w = min(max(max(it.width() for it in self._items), 224), 360)
+        h = sum(max(it.minimumHeight(), it.sizeHint().height()) for it in self._items) + self._box.spacing() * max(0, len(self._items) - 1)
+        self.setGeometry(parent.width() - w - 18, parent.height() - h - 18, w, max(h, 38)); self.raise_()

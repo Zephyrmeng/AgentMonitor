@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QEvent
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
 from desktop_ui.ipc_client import CoreProcessSupervisor
@@ -11,8 +12,22 @@ from desktop_ui.main_window import MainWindow
 from platform_adapters.paths import user_data_dir
 
 
+def _default_ui_font() -> QFont | None:
+    if sys.platform == "darwin":
+        return QFont("PingFang SC", 13)
+    if sys.platform == "win32":
+        return QFont("Microsoft YaHei UI", 10)
+    return None
+
+
 class DesktopApplication(QApplication):
     window = None
+
+    def __init__(self, argv):
+        super().__init__(argv)
+        ui_font = _default_ui_font()
+        if ui_font is not None:
+            self.setFont(ui_font)
 
     def event(self, event):
         if event.type() == QEvent.Type.Quit and self.window and not self.window.exit_ready:

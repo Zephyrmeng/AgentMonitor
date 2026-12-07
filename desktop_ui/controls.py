@@ -1,9 +1,9 @@
 """Soft Glass interactive controls aligned with Animate UI recipes (springs, swap, stretch, chevron)."""
 import math
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QAccessible, QAccessibleValueChangeEvent, QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton, QStyle, QStyleOptionButton
+from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton, QSizePolicy, QStyle, QStyleOptionButton
 
 from desktop_ui.motion import COPY_FEEDBACK_MS, prefers_reduced_motion
 from desktop_ui.motion_engine import (
@@ -172,7 +172,7 @@ class StatusButton(SoftGlassButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         fg = QColor(
             p.on_primary if (self.property("primary") and self.isEnabled())
-            else (p.ended if self._status == "success" else p.running)
+            else (p.ended if self._status == "success" else (p.text_secondary if self.property("subtleStop") else p.running))
         )
         cx, cy = 16.0, self.height() / 2.0
         if self._status == "loading":
@@ -404,6 +404,9 @@ class SoftGlassSwitch(QCheckBox):
     def minimumSizeHint(self) -> QSize:
         return QSize(112, max(self.fontMetrics().height() + 8, 28))
 
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)
+
     def paintEvent(self, event):
         p, painter = current_palette(), QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -449,6 +452,7 @@ class SoftGlassComboBox(QComboBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._chevron_angle = 0.0
         self._scale = 1.0
         self._chev_tw = TweenChannel(TRANSITION_MENU, 0.0, on_change=self._on_chev, owner=self)

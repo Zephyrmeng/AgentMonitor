@@ -442,7 +442,7 @@ class SoftGlassConfirmDialog(SoftGlassModalDialog):
 
 def label(text="", *, style=None, mono=False):
     if style == "pill": return AnimatedStatusPill(text, "neutral")
-    widget = QLabel(text); widget.setTextFormat(Qt.TextFormat.PlainText); widget.setWordWrap(True)
+    widget = QLabel(text); widget.setTextFormat(Qt.TextFormat.PlainText); widget.setWordWrap(style not in ("chip", "brand"))
     if style: widget.setProperty(style, True)
     if mono: widget.setProperty("mono", True)
     return widget

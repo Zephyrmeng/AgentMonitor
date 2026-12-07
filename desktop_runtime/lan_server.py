@@ -209,7 +209,7 @@ class _EmbeddedServer(uvicorn.Server):
 
 
 class LanServer:
-    def __init__(self, app, identity, *, host=None, port=8765, alias="Agent Monitor", advertise=True):
+    def __init__(self, app, identity, *, host=None, port=8765, alias="AgentMonitor", advertise=True):
         self.app, self.identity = app, identity
         app.state.bound_device_id = identity.device_id
         self.host, self.preferred_port = host, port

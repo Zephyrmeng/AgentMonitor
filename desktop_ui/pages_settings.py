@@ -2,9 +2,10 @@
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QWidget,
+    QApplication, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QSizePolicy, QWidget,
 )
 
+from desktop_runtime.diagnostics import VERSION
 from desktop_ui.controls import (
     AnimatedCopyButton, SoftGlassComboBox, SoftGlassSwitch, StatusButton,
 )
@@ -35,6 +36,14 @@ def _mark_invalid(field: QLineEdit, invalid: bool) -> None:
         field.style().polish(field)
 
 
+def _configure_form(form: QFormLayout) -> None:
+    form.setHorizontalSpacing(14)
+    form.setVerticalSpacing(10)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+    form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+
 class SettingsPage:
     def __init__(self, perform, on_toggle_diagnostics=None, on_toast=None):
         self.perform = perform
@@ -55,8 +64,7 @@ class SettingsPage:
         layout.addLayout(section_header("桌面应用"))
         pref_card, pref_box = card(spacing=10)
         form = QFormLayout()
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(10)
+        _configure_form(form)
         self.autostart = SoftGlassSwitch("登录时启动 AgentMonitor")
         self.autostart.clicked.connect(self._save_autostart)
         self.theme = SoftGlassComboBox()
@@ -64,17 +72,22 @@ class SettingsPage:
             self.theme.addItem(text, value)
         self.theme.activated.connect(self._save_theme)
         self.display_name = QLineEdit()
+        self.display_name.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.display_name.setMinimumWidth(220)
         self.display_name.setMaxLength(80)
         self.display_name.textChanged.connect(lambda _: _mark_invalid(self.display_name, False))
         self._name_shake = FieldShakeHelper(self.display_name)
         form.addRow(self.autostart)
         form.addRow("外观主题", self.theme)
-        name_row = QHBoxLayout()
+        name_wrap = QWidget()
+        name_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        name_row = QHBoxLayout(name_wrap)
+        name_row.setContentsMargins(0, 0, 0, 0)
         name_row.setSpacing(8)
         name_row.addWidget(self.display_name, stretch=1)
         self.save_name_btn = button("保存显示名称", self._save_name)
         name_row.addWidget(self.save_name_btn)
-        form.addRow("电脑显示名称", name_row)
+        form.addRow("电脑显示名称", name_wrap)
         pref_box.addLayout(form)
         layout.addWidget(pref_card)
 
@@ -85,13 +98,14 @@ class SettingsPage:
         remote_card, remote_box = card(spacing=10)
         remote_box.addWidget(label("仅用于自建远程中继；同局域网配对请前往「手机与连接」扫码。", style="muted"))
         remote_form = QFormLayout()
-        remote_form.setHorizontalSpacing(14)
-        remote_form.setVerticalSpacing(10)
+        _configure_form(remote_form)
         self.endpoint = QLineEdit()
         self.endpoint.setPlaceholderText("https://relay.example.com")
         self.write_token = QLineEdit()
         self.viewer_token = QLineEdit()
         for fld in (self.endpoint, self.write_token, self.viewer_token):
+            fld.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            fld.setMinimumWidth(220)
             fld.textChanged.connect(lambda _, f=fld: self._on_remote_field_edited(f))
         self._endpoint_shake = FieldShakeHelper(self.endpoint)
         self._write_shake = FieldShakeHelper(self.write_token)
@@ -166,6 +180,8 @@ class SettingsPage:
         self.cleanup_btn = button("卸载前清理接入与后台配置", self.cleanup, danger=True)
         maint_box.addWidget(self.cleanup_btn)
         layout.addWidget(maint_card)
+        self.version_label = label(f"AgentMonitor v{VERSION} · 严格只读监控", style="caption", mono=True)
+        layout.addWidget(self.version_label)
         layout.addStretch()
 
         self._write_controls = [
@@ -262,7 +278,7 @@ class SettingsPage:
         def saved(_):
             if "display_name" in setting:
                 self.display_name.setModified(False)
-            self._set_feedback("设置已保存。", tone="good")
+            self._set_feedback("")
             self._on_toast("设置已保存", tone="good")
         self.perform(Endpoint.SAVE_SETTINGS, body=setting, on_success=saved, on_error=on_error)
 
@@ -412,4 +428,10 @@ class SettingsPage:
         def do_cleanup():
             self.perform(Endpoint.CLEANUP, on_success=lambda _: self._set_feedback(
                 "清理流程已完成，可在上方诊断信息中查看详情。", tone="good"))
-        self._confirmed("卸载前清理", "移除 Agent 接入和登录后台配置，并保留本地数据。确认继续？", do_cleanup, confirm_text="确认清理")
+        self._confirmed(
+            "卸载前清理",
+            "将移除已启用的 Agent 只读 Hook、自动还原 Claude Code 状态栏旁路（statusLine）、"
+            "清除已保存的 Kimi 长效配额 Key 与登录自启项，并保留本地历史数据与备份。确认继续？",
+            do_cleanup,
+            confirm_text="确认清理",
+        )

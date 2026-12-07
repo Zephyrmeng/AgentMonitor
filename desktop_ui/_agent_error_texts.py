@@ -1,6 +1,10 @@
 """Localized Chinese detail mappings for multi-agent hook onboarding errors."""
 from __future__ import annotations
 
+import re
+
+_ACTION_CMD_RE = re.compile(r"(?:Run:|请先执行：)\s*([^\r\n]+)$")
+
 ERROR_DETAILS: dict[str, str] = {
     "Managed hooks are missing.": "托管的 Hook 条目缺失",
     "Managed hooks need an update for this version.": "托管的 Hook 配置需随版本升级补全",
@@ -28,7 +32,7 @@ ERROR_DETAILS: dict[str, str] = {
         "hooks.json 中已存在手动 agent_monitor 组，启用桌面托管会重复上报，请先移除手动组",
     "Agent Monitor hooks are disabled in Codex. Enable them in Codex Hooks settings.": "Codex 中已禁用 AgentMonitor Hook，请在 Codex Hooks 设置中重新启用",
     "DeepSeek Harness hook bridge '@deepseek-ai/dsh-hooks-claude-code' is not installed. Run: dsh plugin --profile default add @deepseek-ai/dsh-hooks-claude-code":
-        "未检测到桥接插件 @deepseek-ai/dsh-hooks-claude-code，请先执行：dsh plugin --profile <profile> add @deepseek-ai/dsh-hooks-claude-code",
+        "未检测到桥接插件 @deepseek-ai/dsh-hooks-claude-code，请先执行：dsh plugin --profile default add @deepseek-ai/dsh-hooks-claude-code",
     "The managed DeepSeek Harness block in cordis.patch.yml was edited. Restore it before retrying.":
         "cordis.patch.yml 中的托管块（id: agent-monitor-hooks）已被外部修改",
     "A managed DeepSeek Harness patch block was duplicated in cordis.patch.yml. Restore it before retrying.":
@@ -40,3 +44,15 @@ ERROR_DETAILS: dict[str, str] = {
     "Existing cordis.patch.yml has an unsupported YAML layout. Edit it manually.":
         "现有 cordis.patch.yml 顶层 YAML 结构不受自动改写支持，请先手动整理为标准列表格式",
 }
+
+
+def extract_actionable_command(raw: object) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    matched = _ACTION_CMD_RE.search(text)
+    if matched:
+        return matched.group(1).strip()
+    translated = ERROR_DETAILS.get(text, "")
+    matched = _ACTION_CMD_RE.search(translated)
+    return matched.group(1).strip() if matched else ""

@@ -76,7 +76,7 @@ class PairingDialog(SoftGlassModalDialog):
         guide_box.setContentsMargins(12, 10, 12, 10)
         guide_box.setSpacing(5)
         guide_box.addWidget(label(
-            "1. 在手机打开 Agent Monitor 点「连接电脑」（Android 17 先从系统列表选中这台电脑）", style="muted"))
+            "1. 在手机打开 AgentMonitor 点「连接电脑」（Android 17 先从系统列表选中这台电脑）", style="muted"))
         guide_box.addWidget(label("2. 点「打开相机扫码」，对准下方二维码扫描", style="muted"))
         guide_box.addWidget(label(
             "3. 在手机确认卡片上点「确认连接」；配对完成后此窗口会自动关闭，请勿提前关闭", style="muted"))
@@ -240,25 +240,20 @@ class DevicesPage:
 
         layout.addLayout(section_header("连接方式"))
         net_card, net_box = card(spacing=10)
-        mode_form = QFormLayout()
-        mode_form.setHorizontalSpacing(14)
-        mode_form.setVerticalSpacing(10)
-        self.mode = SoftGlassComboBox()
-        self.mode.setAccessibleName("连接方式")
-        self.mode.activated.connect(self._switch_mode)
-        mode_form.addRow("监控模式", self.mode)
-        net_box.addLayout(mode_form)
-        self.mode_note = label(
-            "电脑端局域网与远程中继为二选一投递；外出切 5G 前请先将此处切换为「远程中继」。", style="muted")
-        net_box.addWidget(self.mode_note)
-        iface_form = QFormLayout()
-        iface_form.setHorizontalSpacing(14)
-        iface_form.setVerticalSpacing(10)
-        self.interface = SoftGlassComboBox()
-        self.interface.setAccessibleName("局域网网卡")
-        self.interface.activated.connect(self._switch_interface)
-        iface_form.addRow("局域网网卡", self.interface)
-        net_box.addLayout(iface_form)
+        self.mode, self.interface = SoftGlassComboBox(), SoftGlassComboBox()
+        self.mode.setAccessibleName("连接方式"); self.mode.activated.connect(self._switch_mode)
+        self.interface.setAccessibleName("局域网网卡"); self.interface.activated.connect(self._switch_interface)
+        for row_label, combo, after_note in (
+            ("监控模式", self.mode, "电脑端局域网与远程中继为二选一投递；外出切 5G 前请先将此处切换为「远程中继」。"),
+            ("局域网网卡", self.interface, ""),
+        ):
+            f = QFormLayout(); f.setHorizontalSpacing(14); f.setVerticalSpacing(10)
+            f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+            f.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            f.addRow(row_label, combo); net_box.addLayout(f)
+            if after_note:
+                self.mode_note = label(after_note, style="muted"); net_box.addWidget(self.mode_note)
         layout.addWidget(net_card)
         layout.addStretch()
         self.render_phones([])
@@ -357,11 +352,20 @@ class DevicesPage:
             dialog.accept()
 
     def render_network(self, data):
-        entries = [("自动选择", "")]
-        for item in data.get("interfaces", []):
-            suffix = " · 首选" if item.get("is_default") else " · 虚拟网卡" if item.get("is_virtual") else ""
+        raw, selected = list(data.get("interfaces", [])), (data.get("selected_ip") or "")
+        clean = [
+            i for i in raw
+            if not i.get("is_virtual") and not str(i.get("ip", "")).lower().startswith("fe80:")
+        ]
+        shown = list(clean or raw)
+        if selected and all(i.get("ip") != selected for i in shown):
+            shown.extend(i for i in raw if i.get("ip") == selected)
+        pref = next((i for i in shown if i.get("is_default") and not i.get("is_virtual")), None)
+        entries = [(f"自动选择（当前 {pref['name']} · {pref['ip']}）" if pref else "自动选择", "")]
+        for item in shown:
+            suffix = " · 首选" if (pref and item is pref) else (" · 虚拟网卡" if item.get("is_virtual") else "")
             entries.append((f"{item['name']} · {item['ip']}{suffix}", item["ip"]))
-        self._fill(self.interface, entries, data.get("selected_ip") or "")
+        self._fill(self.interface, entries, selected)
 
     def render_profiles(self, data):
         self._active_profile = data.get("active_profile_id")

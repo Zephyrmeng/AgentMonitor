@@ -235,11 +235,17 @@ def configure_sender_telemetry(
 
 
 def build_public_quota_settings(core) -> dict:
+    storage_kind = (
+        core.secret_store.storage_kind()
+        if hasattr(core.secret_store, "storage_kind")
+        else "protected_file"
+    )
     return {
         **load_quota_settings(core.settings).to_public_dict(),
         "agy_cli_installed": probe_cli_installed("agy", home_dir=core.home, env=core.env),
         "codex_cli_installed": probe_cli_installed("codex", home_dir=core.home, env=core.env),
         "has_kimi_quota_key": has_kimi_quota_key(core.secret_store),
+        "kimi_key_storage": storage_kind,
     }
 
 

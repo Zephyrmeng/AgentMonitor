@@ -2,12 +2,12 @@
 from functools import partial
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from desktop_ui._agent_error_texts import ERROR_DETAILS
+from desktop_ui._agent_error_texts import ERROR_DETAILS, extract_actionable_command
 from desktop_ui.brand_icons import AgentBadgeWidget, brand_order_index, resolve_brand
 from desktop_ui.collapsible import ElidedCaptionLabel
-from desktop_ui.controls import RefreshSpinButton, StatusButton
+from desktop_ui.controls import AnimatedCopyButton, RefreshSpinButton, StatusButton
 from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AnimatedCollapsible, SlidingCapsuleNav
 from desktop_ui.theme_palette import current_palette
@@ -67,7 +67,7 @@ def _action_outcome(action: str, agent: dict) -> tuple[str | None, str, str, str
     if st == "error":
         reason = _translate_detail(agent.get("detail"))
         prefix = {"disable": "撤销未完成", "repair": "修复未完成", "enable": "启用未完成"}.get(action, "仍存在异常")
-        return None, f"⚠ {prefix}：{reason}", f"{name} {prefix}：{reason}", "error"
+        return None, f"⚠ {prefix}，请核对上方详情", f"{name} {prefix}：{reason}", "error"
     if st == "awaiting_trust":
         if action in ("enable", "repair"):
             return "已写入", "◐ 已写入配置，请前往应用内确认信任", f"已写入 {name} 配置，请在应用内确认信任", "warn"
@@ -93,6 +93,7 @@ class AgentCardWidget(SoftGlassCard):
         self._agent: dict = {}
         self._busy, self._ready = False, True
         self._flag_enabled: dict[str, bool] = {}
+        self._latched_error: tuple[str, str] | None = None
 
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 8, 16, 13)
@@ -138,9 +139,29 @@ class AgentCardWidget(SoftGlassCard):
         self.guidance_label = label("", style="muted")
         body.addWidget(self.guidance_label)
         self.error_label = label("", style="caption", mono=True)
+        self.error_label.setWordWrap(True)
+        self.error_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.error_label.setMinimumWidth(0)
         self.error_label.hide()
         body.addWidget(self.error_label)
+
+        self._fix_cmd = ""
+        self.fix_cmd_wrap = QFrame()
+        self.fix_cmd_wrap.setProperty("tile", True)
+        cmd_row = QHBoxLayout(self.fix_cmd_wrap)
+        cmd_row.setContentsMargins(10, 6, 10, 6)
+        cmd_row.setSpacing(8)
+        self.fix_cmd_label = label("", style="caption", mono=True)
+        self.fix_cmd_label.setWordWrap(True)
+        self.fix_cmd_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.copy_fix_cmd_btn = AnimatedCopyButton(
+            "复制命令", "✓ 已复制",
+            lambda: QApplication.clipboard().setText(self._fix_cmd) if self._fix_cmd else None,
+        )
+        cmd_row.addWidget(self.fix_cmd_label, stretch=1)
+        cmd_row.addWidget(self.copy_fix_cmd_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.fix_cmd_wrap.hide()
+        body.addWidget(self.fix_cmd_wrap)
 
         actions_row = QHBoxLayout()
         actions_row.setSpacing(8)
@@ -178,13 +199,19 @@ class AgentCardWidget(SoftGlassCard):
 
     def clear_action_feedback(self) -> None:
         self._feedback_timer.stop()
-        self.action_feedback.setText("")
-        self.action_feedback.hide()
-        self._action_spacer.show()
+        self.action_feedback.setText(""); self.action_feedback.hide(); self._action_spacer.show()
+
+    def latch_action_error(self, detail: object, config_path: object = None) -> None:
+        self._latched_error = (str(detail or ""), str(config_path or "")) if detail else None
+
+    def clear_latched_error(self) -> None:
+        self._latched_error = None
 
     def update_data(self, agent: dict) -> None:
         self._agent = agent
         status, meta = agent.get("status"), resolve_brand(agent.get("id"))
+        if status in ("connected_active", "connected_idle", "awaiting_trust", "not_installed"):
+            self._latched_error = None
         active = status == "connected_active"
         accent = (meta.accent_dark if current_palette().dark else meta.accent_light) if active else None
         self.set_elevated(active, accent=accent)
@@ -192,38 +219,40 @@ class AgentCardWidget(SoftGlassCard):
         self.name_label.setText(agent.get("name") or meta.display_name)
         self.form_chip.setText(meta.form_chip)
         set_pill(self.state_pill, *AGENT_STATES.get(status, ("◌ 状态待确认", "neutral")))
-        self.guidance_label.setText(_resolve_guidance(agent, meta))
+        has_latched = status != "error" and self._latched_error is not None
+        self.guidance_label.setText(
+            "启用未完成：请按下方提示完成修复后，再次点击「启用」。" if has_latched else _resolve_guidance(agent, meta)
+        )
 
-        if status == "error":
-            parts = []
-            if agent.get("detail"):
-                parts.append(_translate_detail(agent["detail"]))
-            if agent.get("config_path"):
-                parts.append(f"配置：{diagnostic_text(agent['config_path'])}")
+        err_detail = agent.get("detail") if status == "error" else (self._latched_error[0] if has_latched else "")
+        err_cfg = agent.get("config_path") if status == "error" else (self._latched_error[1] if has_latched else "")
+        if status == "error" or has_latched:
+            parts = ([_translate_detail(err_detail)] if err_detail else []) + (
+                [f"配置：{diagnostic_text(err_cfg)}"] if err_cfg else []
+            )
+            self.error_label.setStyleSheet(f"color: {current_palette().failed};")
             self.error_label.setText(" · ".join(parts))
             self.error_label.setVisible(bool(parts))
+            self._fix_cmd = extract_actionable_command(err_detail)
+            self.fix_cmd_label.setText(self._fix_cmd)
+            self.fix_cmd_wrap.setVisible(bool(self._fix_cmd))
         else:
-            self.error_label.setText("")
-            self.error_label.hide()
+            self._fix_cmd = ""
+            self.error_label.setText(""); self.error_label.hide(); self.fix_cmd_wrap.hide()
 
         if agent.get("last_signal_at"):
-            self.meta_line.setText(f"最近活动 · {time_label(agent['last_signal_at'])}")
-            self.meta_line.show()
+            self.meta_line.setText(f"最近活动 · {time_label(agent['last_signal_at'])}"); self.meta_line.show()
         else:
-            self.meta_line.setText("")
-            self.meta_line.hide()
+            self.meta_line.setText(""); self.meta_line.hide()
 
         for text, operation, flag in ACTIONS:
             btn, enabled = self.action_buttons[operation], agent.get(flag) is True
             self._flag_enabled[operation] = enabled
             btn.setAccessibleName(f"{agent['name']} · {text}")
-            primary = (operation in ("enable", "repair")) and enabled
-            danger = operation == "disable" and enabled
+            primary, danger = ((operation in ("enable", "repair")) and enabled), (operation == "disable" and enabled)
             if btn.property("primary") != primary or btn.property("danger") != danger:
-                btn.setProperty("primary", primary)
-                btn.setProperty("danger", danger)
-                btn.style().unpolish(btn)
-                btn.style().polish(btn)
+                btn.setProperty("primary", primary); btn.setProperty("danger", danger)
+                btn.style().unpolish(btn); btn.style().polish(btn)
             show_btn = enabled or operation == "check"
             if not show_btn and btn.status != "idle":
                 btn.set_status("idle")
@@ -233,10 +262,9 @@ class AgentCardWidget(SoftGlassCard):
     def set_busy(self, busy: bool, ready: bool) -> None:
         self._busy, self._ready = busy, ready
         if not ready:
-            self.clear_action_feedback()
+            self.clear_latched_error(); self.clear_action_feedback()
             for btn in self.action_buttons.values():
-                if btn.status != "idle":
-                    btn.set_status("idle")
+                if btn.status != "idle": btn.set_status("idle")
         self._apply_enabled()
 
     def _apply_enabled(self) -> None:
@@ -246,16 +274,11 @@ class AgentCardWidget(SoftGlassCard):
 
 
 def _metric_chip(caption_text: str, role: str) -> tuple[QWidget, SlidingNumber]:
-    chip = QFrame()
-    chip.setProperty("tile", True)
-    row = QHBoxLayout(chip)
-    row.setContentsMargins(10, 4, 10, 4)
-    row.setSpacing(5)
+    chip = QFrame(); chip.setProperty("tile", True)
+    row = QHBoxLayout(chip); row.setContentsMargins(10, 4, 10, 4); row.setSpacing(5)
     num = SlidingNumber(0, point_size=14, color_role=role, compact=True)
-    cap = label(caption_text, style="caption")
-    cap.setWordWrap(False)
-    row.addWidget(num)
-    row.addWidget(cap)
+    cap = label(caption_text, style="caption"); cap.setWordWrap(False)
+    row.addWidget(num); row.addWidget(cap)
     return chip, num
 
 
@@ -355,9 +378,7 @@ class AgentsPage:
             old.clear_action_feedback()
             for btn in old.action_buttons.values():
                 btn.set_status("idle")
-            old.hide()
-            old.setParent(None)
-            old.deleteLater()
+            old.hide(); old.setParent(None); old.deleteLater()
 
         running = sum(1 for a in self._agents if a.get("status") == "connected_active")
         connected = sum(1 for a in self._agents if a.get("status") in ("connected_active", "connected_idle"))
@@ -445,11 +466,17 @@ class AgentsPage:
 
         def _succeeded(data):
             updated = data if isinstance(data, dict) and data.get("id") else None
+            target_card = self._cards.get(agent_id)
+            agent_doc = updated or (target_card._agent if target_card is not None else {"id": agent_id})
+            if target_card is not None:
+                if agent_doc.get("status") == "error":
+                    target_card.latch_action_error(agent_doc.get("detail"), agent_doc.get("config_path"))
+                else:
+                    target_card.clear_latched_error()
             if updated is not None and self._agents is not None:
                 self.render([updated if item.get("id") == updated["id"] else item for item in self._agents])
             target_card = self._cards.get(agent_id)
             target_btn = target_card.action_buttons.get(action) if target_card is not None else None
-            agent_doc = updated or (target_card._agent if target_card is not None else {"id": agent_id})
             ok_label, inline_note, toast_msg, tone = _action_outcome(action, agent_doc)
             if target_btn is not None:
                 target_btn.set_status("success", ok_label) if (ok_label and target_btn.isVisible()) else target_btn.set_status("idle")

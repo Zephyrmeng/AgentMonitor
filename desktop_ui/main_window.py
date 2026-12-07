@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QSystemTrayIcon, QVBoxLayout,
 )
 
+from desktop_runtime.diagnostics import VERSION
 from desktop_ui.collapsible import make_stable_scroll_area
 from desktop_ui.controls import RefreshSpinButton
 from desktop_ui.ipc_client import CoreState, IpcClient
@@ -78,7 +79,7 @@ class MainWindow(QMainWindow):
         icon_badge.setPixmap(pulse_icon().pixmap(24, 24))
         brand_bar.addWidget(icon_badge)
         brand_bar.addWidget(label("AgentMonitor", style="brand"))
-        brand_bar.addWidget(label("桌面端 · 只读", style="chip"))
+        brand_bar.addWidget(label(f"桌面端 · 只读 · v{VERSION}", style="chip"))
         brand_bar.addStretch()
         self.header_state = AnimatedStatusPill("◌ 连接中", "neutral")
         brand_bar.addWidget(self.header_state)
@@ -132,8 +133,8 @@ class MainWindow(QMainWindow):
         QApplication.instance().styleHints().colorSchemeChanged.connect(self.update_theme)
         self.update_theme()
 
-    def show_toast(self, message: str, *, tone: str = "good") -> None:
-        if self.isVisible() and not self._quitting: self.toast.show_toast(message, tone=tone)
+    def show_toast(self, message: str, *, tone: str = "good", key: str | None = None) -> None:
+        if self.isVisible() and not self._quitting: self.toast.show_toast(message, tone=tone, key=key)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

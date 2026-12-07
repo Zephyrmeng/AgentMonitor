@@ -14,11 +14,11 @@ MODE_NAMES = {"lan": "局域网", "remote": "远程中继"}
 EVENT_NAMES = {
     "collector.heartbeat": "收到活动", "activity.confirmed": "活动状态更新",
     "run.observed": "发现运行", "run.started": "开始运行", "run.idle": "进入空闲",
-    "run.completed": "运行结束", "run.failed": "运行异常", "run.cancelled": "运行已取消",
-    "turn.started": "开始处理", "turn.ended": "处理结束", "turn.failed": "处理异常",
+    "run.completed": "运行结束", "run.failed": "失败", "run.cancelled": "运行已取消",
+    "turn.started": "开始处理", "turn.ended": "本轮已结束", "turn.failed": "处理异常",
     "tool.started": "开始使用工具", "tool.finished": "工具执行结束", "tool.failed": "工具运行异常",
-    "approval.requested": "等待确认", "approval.resolved": "已确认",
-    "reply.requested": "等待回复", "reply.received": "收到回复", "stop_failure": "停止时遇到问题",
+    "approval.requested": "待审批", "approval.resolved": "已确认",
+    "reply.requested": "待答复", "reply.received": "收到回复", "stop_failure": "停止时遇到问题",
 }
 
 
@@ -201,6 +201,12 @@ class StatusPage:
         mode = MODE_NAMES.get(raw_mode)
         set_pill(self.state, "● 监控中" if monitoring else "○ 已停止监控", "running" if monitoring else "neutral")
         set_pill(self.mode, f"↔ {mode}" if mode else "◌ 连接方式待确认", "good" if mode else "neutral")
+        want_primary, want_subtle = (not monitoring), monitoring
+        if self.toggle.property("primary") != want_primary or self.toggle.property("subtleStop") != want_subtle:
+            self.toggle.setProperty("primary", want_primary)
+            self.toggle.setProperty("subtleStop", want_subtle)
+            self.toggle.style().unpolish(self.toggle)
+            self.toggle.style().polish(self.toggle)
         if self.toggle.status != "loading":
             self.toggle.setText("停止监控" if monitoring else "开启监控")
 

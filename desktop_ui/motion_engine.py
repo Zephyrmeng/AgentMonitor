@@ -260,10 +260,13 @@ class MotionClock(QObject):
         self._channels.discard(channel); self._paused_loops.discard(channel); self._sync_timer()
 
     def _sync_timer(self) -> None:
-        if self._manual_mode or not self._channels:
-            self._timer.stop(); self._last_ts = None
-        elif not self._timer.isActive():
-            self._last_ts = time.perf_counter(); self._timer.start()
+        try:
+            if self._manual_mode or not self._channels:
+                self._timer.stop(); self._last_ts = None
+            elif not self._timer.isActive():
+                self._last_ts = time.perf_counter(); self._timer.start()
+        except RuntimeError:
+            self._last_ts = None
 
     def _on_tick(self) -> None:
         now = time.perf_counter()

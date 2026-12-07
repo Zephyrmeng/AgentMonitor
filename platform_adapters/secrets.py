@@ -82,6 +82,9 @@ class SecretStore:
         from ._keychain import can_persist_in_keychain
         return can_persist_in_keychain()
 
+    def storage_kind(self) -> str:
+        return "keychain" if self._can_persist_in_keychain() else "protected_file"
+
     def _read(self, fd, filename, *, decode=True):
         if os.name == "nt":
             from ._windows import dpapi, read_private_file

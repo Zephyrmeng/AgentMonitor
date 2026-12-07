@@ -35,18 +35,18 @@ __all__ = [
 
 def _font_family() -> str:
     if sys.platform == "darwin":
-        return '"PingFang SC", "SF Pro Text", "Helvetica Neue", sans-serif'
+        return '"PingFang SC", "Helvetica Neue"'
     if sys.platform == "win32":
-        return '"Microsoft YaHei UI", "Segoe UI", sans-serif'
-    return '"Noto Sans CJK SC", "Inter", sans-serif'
+        return '"Microsoft YaHei UI", "Segoe UI"'
+    return '"Noto Sans CJK SC", "DejaVu Sans"'
 
 
 def _mono_family() -> str:
     if sys.platform == "darwin":
-        return '"SF Mono", "Menlo", monospace'
+        return '"Menlo", "Monaco"'
     if sys.platform == "win32":
-        return '"Cascadia Mono", "Consolas", monospace'
-    return '"JetBrains Mono", "DejaVu Sans Mono", monospace'
+        return '"Cascadia Mono", "Consolas"'
+    return '"JetBrains Mono", "DejaVu Sans Mono"'
 
 
 def _build_stylesheet(p: SoftGlassPalette, surface_solid: str) -> str:
@@ -249,6 +249,17 @@ def _build_stylesheet(p: SoftGlassPalette, surface_solid: str) -> str:
         }}
         QPushButton[danger="true"]:hover {{
             background: {p.failed_hover};
+        }}
+        QPushButton[subtleStop="true"] {{
+            background: {p.control_fill};
+            color: {p.text_secondary};
+            border: 1px solid {p.card_border};
+            font-weight: 600;
+        }}
+        QPushButton[subtleStop="true"]:hover {{
+            background: {p.failed_soft};
+            color: {p.failed};
+            border: 1px solid {p.failed};
         }}
         QPushButton[copied="true"] {{
             background: {p.ended_soft};
