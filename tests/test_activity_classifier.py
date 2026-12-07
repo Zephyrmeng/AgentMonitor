@@ -63,6 +63,13 @@ def test_apply_patch_strips_headers_paths_and_diff_body():
     kind2, detail2 = classify_tool_activity("apply_patch", {"patch": patch})
     assert (kind2, detail2) == ("editing", "编辑 outbox.py")
 
+    # Official Codex apply_patch payload nests the patch body under "command".
+    kind3, detail3 = classify_tool_activity("apply_patch", {"command": patch})
+    assert (kind3, detail3) == ("editing", "编辑 outbox.py")
+
+    # ZCode PascalCase ApplyPatch normalizes to applypatch.
+    assert classify_tool_activity("ApplyPatch", {"command": patch}) == ("editing", "编辑 outbox.py")
+
     unified = "--- a/collector/sender.py\n+++ b/collector/sender.py\n@@ -1 +1 @@\n-a\n+b\n"
     assert classify_tool_activity("apply_patch", unified) == ("editing", "编辑 sender.py")
 
@@ -190,3 +197,57 @@ def test_editing_file_named_with_credential_or_jwt_returns_none_detail():
         "read_file",
         {"file_path": "/tmp/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig.txt"},
     ) == ("reading", None)
+
+
+@pytest.mark.parametrize(
+    "tool_name,tool_input,expected",
+    [
+        # MCP double-underscore splitting across Codex / Claude Code / others
+        ("mcp__filesystem__read_file", {"path": "/Users/alice/app/main.py"}, ("reading", "阅读 main.py")),
+        ("mcp__plugin_git_repo__edit_file", {"file_path": "/Users/alice/app/config.py"}, ("editing", "编辑 config.py")),
+        ("mcp__github__search_code", {"query": "secret"}, ("searching", "检索代码")),
+        ("mcp__custom__unknown_op", {"secret": "sk-1234567890abcdef1234"}, ("executing", "调用 MCP 工具")),
+        # Antigravity official tools
+        ("manage_subagents", {}, ("delegating", "委派子任务")),
+        ("post_message", {"text": "hello"}, ("delegating", "委派子任务")),
+        ("read_board", {}, ("delegating", "委派子任务")),
+        ("swarm_wait", {"since": 1}, ("delegating", "委派子任务")),
+        ("manage_task", {"Action": "status"}, ("executing", "管理后台任务")),
+        ("schedule", {"DurationSeconds": 60}, ("executing", "安排定时任务")),
+        ("call_mcp_tool", {"ServerName": "fs", "ToolName": "read_file", "Arguments": {"path": "/tmp/a.py"}}, ("reading", "阅读 a.py")),
+        ("call_mcp_tool", {"ServerName": "internal", "ToolName": "custom_rpc"}, ("executing", "调用 MCP 工具")),
+        # Codex view_image & multi-agent tools
+        ("view_image", {"path": "/Users/alice/screen.png"}, ("reading", "阅读 screen.png")),
+        ("wait_agent", {}, ("delegating", "委派子任务")),
+        ("send_input", {}, ("delegating", "委派子任务")),
+        ("followup_task", {}, ("delegating", "委派子任务")),
+        ("resume_agent", {}, ("delegating", "委派子任务")),
+        ("close_agent", {}, ("delegating", "委派子任务")),
+        ("stop_agent", {}, ("delegating", "委派子任务")),
+        ("interrupt_agent", {}, ("delegating", "委派子任务")),
+        ("list_agents", {}, ("delegating", "委派子任务")),
+        # Claude Code PascalCase & built-in tools
+        ("EnterPlanMode", {}, ("thinking", "更新计划")),
+        ("ExitPlanMode", {}, ("thinking", "更新计划")),
+        ("TaskCreate", {}, ("thinking", "更新计划")),
+        ("TaskGet", {}, ("thinking", "更新计划")),
+        ("TaskList", {}, ("thinking", "更新计划")),
+        ("TaskUpdate", {}, ("thinking", "更新计划")),
+        ("PowerShell", {"command": "pytest tests/ -q"}, ("testing", "运行 pytest")),
+        ("Monitor", {"command": "git status"}, ("executing", "执行 git status")),
+        ("REPL", {}, ("executing", None)),
+        ("LSP", {}, ("searching", "检索代码")),
+        ("SendMessage", {}, ("delegating", "委派子任务")),
+        ("Workflow", {}, ("delegating", "委派子任务")),
+        # Kimi Code / WorkBuddy / Qwen Code tools
+        ("ReadMediaFile", {"path": "/Users/alice/demo.png"}, ("reading", "阅读 demo.png")),
+        ("FetchURL", {"url": "https://example.com"}, ("browsing", "获取网页")),
+        ("TodoList", {}, ("thinking", "更新计划")),
+        ("AgentSwarm", {}, ("delegating", "委派子任务")),
+        ("replace_in_file", {"file_path": "/tmp/app.ts"}, ("editing", "编辑 app.ts")),
+        ("list_directory", {}, ("searching", "查看目录")),
+        ("create_sub_session", {}, ("delegating", "委派子任务")),
+    ],
+)
+def test_seven_agent_tools_and_mcp_classification(tool_name, tool_input, expected):
+    assert classify_tool_activity(tool_name, tool_input) == expected

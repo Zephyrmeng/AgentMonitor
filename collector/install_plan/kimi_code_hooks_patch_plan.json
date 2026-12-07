@@ -1,0 +1,31 @@
+{
+  "operation": "merge_kimi_code_config_toml_hooks",
+  "format": "toml_array_of_tables",
+  "target": "~/.kimi-code/config.toml",
+  "source": "kimi_code",
+  "marker": "collector/hook_cli.py",
+  "events": [
+    "SessionStart",
+    "TurnStarted",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionResult",
+    "Stop",
+    "StopFailure",
+    "Interrupt",
+    "SessionEnd"
+  ],
+  "allowed_keys": [
+    "event",
+    "command",
+    "timeout",
+    "matcher"
+  ],
+  "entry_template": {
+    "command": "@KIMI_CODE_OBSERVER@",
+    "timeout": 2
+  },
+  "notes": "仅注册 V1 严格只读 [[hooks]]（exit 0 + {}，timeout=2s），严守 TOML .strict() 仅写 event/command/timeout 三键并省略 matcher（绝不写 matcher = \"*\"，因其为非法 JS 正则），保留全部注释与 [providers]/[models] 等既有配置，遵循 KIMI_CODE_HOME > ~/.kimi-code。"
+}

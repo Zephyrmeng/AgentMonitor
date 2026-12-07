@@ -1,4 +1,4 @@
-"""Hook formats and trust verification for the supported local agents."""
+"""Hook formats and trust verification for all 8 supported local agents."""
 import base64
 import hashlib
 import json
@@ -9,19 +9,77 @@ import shlex
 import shutil
 import stat
 
+from ._agent_hooks_extended import (
+    codex_managed_hooks_only,
+    normalize_codex_handler_for_hash,
+    zcode_process_handler,
+)
+from ._agent_hooks_toml import KIMI_EVENTS, format_kimi_hook_entry
 from .profiles import _json_object
 
 _AG_GROUP = "agent_monitor_desktop"
-_CLAUDE_MATCHERS = {"PreToolUse", "PostToolUse", "PermissionRequest"}
+_CLAUDE_MATCHERS = frozenset({
+    "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
+    "PermissionDenied", "Notification", "Elicitation", "ElicitationResult",
+})
+_WORKBUDDY_MATCHERS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"})
+_ZCODE_MATCHERS = frozenset({"PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure"})
+_QWEN_MATCHERS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied"})
+_QODER_MATCHERS = frozenset({
+    "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied", "Notification",
+})
+
 _EVENTS = {
-    "claude": ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
-               "PermissionRequest", "Stop", "SubagentStart", "SubagentStop"),
-    "codex": ("SessionStart", "UserPromptSubmit", "PermissionRequest", "PreToolUse", "PostToolUse",
-              "Stop", "SubagentStart", "SubagentStop"),
+    "claude": (
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "PermissionDenied", "Notification", "Elicitation", "ElicitationResult",
+        "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd",
+    ),
+    "codex": (
+        "SessionStart", "SessionEnd", "UserPromptSubmit", "PermissionRequest", "PreToolUse",
+        "PostToolUse", "Stop", "Interrupt", "SubagentStart", "SubagentStop",
+    ),
     "antigravity": ("SessionStart", "PreInvocation", "PostInvocation", "PostToolUse", "Stop"),
+    "workbuddy": (
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "Stop", "StopFailure", "SubagentStart", "SubagentStop",
+    ),
+    "kimi_code": KIMI_EVENTS,
+    "zcode": (
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest",
+        "PostToolUse", "PostToolUseFailure", "Stop",
+    ),
+    "qwen_code": (
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "PermissionDenied", "Stop", "StopFailure",
+        "SubagentStart", "SubagentStop", "SessionEnd",
+    ),
+    "qoder": (
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "PermissionDenied", "Notification", "Stop", "StopFailure",
+        "SubagentStart", "SubagentStop", "SessionEnd",
+    ),
 }
-NAMES = {"claude": "Claude Code", "codex": "Codex CLI / Desktop", "antigravity": "Antigravity"}
-SOURCES = {"claude": "claude_code", "codex": "codex", "antigravity": "antigravity"}
+NAMES = {
+    "claude": "Claude Code",
+    "codex": "Codex CLI / Desktop",
+    "antigravity": "Antigravity",
+    "workbuddy": "WorkBuddy",
+    "kimi_code": "Kimi Code",
+    "zcode": "ZCode",
+    "qwen_code": "Qwen Code",
+    "qoder": "Qoder",
+}
+SOURCES = {
+    "claude": "claude_code",
+    "codex": "codex",
+    "antigravity": "antigravity",
+    "workbuddy": "workbuddy",
+    "kimi_code": "kimi_code",
+    "zcode": "zcode",
+    "qwen_code": "qwen_code",
+    "qoder": "qoder",
+}
 
 
 class HookConflict(ValueError):
@@ -57,21 +115,47 @@ def config_dir(home, value, default, env):
     return (home / value).resolve()
 
 
-def known_apps(agent, home, env, platform):
+def known_apps(agent, home, env, platform, *, app_roots=None):
     if platform == "darwin":
-        name = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}[agent]
-        return any((root / f"{name}.app").is_dir()
-                   for root in (Path("/Applications"), home / "Applications"))
+        app_names = {
+            "claude": ("Claude",),
+            "codex": ("Codex",),
+            "antigravity": ("Antigravity",),
+            "workbuddy": ("WorkBuddy",),
+            "kimi_code": ("Kimi Code",),
+            "zcode": ("ZCode", "ZCode Preview"),
+            "qwen_code": ("Qwen Code Desktop", "Qwen Code"),
+            "qoder": ("Qoder", "Qoder CN"),
+        }.get(agent, ())
+        roots = app_roots if app_roots is not None else (Path("/Applications"), home / "Applications")
+        return any(
+            (root / f"{name}.app").is_dir()
+            for root in roots
+            for name in app_names
+        )
     if platform == "win32":
         root = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        prog = Path(env.get("ProgramFiles", "C:/Program Files"))
         if agent == "codex":
-            return ((root / "Programs/Codex/Codex.exe").is_file()
-                    or any((root / "Packages").glob("OpenAI.Codex_*")))
+            return (root / "Programs/Codex/Codex.exe").is_file() or any((root / "Packages").glob("OpenAI.Codex_*"))
         if agent == "claude":
-            return (home / ".local/bin/claude.exe").is_file()
-        return any((path / "Antigravity.exe").is_file() for path in (
-            root / "Programs/Antigravity", Path(env.get("ProgramFiles", "C:/Program Files")) / "Antigravity"
-        ))
+            return (home / ".local/bin/claude.exe").is_file() or (root / "AnthropicClaude/claude.exe").is_file()
+        if agent == "antigravity":
+            return any((p / "Antigravity.exe").is_file() for p in (root / "Programs/Antigravity", prog / "Antigravity"))
+        if agent == "workbuddy":
+            return (root / "Programs/WorkBuddy/WorkBuddy.exe").is_file()
+        if agent == "kimi_code":
+            return (root / "Programs/Kimi Code/Kimi Code.exe").is_file() or (home / ".local/bin/kimi.exe").is_file()
+        if agent == "zcode":
+            return (root / "Programs/ZCode/ZCode.exe").is_file() or (home / ".local/bin/zcode.exe").is_file()
+        if agent == "qwen_code":
+            return (root / "Programs/Qwen Code Desktop/Qwen Code Desktop.exe").is_file()
+        if agent == "qoder":
+            return (
+                (root / "Programs/Qoder/Qoder.exe").is_file()
+                or (prog / "Qoder/Qoder.exe").is_file()
+                or (root / "Programs/Qoder CN/Qoder CN.exe").is_file()
+            )
     return False
 
 
@@ -84,7 +168,6 @@ def helper_args(executable, env):
         raise ValueError("Provide the packaged hook helper executable.")
     exe = command[0]
     if not Path(exe).is_absolute():
-        # Accept the conventional executable plus flag without shell parsing paths containing spaces.
         if len(command) == 1 and exe.endswith(" --hook-helper") and not Path(exe).is_file():
             exe = exe.removesuffix(" --hook-helper")
             command.append("--hook-helper")
@@ -108,7 +191,7 @@ def hook_command(args, state_file, source, platform, env=None):
     args = [*args, "--source", source, "--state", str(state_file)]
     if platform != "win32":
         return shlex.join(args) + " 2>/dev/null || printf '{}\\n'"
-    # The outer shell only sees Base64. PowerShell forwards the UTF-8 hook JSON to the native helper.
+
     def quote(value):
         escaped = re.sub(r"['‘’‚‛]", lambda match: match[0] * 2, value)
         return "'" + escaped + "'"
@@ -130,16 +213,44 @@ def hook_command(args, state_file, source, platform, env=None):
     return f'"{ps}" -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand {encoded}'
 
 
-def expected_groups(agent, command):
+def expected_groups(agent, command, *, helper=None, state_file=None):
+    if agent == "kimi_code":
+        return {event: format_kimi_hook_entry(event, command, timeout=2) for event in _EVENTS[agent]}
+    if agent == "zcode":
+        if isinstance(command, dict):
+            handler = dict(command)
+        elif helper is not None and state_file is not None:
+            handler = zcode_process_handler(helper, state_file)
+        else:
+            argv = json.loads(command)
+            handler = {
+                "type": "process", "command": argv[0], "args": argv[1:],
+                "enabled": True, "timeoutMs": 2000, "onError": "allow",
+            }
+        return {
+            event: {"hooks": [handler], **({"matcher": "*"} if event in _ZCODE_MATCHERS else {})}
+            for event in _EVENTS[agent]
+        }
     handler = {"type": "command", "command": command, "timeout": 2}
+    if agent == "claude":
+        handler["onFailure"] = "continue"
     if agent == "antigravity":
         group = {"enabled": True}
         for event in _EVENTS[agent]:
-            group[event] = ([{"matcher": "*", "hooks": [handler]}] if event == "PostToolUse"
-                            else [handler])
+            group[event] = (
+                [{"matcher": "*", "hooks": [handler]}] if event in ("PreToolUse", "PostToolUse") else [handler]
+            )
         return {_AG_GROUP: group}
-    return {event: {"hooks": [handler], **({"matcher": "*"} if
-            agent == "claude" and event in _CLAUDE_MATCHERS else {})} for event in _EVENTS[agent]}
+    matcher_set = {
+        "claude": _CLAUDE_MATCHERS,
+        "workbuddy": _WORKBUDDY_MATCHERS,
+        "qwen_code": _QWEN_MATCHERS,
+        "qoder": _QODER_MATCHERS,
+    }.get(agent, frozenset())
+    return {
+        event: {"hooks": [handler], **({"matcher": "*"} if event in matcher_set else {})}
+        for event in _EVENTS[agent]
+    }
 
 
 def hook_groups(doc, agent):
@@ -147,10 +258,22 @@ def hook_groups(doc, agent):
         raise HookConflict("Hook configuration is not a JSON object.")
     if agent == "antigravity":
         return doc
+    if agent == "zcode":
+        hooks = doc.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            raise HookConflict("ZCode hooks configuration has an unexpected structure.")
+        events = hooks.setdefault("events", {})
+        if not isinstance(events, dict) or any(
+            event in events and (not isinstance(events[event], list)
+                                 or any(not isinstance(group, dict) for group in events[event]))
+            for event in _EVENTS[agent]
+        ):
+            raise HookConflict("ZCode hooks.events configuration has an unexpected structure.")
+        return events
     hooks = doc.setdefault("hooks", {})
     if not isinstance(hooks, dict) or any(
-        event in hooks and (not isinstance(hooks[event], list) or
-                            any(not isinstance(group, dict) for group in hooks[event]))
+        event in hooks and (not isinstance(hooks[event], list)
+                            or any(not isinstance(group, dict) for group in hooks[event]))
         for event in _EVENTS[agent]
     ):
         raise HookConflict("Hook configuration has an unexpected event structure.")
@@ -163,38 +286,41 @@ def codex_key(path, event, index):
 
 
 def codex_trust_hash(event, group):
-    # Codex hashes sorted JSON for the normalized, TOML-compatible handler.
-    event_key = codex_key("", event, 0).split(":")[1]
-    declaration = {"event_name": event_key, "hooks": [{**group["hooks"][0], "async": False}]}
+    """Hash sorted JSON matching codex-rs NormalizedHookIdentity (timeout/matcher/async normalized)."""
+    declaration = normalize_codex_handler_for_hash(event, group)
     data = json.dumps(declaration, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return "sha256:" + digest(data.encode())
 
 
-def codex_state(path):
+def codex_state(path, *, platform=None, env=None):
     config = path.with_name("config.toml")
+    managed_only = codex_managed_hooks_only(platform or "test", env or {})
     if not plain_file(config):
-        return {}, False
+        return {}, managed_only
     try:
         import tomllib
     except ImportError:
-        # Python 3.10 can still install hooks and use signal-based onboarding.
-        return {}, False
+        return {}, managed_only
     with config.open("rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise HookConflict("Codex configuration exceeds the supported size.")
-    document = tomllib.loads(raw.decode("utf-8"))
+    document = tomllib.loads(raw.decode("utf-8-sig"))
     hooks = document.get("hooks", {})
-    states = hooks.get("state", {})
+    states = hooks.get("state", {}) if isinstance(hooks, dict) else {}
     if not isinstance(states, dict) or any(not isinstance(state, dict) for state in states.values()):
         raise HookConflict("Codex hook trust settings have an unexpected structure.")
     features = document.get("features", {})
-    disabled = features.get("codex_hooks", features.get("hooks")) is False or hooks.get("enabled") is False
+    if not isinstance(features, dict):
+        features = {}
+    # Primary key is [features].hooks; fall back to legacy codex_hooks alias only when hooks is unset.
+    hooks_flag = features["hooks"] if "hooks" in features else features.get("codex_hooks")
+    disabled = (hooks_flag is False) or managed_only
     return states, disabled
 
 
-def trusted(path, slots):
-    states, disabled = codex_state(path)
+def trusted(path, slots, *, platform=None, env=None):
+    states, disabled = codex_state(path, platform=platform, env=env)
     if disabled or any(states.get(codex_key(path, event, entry["index"]), {}).get("enabled") is False
                        for event, entry in slots.items()):
         raise HookConflict("Agent Monitor hooks are disabled in Codex. Enable them in Codex Hooks settings.")
@@ -202,12 +328,19 @@ def trusted(path, slots):
                == codex_trust_hash(event, entry["group"]) for event, entry in slots.items())
 
 
-def read_document(path):
+def read_raw_file(path):
     if not plain_file(path):
-        return None, {}
+        return None
     with path.open("rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
-    # Parse the bytes captured for the compare-before-write check.
     if len(raw) > 1024 * 1024:
         raise HookConflict("Hook configuration exceeds the supported size.")
-    return raw, json.loads(raw, object_pairs_hook=_json_object)
+    return raw
+
+
+def read_document(path):
+    raw = read_raw_file(path)
+    if raw is None:
+        return None, {}
+    # Decode with utf-8-sig to tolerate Windows UTF-8 BOM while preserving raw bytes for compare-before-write.
+    return raw, json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_json_object)

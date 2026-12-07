@@ -13,7 +13,11 @@ from .profiles import _read_json, current_core_lease, read_runtime_state, routin
 _MAX_BODY = 1024 * 1024
 _LOCK_TIMEOUT_SECONDS = 0.35
 _OUTBOX_TIMEOUT_SECONDS = 0.15
-_SOURCES = ("codex", "codex_cli", "codex_desktop", "claude", "claude_code", "antigravity")
+_SOURCES = (
+    "codex", "codex_cli", "codex_desktop", "claude", "claude_code", "antigravity",
+    "workbuddy", "kimi", "kimi_code", "zcode", "qwen", "qwen_code", "qcode",
+    "qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn",
+)
 
 
 class _Arguments(ArgumentParser):

@@ -9,18 +9,25 @@ from pathlib import Path
 import re
 import stat
 import time
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 fallback
+    tomllib = None  # type: ignore[assignment]
 
 _DEFAULT_TAIL_BYTES = 262144
 _DEFAULT_TIME_BUDGET = 0.15
 _MAX_SCAN_DEPTH = 8
+_MAX_CONFIG_BYTES = 65536
 _MAX_COUNT = 9223372036854775807
 _RECENT_LOOKBACK_SECONDS = 7 * 86400
 _MINUTE_CUTOFF_5H_VS_7D = 1440  # <= 24h maps to 5h slot; > 24h maps to 7d slot
 _ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$")
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+_SQLITE_HOME_LINE_RE = re.compile(r'^\s*sqlite_home\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|\'([^\']*)\')\s*(?:#.*)?$')
 
 
-def _resolve_codex_dir(explicit) -> Path | None:
+def resolve_codex_dir(explicit=None) -> Path | None:
+    """Resolve Codex home directory: explicit > AGENT_MONITOR_CODEX_DIR > CODEX_HOME > ~/.codex."""
     if explicit is not None:
         raw = str(explicit).strip()
         return Path(raw).expanduser() if raw else None
@@ -28,7 +35,76 @@ def _resolve_codex_dir(explicit) -> Path | None:
     if env_val is not None:
         raw = env_val.strip()
         return Path(raw).expanduser() if raw else None
+    codex_home = os.environ.get("CODEX_HOME")
+    if isinstance(codex_home, str) and codex_home.strip():
+        return Path(codex_home.strip()).expanduser()
     return Path.home() / ".codex"
+
+
+_resolve_codex_dir = resolve_codex_dir
+
+
+def _read_config_sqlite_home(codex_dir: Path) -> str | None:
+    try:
+        if not codex_dir.is_dir() or codex_dir.is_symlink():
+            return None
+        cfg = codex_dir / "config.toml"
+        if cfg.is_symlink() or not cfg.exists():
+            return None
+        resolved = cfg.resolve(strict=True)
+        if not resolved.is_relative_to(codex_dir.resolve(strict=True)):
+            return None
+        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except (OSError, ValueError):
+        return None
+    fh = None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or not (0 < st.st_size <= _MAX_CONFIG_BYTES):
+            return None
+        fh = os.fdopen(fd, "rb")
+        with fh:
+            text = fh.read(_MAX_CONFIG_BYTES).decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if fh is None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if tomllib is not None:
+        try:
+            val = tomllib.loads(text).get("sqlite_home")
+            return val.strip() if isinstance(val, str) and val.strip() else None
+        except Exception:
+            return None
+    for line in text.splitlines():
+        if line.strip().startswith("["):
+            break
+        match = _SQLITE_HOME_LINE_RE.match(line)
+        if match:
+            val = match.group(1) if match.group(1) is not None else match.group(2)
+            return val.strip() if val and val.strip() else None
+    return None
+
+
+def resolve_codex_sqlite_dir(explicit=None, *, codex_dir=None) -> Path | None:
+    """Resolve Codex SQLite state directory: explicit > CODEX_SQLITE_HOME > config.toml > codex_dir."""
+    if explicit is not None:
+        raw = str(explicit).strip()
+        return Path(raw).expanduser() if raw else None
+    sqlite_env = os.environ.get("CODEX_SQLITE_HOME")
+    if isinstance(sqlite_env, str) and sqlite_env.strip():
+        return Path(sqlite_env.strip()).expanduser()
+    base = resolve_codex_dir(codex_dir)
+    if base is None:
+        return None
+    cfg_val = _read_config_sqlite_home(base)
+    if cfg_val:
+        candidate = Path(cfg_val).expanduser()
+        return candidate if candidate.is_absolute() else (base / candidate)
+    return base
 
 
 def _parse_datetime(value) -> datetime | None:
@@ -50,9 +126,8 @@ def _parse_datetime(value) -> datetime | None:
         text = value.strip()
         if not text or not _ISO_TS_RE.fullmatch(text):
             return None
-        # Python 3.10 datetime.fromisoformat requires exactly 0, 3, or 6 fractional digits and no trailing Z.
-        norm = text[:-1] + "+00:00" if text.endswith("Z") else text
-        norm = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), norm)
+        norm = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"),
+                      text[:-1] + "+00:00" if text.endswith("Z") else text)
         try:
             dt = datetime.fromisoformat(norm)
             return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
@@ -63,15 +138,11 @@ def _parse_datetime(value) -> datetime | None:
 
 def _format_utc(dt: datetime) -> str | None:
     utc = dt.astimezone(timezone.utc).replace(microsecond=0)
-    if not (1 <= utc.year <= 9999):
-        return None
-    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc.strftime("%Y-%m-%dT%H:%M:%SZ") if 1 <= utc.year <= 9999 else None
 
 
 def _nonneg_int(value) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    if value < 0:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return min(value, _MAX_COUNT)
 
@@ -79,17 +150,12 @@ def _nonneg_int(value) -> int | None:
 def _extract_usage_tuple(raw) -> tuple[int, int, int, int] | None:
     if not isinstance(raw, dict):
         return None
-    inp = _nonneg_int(raw.get("input_tokens"))
-    out = _nonneg_int(raw.get("output_tokens"))
-    cached = _nonneg_int(raw.get("cached_input_tokens"))
-    total = _nonneg_int(raw.get("total_tokens"))
+    inp, out = _nonneg_int(raw.get("input_tokens")), _nonneg_int(raw.get("output_tokens"))
+    cached, total = _nonneg_int(raw.get("cached_input_tokens")), _nonneg_int(raw.get("total_tokens"))
     if inp is None and out is None and cached is None and total is None:
         return None
-    inp_v = inp or 0
-    cached_v = cached or 0
-    out_v = out or 0
-    total_v = total if total is not None else min(inp_v + out_v, _MAX_COUNT)
-    return inp_v, cached_v, out_v, total_v
+    inp_v, cached_v, out_v = inp or 0, cached or 0, out or 0
+    return inp_v, cached_v, out_v, total if total is not None else min(inp_v + out_v, _MAX_COUNT)
 
 
 def _normalize_pct(value) -> int | float | None:
@@ -419,21 +485,16 @@ def probe_codex_usage(
 
     if best_rl is None and not has_today_tokens:
         return None
-
     w5_pct, w5_reset, w7_pct, w7_reset = best_rl if best_rl is not None else (None, None, None, None)
     return {
         "captured_at": captured_at,
-        "sources": [
-            {
-                "source": "codex_cli",
-                "window_5h_used_pct": w5_pct,
-                "window_5h_reset_at": w5_reset,
-                "window_7d_used_pct": w7_pct,
-                "window_7d_reset_at": w7_reset,
-                "today_total_tokens": today_total if has_today_tokens else None,
-                "today_input_tokens": today_input if has_today_tokens else None,
-                "today_output_tokens": today_output if has_today_tokens else None,
-                "today_cached_input_tokens": today_cached if has_today_tokens else None,
-            }
-        ],
+        "sources": [{
+            "source": "codex_cli",
+            "window_5h_used_pct": w5_pct, "window_5h_reset_at": w5_reset,
+            "window_7d_used_pct": w7_pct, "window_7d_reset_at": w7_reset,
+            "today_total_tokens": today_total if has_today_tokens else None,
+            "today_input_tokens": today_input if has_today_tokens else None,
+            "today_output_tokens": today_output if has_today_tokens else None,
+            "today_cached_input_tokens": today_cached if has_today_tokens else None,
+        }],
     }

@@ -37,13 +37,15 @@ def codex(q, name, source="codex_cli", **data):
 
 
 @pytest.mark.parametrize(("hook", "extra", "kind"), [
-    ("SessionStart", {}, "run.started"), ("UserPromptSubmit", {}, "turn.started"),
+    ("SessionStart", {}, "run.started"), ("SessionEnd", {}, "run.completed"),
+    ("UserPromptSubmit", {}, "turn.started"),
     ("PreToolUse", {"tool_name": "any"}, "tool.started"),
     ("PreToolUse", {"tool_name": "request_user_input"}, "reply.requested"),
     ("PreToolUse", {"tool_name": "request_user_input_async"}, "reply.requested"),
     ("PostToolUse", {}, "tool.finished"),
     ("PermissionRequest", {}, "approval.requested"), ("Stop", {}, "turn.ended"),
-    ("StopFailure", {}, "stop_failure"), ("SubagentStart", {"agent_id": "child"}, "run.started"),
+    ("StopFailure", {}, "stop_failure"), ("Interrupt", {}, "run.cancelled"),
+    ("SubagentStart", {"agent_id": "child"}, "run.started"),
     ("SubagentStop", {"agent_id": "child"}, "turn.ended"),
 ])
 def test_codex_hook_boundary(hook, extra, kind):
@@ -91,7 +93,7 @@ def test_antigravity_protojson_turns_across_processes(tmp_path):
                  "PreInvocation", "Stop", "PreInvocation"):
         record = dict(hookEventName=hook, conversationId=PRIVATE, cwd=PRIVATE if not events else "/changed",
                       lastUserInput=PRIVATE, toolCall={"name": "ask_question", "args": {"command": PRIVATE}},
-                      fullyIdle=False)
+                      fullyIdle=True)
         with Outbox(db) as q:
             events.append(antigravity_hook.observe(record, redactor, q))
     assert [e["event_type"] for e in events] == ["run.started", "turn.started", "tool.started",

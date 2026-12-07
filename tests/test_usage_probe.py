@@ -311,3 +311,30 @@ def test_parse_datetime_supports_arbitrary_fractional_digits_for_py310(frac):
     assert dt is not None
     assert dt.microsecond == int(frac[:6].ljust(6, "0"))
     assert dt.utcoffset().total_seconds() == 0
+
+
+def test_resolve_codex_home_and_sqlite_home_env_and_config(tmp_path, monkeypatch):
+    codex_home = tmp_path / "custom-codex"
+    sqlite_home = tmp_path / "custom-sqlite"
+    cfg_sqlite = tmp_path / "cfg-sqlite"
+    (codex_home / "sessions").mkdir(parents=True)
+    (codex_home / "sessions" / "s1.jsonl").write_text(
+        _token_event("2026-12-05T14:00:00Z", total=_usage(100, 20, 30, 130)) + "\n",
+        encoding="utf-8",
+    )
+    (codex_home / "config.toml").write_text(f'sqlite_home = "{cfg_sqlite}"\n', encoding="utf-8")
+
+    monkeypatch.delenv("AGENT_MONITOR_CODEX_DIR", raising=False)
+    monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    assert usage_probe.resolve_codex_dir() == codex_home
+    assert usage_probe.resolve_codex_sqlite_dir() == cfg_sqlite
+    res = probe_codex_usage(now="2026-12-05T15:00:00Z")
+    assert res is not None and res["sources"][0]["today_total_tokens"] == 130
+
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(sqlite_home))
+    assert usage_probe.resolve_codex_sqlite_dir() == sqlite_home
+
+    monkeypatch.setenv("AGENT_MONITOR_CODEX_DIR", "")
+    assert usage_probe.resolve_codex_dir() is None

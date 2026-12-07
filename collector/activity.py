@@ -23,37 +23,60 @@ _SAFE_CMD_NAME_RE = re.compile(r"^[a-z][a-z0-9._+-]{0,23}$")
 _SENSITIVE_NAME_RE = re.compile(r"(?:secret|token|passwd|password|apikey|api_key|credential|private_key)", re.I)
 
 _EDIT_TOOLS = frozenset({
-    "apply_patch", "edit_file", "write_file", "write", "edit", "multiedit", "multi_edit",
-    "replace_file_content", "multi_replace_file_content", "write_to_file", "notebookedit",
-    "notebook_edit", "create_file", "delete_file", "patch_file", "str_replace_editor",
+    "apply_patch", "applypatch", "edit_file", "write_file", "write", "edit", "multiedit", "multi_edit",
+    "replace_file_content", "multi_replace_file_content", "replace_in_file", "replace",
+    "write_to_file", "notebookedit", "notebook_edit", "create_file", "delete_file",
+    "patch_file", "str_replace_editor",
 })
 _EXEC_TOOLS = frozenset({
     "exec_command", "run_command", "bash", "shell", "shell_command", "terminal",
     "execute_command", "run_shell_command", "command_status", "write_stdin",
+    "powershell", "monitor", "repl", "exec",
 })
 _READ_TOOLS = frozenset({
     "read_file", "read", "view_file", "view_file_outline", "view_code_item",
-    "cat_file", "open_file", "inspect_file",
+    "cat_file", "open_file", "inspect_file", "view_image", "read_resource",
+    "read_mcp_resource", "readmcpresourcetool", "readmediafile", "read_media_file",
+    "zoom_image", "display_image",
 })
 _SEARCH_TOOLS = frozenset({
     "grep", "grep_search", "ripgrep", "rg", "find", "find_by_name", "glob",
-    "list_dir", "ls", "search_files", "search_code", "codebase_search", "file_search",
+    "list_dir", "ls", "list_directory", "list_files", "search_files", "search_file",
+    "search_code", "search_content", "search_file_content", "codebase_search",
+    "file_search", "lsp", "tool_search", "toolsearch", "search_marketplace",
+    "list_resources", "list_mcp_resources", "list_mcp_resource_templates",
+    "listmcpresourcestool",
 })
 _BROWSE_TOOLS = frozenset({
-    "search_web", "web_search", "websearch", "webfetch", "web_fetch", "fetch_url",
+    "search_web", "web_search", "websearch", "webfetch", "web_fetch", "fetch_url", "fetchurl",
     "read_url_content", "browser", "open_browser_url", "browser_subagent", "playwright", "chrome",
 })
 _DELEGATE_TOOLS = frozenset({
-    "invoke_subagent", "define_subagent", "agent", "task", "swarm", "dispatch_agent",
-    "spawn_agent", "send_message", "delegate", "oil_delegate", "run_workflow",
+    "invoke_subagent", "define_subagent", "manage_subagents", "agent", "task", "swarm",
+    "agentswarm", "dispatch_agent", "spawn_agent", "send_message", "sendmessage",
+    "delegate", "oil_delegate", "run_workflow", "workflow", "post_message", "read_board",
+    "swarm_wait", "wait_agent", "send_input", "followup_task", "resume_agent",
+    "close_agent", "stop_agent", "interrupt_agent", "list_agents", "listagents",
+    "subagenthandback", "team_create", "team_delete", "create_sub_session",
 })
 _THINK_TOOLS = frozenset({
     "think", "thinking", "sequential_thinking", "sequentialthinking", "plan",
-    "update_plan", "todo_write", "todowrite", "enter_plan_mode", "exit_plan_mode", "reasoning",
+    "update_plan", "todo_write", "todowrite", "todolist", "enter_plan_mode",
+    "exit_plan_mode", "enterplanmode", "exitplanmode", "reasoning",
+    "taskcreate", "taskget", "tasklist", "taskupdate", "taskstop",
+    "update_focus", "update_steps",
 })
+_SPECIAL_EXEC_DETAILS = {
+    "manage_task": "管理后台任务",
+    "schedule": "安排定时任务",
+    "generate_image": "生成图片",
+}
 
-_FILE_KEYS = ("file_path", "path", "target_file", "TargetFile", "AbsolutePath", "Path", "notebook_path", "filename", "file")
-_PATCH_KEYS = ("patch", "patchText", "patch_text", "diff", "input", "raw")
+_FILE_KEYS = (
+    "file_path", "path", "target_file", "TargetFile", "AbsolutePath", "Path",
+    "notebook_path", "filename", "file", "image_path", "media_path",
+)
+_PATCH_KEYS = ("patch", "patchText", "patch_text", "diff", "command", "input", "raw")
 _CMD_KEYS = ("command", "CommandLine", "command_line", "cmd", "script", "argv", "args")
 _WRAPPERS = frozenset({"env", "time", "nice", "nohup", "command", "exec", "sudo", "caffeinate"})
 _JS_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
@@ -128,7 +151,7 @@ def _extract_patch_basenames(patch_text: str) -> list[str]:
     return names
 
 
-def _extract_file_targets(data: dict | None, raw_text: str | None) -> list[str]:
+def _extract_file_targets(data: dict | None, raw_text: str | None, *, allow_patch: bool = True) -> list[str]:
     names: list[str] = []
     if data is not None:
         for key in _FILE_KEYS:
@@ -140,14 +163,15 @@ def _extract_file_targets(data: dict | None, raw_text: str | None) -> list[str]:
                 safe = _extract_safe_basename(item.get("path") if isinstance(item, dict) else item)
                 if safe and safe not in names:
                     names.append(safe)
-        if not names:
+        if allow_patch and not names:
             for key in _PATCH_KEYS:
                 if isinstance(data.get(key), str):
                     for safe in _extract_patch_basenames(data[key]):
                         if safe not in names:
                             names.append(safe)
     if not names and isinstance(raw_text, str):
-        names.extend(_extract_patch_basenames(raw_text))
+        if allow_patch:
+            names.extend(_extract_patch_basenames(raw_text))
         if not names and "\n" not in raw_text and len(raw_text.strip()) <= 260:
             safe = _extract_safe_basename(raw_text)
             if safe:
@@ -342,16 +366,35 @@ def _classify_command(data: dict | None, raw_text: str | None) -> tuple[str, str
     return "executing", sanitize_activity_detail(first_exec_label)
 
 
-def classify_tool_activity(tool_name: str | None, tool_input: dict | str | None = None) -> tuple[str, str | None]:
-    """Map tool call metadata into `(ActivityKind, sanitized_activity_detail)`."""
+def _extract_tool_leaf(raw_name: str) -> tuple[str, bool]:
+    part = re.split(r"[:./]", raw_name)[-1]
+    is_mcp = part.startswith("mcp__") or part.startswith("mcp_")
+    if "__" in part:
+        segments = [seg for seg in part.split("__") if seg]
+        if segments:
+            return segments[-1], is_mcp
+    return part, is_mcp
+
+
+def _classify_tool_activity(tool_name: str | None, tool_input: dict | str | None, *, depth: int) -> tuple[str, str | None]:
     if not isinstance(tool_name, str) or not tool_name.strip():
         return "executing", None
     raw_name = tool_name.strip().lower()
-    leaf = re.split(r"[:./]", raw_name)[-1]
+    leaf, is_mcp = _extract_tool_leaf(raw_name)
     data, raw_text = _parse_tool_input(tool_input)
 
+    if leaf == "call_mcp_tool":
+        if depth == 0 and data is not None:
+            inner_name = data.get("ToolName") or data.get("tool_name") or data.get("tool")
+            inner_args = data.get("Arguments") if "Arguments" in data else data.get("arguments")
+            if isinstance(inner_name, str) and inner_name.strip().lower() != "call_mcp_tool":
+                nested = _classify_tool_activity(inner_name, inner_args, depth=1)
+                if nested != ("executing", None):
+                    return nested
+        return "executing", sanitize_activity_detail("调用 MCP 工具")
+
     if leaf in _EDIT_TOOLS:
-        targets = _extract_file_targets(data, raw_text)
+        targets = _extract_file_targets(data, raw_text, allow_patch=True)
         if not targets:
             return "editing", None
         detail = f"编辑 {targets[0]}" if len(targets) == 1 else f"编辑 {targets[0]} 等 {len(targets)} 个文件"
@@ -359,18 +402,34 @@ def classify_tool_activity(tool_name: str | None, tool_input: dict | str | None 
     if leaf in _EXEC_TOOLS:
         return _classify_command(data, raw_text)
     if leaf in _READ_TOOLS:
-        targets = _extract_file_targets(data, raw_text)
+        targets = _extract_file_targets(data, raw_text, allow_patch=False)
         return "reading", sanitize_activity_detail(f"阅读 {targets[0]}" if targets else None)
     if leaf in _SEARCH_TOOLS:
-        if leaf in ("glob", "find", "find_by_name", "file_search"):
+        if leaf in ("glob", "find", "find_by_name", "file_search", "search_file", "list_files"):
             return "searching", sanitize_activity_detail("查找文件")
-        return "searching", sanitize_activity_detail("查看目录" if leaf in ("list_dir", "ls") else "检索代码")
-    if leaf in _BROWSE_TOOLS or any(t in raw_name for t in ("browser", "webfetch", "web_fetch", "web_search", "search_web")):
+        if leaf in ("list_dir", "ls", "list_directory"):
+            return "searching", sanitize_activity_detail("查看目录")
+        if leaf in ("list_resources", "list_mcp_resources", "list_mcp_resource_templates", "listmcpresourcestool"):
+            return "searching", sanitize_activity_detail("查看资源")
+        if leaf in ("tool_search", "toolsearch", "search_marketplace"):
+            return "searching", sanitize_activity_detail("检索工具")
+        return "searching", sanitize_activity_detail("检索代码")
+    if leaf in _BROWSE_TOOLS or any(t in raw_name for t in ("browser", "webfetch", "web_fetch", "web_search", "search_web", "fetchurl")):
         if "search" in raw_name:
             return "browsing", sanitize_activity_detail("检索网页")
         return "browsing", sanitize_activity_detail("获取网页" if ("fetch" in raw_name or "url" in raw_name) else "浏览网页")
     if leaf in _DELEGATE_TOOLS:
         return "delegating", sanitize_activity_detail("委派子任务")
     if leaf in _THINK_TOOLS:
-        return "thinking", sanitize_activity_detail("更新计划" if ("plan" in leaf or "todo" in leaf) else None)
+        detail = "更新计划" if any(k in leaf for k in ("plan", "todo", "task", "steps")) else None
+        return "thinking", sanitize_activity_detail(detail)
+    if leaf in _SPECIAL_EXEC_DETAILS:
+        return "executing", sanitize_activity_detail(_SPECIAL_EXEC_DETAILS[leaf])
+    if is_mcp:
+        return "executing", sanitize_activity_detail("调用 MCP 工具")
     return "executing", None
+
+
+def classify_tool_activity(tool_name: str | None, tool_input: dict | str | None = None) -> tuple[str, str | None]:
+    """Map tool call metadata into `(ActivityKind, sanitized_activity_detail)`."""
+    return _classify_tool_activity(tool_name, tool_input, depth=0)

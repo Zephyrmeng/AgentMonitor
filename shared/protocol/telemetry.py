@@ -13,9 +13,18 @@ _DEFS = json.loads(Path(__file__).with_name("schema.json").read_text(encoding="u
 DISPLAY_FIELDS = ("project_name", "task_title", "run_title")
 TELEMETRY_FIELDS = ("activity", "activity_detail")
 ACTIVITY_KINDS = tuple(_DEFS["ActivityKind"]["enum"])
+SOURCES = tuple(_DEFS["Source"]["enum"])
 FEATURE_DISPLAY_TITLES = "display_titles"
 FEATURE_LIVE_TELEMETRY = "live_telemetry"
-_LEGACY_SOURCE_FALLBACK = {"claude_code": "codex_cli"}
+_LEGACY_SOURCE_FALLBACK = {
+    "claude_code": "codex_cli",
+    "workbuddy": "codex_cli",
+    "kimi_code": "codex_cli",
+    "zcode": "codex_cli",
+    "qwen_code": "codex_cli",
+    "qoder": "codex_cli",
+}
+TELEMETRY_ONLY_SOURCES = frozenset(_LEGACY_SOURCE_FALLBACK)
 
 _TYPES = {
     "object": dict,

@@ -118,3 +118,34 @@ cmp "$STATE/install-backup/antigravity.before" "$HOME/.gemini/config/hooks.json"
 test ! -e "$HOME/Library/LaunchAgents/com.agentmonitor.collector.plist"
 if launchctl print "gui/$(id -u)/com.agentmonitor.collector" >/dev/null 2>&1; then exit 1; fi
 ```
+
+## 全 8 家 Agent 声明式只读 Hook 安装与回滚（`collector.hook_installer`）
+
+除上述 Codex / Antigravity 联合模板外，`python -m collector.hook_installer` 现已统一支持全部 8 家本地 Agent 的声明式只读 Hook 预览（默认 `--dry-run`）、幂等安装（`--apply`）、按标记精确卸载（`uninstall`）与同目录 `0600` 备份字节级回滚（`rollback`）。所有观察 Hook 严格遵守 `exit 0` + 纯 JSON `{}` 中性返回契约，不干预审批、不阻断工具、不注入上下文。
+
+| Agent (`--agent`) | 补丁计划文件 | 默认用户级配置路径（及环境变量覆盖优先级） | 关键安全约束与注意事项 |
+| --- | --- | --- | --- |
+| `claude_code` | `claude_hooks_patch_plan.json` | `$CLAUDE_CONFIG_DIR/settings.json` > `~/.claude/settings.json` | 15 核心事件 + `onFailure: "continue"`（禁挂 `WorktreeCreate`/`WorktreeRemove`/`MessageDisplay`）；检查 `disableAllHooks` / `allowManagedHooksOnly`。 |
+| `codex` | `codex_hooks_patch_plan.json` | `$CODEX_HOME/hooks.json` > `~/.codex/hooks.json` | 10 核心事件（已移除不存在的 `StopFailure`，新增 `SessionEnd`/`Interrupt`）；需在 Codex CLI `/hooks` 或 Desktop 信任新增槽位；检查 `[features].hooks` 与 `requirements.toml` 的 `allow_managed_hooks_only`。 |
+| `antigravity` | `antigravity_hooks_patch_plan.json` | `~/.gemini/config/hooks.json` | 命名组 `agent_monitor`（桌面端为 `agent_monitor_desktop`，切勿同时启用两套避免事件双发）；工具类事件必须使用 `matcher + hooks` 包装；兼容 Windows UTF-8 BOM。 |
+| `workbuddy` | `workbuddy_hooks_patch_plan.json` | `$WORKBUDDY_CONFIG_DIR` > `$CODEBUDDY_CONFIG_DIR` > `~/.workbuddy/settings.json` | 10 核心事件（`timeout: 2`）；`SessionStart` 缺 `cwd` 时自动回退环境变量与只读 `workbuddy.db`；检查 `disableAllHooks` / `allowManagedHooksOnly`。 |
+| `kimi_code` | `kimi_code_hooks_patch_plan.json` | `$KIMI_CODE_HOME/config.toml` > `~/.kimi-code/config.toml` | 11 核心事件，无损编辑 `[[hooks]]` 并经 `tomllib` 二次校验；严守 `.strict()` 仅写 `event`/`command`/`timeout` 且**省略 `matcher`**（绝不写 `matcher = "*"`）；`Stop` 自动核验 `/agents/main/wire.jsonl` 过滤子 Agent。 |
+| `zcode` | `zcode_hooks_patch_plan.json` | `$ZCODE_CONFIG_DIR/config.json` > `~/.zcode/cli/config.json` | 显式启用 `hooks.enabled = true` 并仅写入官方 7 事件至 `hooks.events`；使用 `type: "process"`、`timeoutMs: 2000`、`onError: "allow"`，保留用户既有 `mcp`/`plugins`/`permission` 字段。 |
+| `qwen_code` | `qwen_code_hooks_patch_plan.json` | `$QWEN_RUNTIME_DIR` > `$QWEN_HOME` > `~/.qwen/settings.json` | 12 核心事件（`matcher: "*"`、`timeout: 2`），**严禁设置 `async: true`**（防 `<qwen:async-hook-context>` 污染上下文），严禁注册 `MessageDisplay`；检查 `disableAllHooks`。 |
+| `qoder` | `qoder_hooks_patch_plan.json` | `$QODER_CONFIG_DIR` > `$QODERCN_CONFIG_DIR` > `$QODER_HOME` > 实际存在的 `~/.qoder/settings.json` 或国内版 `~/.qoder-cn/settings.json` | 13 核心事件（含 `Notification`；`matcher: "*"`、`timeout: 2`），**严禁设置 `async: true`**（防异步输出注入上下文）；CLI 与 Qoder IDE/Desktop 共用配置；检查 `disableAllHooks` / `allowManagedHooksOnly`。 |
+
+通用 CLI 命令（默认 `--dry-run` 只预览不写入，确认后再加 `--apply`）：
+
+```sh
+# 1. 预览安装（将 <agent> 替换为 workbuddy / kimi_code / zcode / qwen_code / qoder / claude_code 等）
+"$PY" -IB -m collector.hook_installer install --agent workbuddy
+
+# 2. 经审批后应用安装（自动在同目录生成 .agentmonitor-backup-* 0600 备份）
+"$PY" -IB -m collector.hook_installer install --agent workbuddy --apply
+
+# 3. 仅卸载 Agent Monitor 自身条目（保留用户原有 Hook 与其他配置）
+"$PY" -IB -m collector.hook_installer uninstall --agent workbuddy --apply
+
+# 4. 从时间戳备份字节级回滚
+"$PY" -IB -m collector.hook_installer rollback --agent workbuddy --backup "<backup_path>" --apply
+```

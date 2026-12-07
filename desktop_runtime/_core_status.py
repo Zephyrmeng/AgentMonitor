@@ -5,8 +5,17 @@ import json
 import sqlite3
 from time import time
 
-_SOURCES = {"claude_code": "claude", "codex_cli": "codex", "codex_desktop": "codex",
-            "antigravity": "antigravity"}
+_SOURCES = {
+    "claude_code": "claude",
+    "codex_cli": "codex",
+    "codex_desktop": "codex",
+    "antigravity": "antigravity",
+    "workbuddy": "workbuddy",
+    "kimi_code": "kimi_code",
+    "zcode": "zcode",
+    "qwen_code": "qwen_code",
+    "qoder": "qoder",
+}
 _SIGNAL_SECONDS = 90
 
 
@@ -48,10 +57,11 @@ def inspect_activity(queue, relay, monitoring):
 
     if queue:
         try:
-            for source, observed in _query(queue, """
+            source_sql = ",".join(f"'{s}'" for s in _SOURCES)
+            for source, observed in _query(queue, f"""
                 SELECT json_extract(identity, '$.source') AS source, max(last_active_at)
                 FROM hook_sessions WHERE json_valid(identity)
-                      AND source IN ('claude_code','codex_cli','codex_desktop','antigravity')
+                      AND source IN ({source_sql})
                 GROUP BY source
             """):
                 signal(source, observed)

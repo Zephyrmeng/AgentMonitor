@@ -8,15 +8,22 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import shutil
+import sqlite3
 import stat
 import subprocess
 import time
 
 from collector.redactor import alias
+from collector.usage_probe import resolve_codex_dir, resolve_codex_sqlite_dir
 
 LSOF_COMMAND = ("/usr/sbin/lsof", "-nP", "-c", "codex", "-c", "Codex", "-Fpcfan")
 CODEX_SOURCES = frozenset({"codex_cli", "codex_desktop"})
 _TERMINAL_STATES = frozenset({"turn_ended", "completed", "failed", "cancelled"})
+_DEFERRED_STATES = frozenset({"deferred", "idle"})
+_STATE_DB_RE = re.compile(r"^state_(\d+)\.sqlite$")
+_PERSIST_SCAN_BUDGET = 0.08
+_MAX_PERSIST_DEPTH = 6
 _TIMESTAMP_KEYS = (
     "last_seen_at",
     "state_observed_at",
@@ -74,9 +81,14 @@ def parse_lsof_writable_jsonl(output: str) -> set[str]:
 
 
 def _run_lsof_default(cmd: list[str], timeout: float) -> tuple[int, str, str] | None:
+    resolved_cmd = list(cmd)
+    if resolved_cmd and resolved_cmd[0] == "/usr/sbin/lsof" and not Path(resolved_cmd[0]).exists():
+        alt = shutil.which("lsof")
+        if alt:
+            resolved_cmd[0] = alt
     try:
         proc = subprocess.Popen(
-            cmd,
+            resolved_cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -276,6 +288,114 @@ def _is_session_live(
     return False
 
 
+def _state_db_has_rollout(candidates: list[str], sqlite_dir: Path | None) -> bool:
+    if sqlite_dir is None:
+        return False
+    try:
+        if not sqlite_dir.is_dir() or sqlite_dir.is_symlink():
+            return False
+        base_resolved = sqlite_dir.resolve(strict=True)
+        dbs: list[tuple[int, Path]] = []
+        for entry in sqlite_dir.iterdir():
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            match = _STATE_DB_RE.fullmatch(entry.name)
+            if match:
+                dbs.append((int(match.group(1)), entry))
+        dbs.sort(key=lambda item: item[0], reverse=True)
+    except OSError:
+        return False
+
+    for _, db_path in dbs[:2]:
+        con = None
+        try:
+            resolved = db_path.resolve(strict=True)
+            if not resolved.is_relative_to(base_resolved):
+                continue
+            con = sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True, timeout=0.05)
+            for cand in candidates:
+                row = con.execute(
+                    "SELECT rollout_path FROM threads WHERE id = ? LIMIT 1",
+                    (cand,),
+                ).fetchone()
+                if row and isinstance(row[0], str) and row[0].strip():
+                    target = Path(row[0].strip())
+                    if target.is_absolute() and not target.is_symlink() and target.is_file():
+                        return True
+        except (OSError, sqlite3.Error, ValueError):
+            continue
+        finally:
+            if con is not None:
+                con.close()
+    return False
+
+
+def _sessions_dir_has_rollout(candidates: list[str], codex_dir: Path | None) -> bool:
+    if codex_dir is None:
+        return False
+    try:
+        if not codex_dir.is_dir() or codex_dir.is_symlink():
+            return False
+        base_resolved = codex_dir.resolve(strict=True)
+    except OSError:
+        return False
+
+    cand_set = set(candidates)
+    patterns = [re.compile(rf"(?<![A-Za-z0-9]){re.escape(c)}(?![A-Za-z0-9])") for c in candidates]
+    stack: list[tuple[Path, int]] = []
+    for sub in ("sessions", "archived_sessions"):
+        sub_path = codex_dir / sub
+        try:
+            if sub_path.is_symlink() or not sub_path.is_dir():
+                continue
+            resolved = sub_path.resolve(strict=True)
+            if resolved.is_relative_to(base_resolved):
+                stack.append((resolved, 0))
+        except OSError:
+            continue
+
+    deadline = time.monotonic() + _PERSIST_SCAN_BUDGET
+    while stack and time.monotonic() < deadline:
+        cur_dir, depth = stack.pop()
+        if depth > _MAX_PERSIST_DEPTH:
+            continue
+        try:
+            with os.scandir(cur_dir) as it:
+                for entry in it:
+                    if time.monotonic() >= deadline:
+                        return False
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        st = os.stat(entry.path, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        if depth < _MAX_PERSIST_DEPTH:
+                            stack.append((Path(entry.path), depth + 1))
+                    elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".jsonl"):
+                        name = entry.name
+                        if any(p.search(name) for p in patterns):
+                            return True
+                        stem = name[:-6]
+                        name_cands = {stem}
+                        match = _ROLLOUT_PREFIX_RE.fullmatch(stem)
+                        if match:
+                            name_cands.add(match.group(1))
+                        for uid in _UUID_RE.findall(name):
+                            name_cands.add(uid)
+                            name_cands.add(uid.lower())
+                        if any(alias("session", nc) in cand_set for nc in name_cands):
+                            return True
+        except OSError:
+            continue
+    return False
+
+
+def _has_persisted_rollout(candidates: list[str], codex_dir: Path | None, sqlite_dir: Path | None) -> bool:
+    return _state_db_has_rollout(candidates, sqlite_dir) or _sessions_dir_has_rollout(candidates, codex_dir)
+
+
 def find_stale_codex_sessions(
     open_sessions: dict[str, dict],
     live_paths: set[str] | None,
@@ -294,7 +414,9 @@ def find_stale_codex_sessions(
     if now_ts is None:
         return []
 
-    norm_paths, live_raw_ids, live_aliases = _build_live_index(live_paths, codex_dir=codex_dir)
+    effective_codex_dir = resolve_codex_dir(codex_dir)
+    sqlite_dir = resolve_codex_sqlite_dir(codex_dir=effective_codex_dir)
+    norm_paths, live_raw_ids, live_aliases = _build_live_index(live_paths, codex_dir=effective_codex_dir)
     stale: list[str] = []
 
     for run_id, info in open_sessions.items():
@@ -324,5 +446,11 @@ def find_stale_codex_sessions(
             continue
 
         if not _is_session_live(candidates, norm_paths, live_raw_ids, live_aliases):
+            is_deferred = (
+                info.get("deferred_creation") is True
+                or info.get("work_state") in _DEFERRED_STATES
+            )
+            if is_deferred and not _has_persisted_rollout(candidates, effective_codex_dir, sqlite_dir):
+                continue
             stale.append(run_id)
     return stale

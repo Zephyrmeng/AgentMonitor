@@ -1,7 +1,20 @@
 {
   "operation": "append_group_once",
   "target": "~/.codex/hooks.json",
-  "events": ["SessionStart", "UserPromptSubmit", "PermissionRequest", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "SubagentStart", "SubagentStop"],
+  "source": "codex",
+  "marker": "collector/hook_cli.py",
+  "events": [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PermissionRequest",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+    "Interrupt",
+    "SubagentStart",
+    "SubagentStop"
+  ],
   "group": {"hooks": [{"type": "command", "command": "@CODEX_OBSERVER@", "timeout": 2}]},
   "trust": "在新测试 CLI 的 /hooks 核对新增注册的文件、事件、命令与哈希后逐项信任。已有数组下标和信任记录必须保留。"
 }

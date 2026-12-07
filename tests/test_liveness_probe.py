@@ -231,3 +231,51 @@ def test_parse_timestamp_normalizes_fractional_seconds_for_py310(frac):
     expected_us = int(frac[:6].ljust(6, "0"))
     expected = datetime(2026, 12, 5, 15, 8, 9, expected_us, tzinfo=timezone.utc).timestamp()
     assert ts == pytest.approx(expected, abs=1e-6)
+
+
+def test_deferred_creation_codex_session_protected_until_rollout_or_activity(tmp_path, monkeypatch):
+    import sqlite3
+    from collector.adapters import codex_hook
+    from collector.outbox import Outbox
+    from collector.redactor import Redactor
+
+    codex_home = tmp_path / "codex_home"
+    sqlite_home = tmp_path / "codex_sqlite"
+    (codex_home / "sessions").mkdir(parents=True)
+    sqlite_home.mkdir(parents=True)
+    monkeypatch.delenv("AGENT_MONITOR_CODEX_DIR", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(sqlite_home))
+
+    now = datetime(2026, 12, 6, 15, 10, 0, tzinfo=timezone.utc).timestamp()
+    old_iso = "2026-12-06T15:08:00Z"
+
+    with Outbox(":memory:") as q:
+        ev = codex_hook.observe(
+            {"hook_event_name": "SessionStart", "session_id": "deferred-s1", "source": "startup"},
+            "codex_cli", Redactor(), q,
+        )
+        run_id = ev["payload"]["run_id"]
+        q.db.execute("UPDATE hook_sessions SET last_active_at=?", (old_iso,))
+
+        # 1) Past 45s grace with zero live .jsonl and zero persisted rollout -> protected from false run.cancelled!
+        assert find_stale_codex_sessions(q.open_codex_sessions(), set(), now=now, grace_seconds=45.0) == []
+
+        # 2) Once state_5.sqlite under $CODEX_SQLITE_HOME records an existing rollout_path on disk,
+        #    the session is no longer an unpersisted deferred session and is cleaned up if dead.
+        persisted = codex_home / "sessions" / "rollout-2026-12-06T15-08-00-deferred-s1.jsonl"
+        persisted.write_text('{"type":"session_meta","payload":{"id":"deferred-s1"}}\n', encoding="utf-8")
+        with sqlite3.connect(sqlite_home / "state_5.sqlite") as con:
+            con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT)")
+            con.execute("INSERT INTO threads VALUES (?, ?)", ("deferred-s1", str(persisted)))
+        assert find_stale_codex_sessions(q.open_codex_sessions(), set(), now=now, grace_seconds=45.0) == [run_id]
+
+        # 3) If UserPromptSubmit arrived, state becomes "running" even without rollout file on disk -> stale if dead.
+        persisted.unlink()
+        (sqlite_home / "state_5.sqlite").unlink()
+        codex_hook.observe(
+            {"hook_event_name": "UserPromptSubmit", "session_id": "deferred-s1", "turn_id": "t1"},
+            "codex_cli", Redactor(), q,
+        )
+        q.db.execute("UPDATE hook_sessions SET last_active_at=?", (old_iso,))
+        assert find_stale_codex_sessions(q.open_codex_sessions(), set(), now=now, grace_seconds=45.0) == [run_id]

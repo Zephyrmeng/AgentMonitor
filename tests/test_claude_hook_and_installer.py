@@ -35,8 +35,9 @@ class MockHookQueue:
 
     def __init__(self):
         self.calls: list[dict] = []
+        self.raw_session_ids: list[str | None] = []
 
-    def observe_hook(self, identity, kind, *, turn=None, request=None, error=None, new_turn=False):
+    def observe_hook(self, identity, kind, *, turn=None, request=None, error=None, new_turn=False, raw_session_id=None):
         payload = {**identity, "turn_id": turn or "turn-fallback", "request_id": request}
         if error is not None:
             payload["error_code"] = error
@@ -47,6 +48,7 @@ class MockHookQueue:
             "new_turn": new_turn,
         }
         self.calls.append(event)
+        self.raw_session_ids.append(raw_session_id)
         return event
 
 
@@ -68,11 +70,21 @@ def _sample_record(hook_name: str, **extra) -> dict:
     ("UserPromptSubmit", {}, "turn.started"),
     ("PreToolUse", {"tool_name": "Read"}, "tool.started"),
     ("PreToolUse", {"tool_name": "AskUserQuestion", "tool_use_id": "tu-ask-1"}, "reply.requested"),
+    ("PreToolUse", {"tool_name": "ExitPlanMode", "tool_use_id": "tu-plan-1"}, "approval.requested"),
     ("PostToolUse", {"tool_name": "Read"}, "tool.finished"),
-    ("PermissionRequest", {"tool_use_id": "tu-perm-1"}, "approval.requested"),
+    ("PostToolUseFailure", {"tool_name": "Bash", "error": "Exit code 1"}, "tool.failed"),
+    ("PermissionRequest", {"tool_name": "Bash"}, "approval.requested"),
+    ("PermissionDenied", {"tool_name": "Bash", "reason": "blocked by auto classifier"}, "tool.failed"),
+    ("Notification", {"notification_type": "idle_prompt"}, "run.idle"),
+    ("Notification", {"notification_type": "permission_prompt"}, "approval.requested"),
+    ("Elicitation", {"elicitation_id": "el-1", "mcp_server_name": "demo"}, "reply.requested"),
+    ("ElicitationResult", {"elicitation_id": "el-1", "mcp_server_name": "demo"}, "reply.received"),
     ("Stop", {}, "turn.ended"),
+    ("StopFailure", {"error": "rate_limit"}, "stop_failure"),
     ("SubagentStart", {"agent_id": "sub-1", "agent_type": "Explore"}, "run.started"),
     ("SubagentStop", {"agent_id": "sub-1"}, "turn.ended"),
+    ("SessionEnd", {"reason": "clear"}, "run.completed"),
+    ("SessionEnd", {"reason": "prompt_input_exit"}, "run.cancelled"),
 ])
 def test_claude_hook_event_mapping_and_redaction(hook_name, extra, expected_kind):
     queue = MockHookQueue()
@@ -81,6 +93,7 @@ def test_claude_hook_event_mapping_and_redaction(hook_name, extra, expected_kind
     assert event is not None and len(queue.calls) == 1
     assert event["event_type"] == expected_kind
     assert event["new_turn"] is (hook_name == "UserPromptSubmit")
+    assert queue.raw_session_ids == [PRIVATE]
 
     payload = event["payload"]
     assert payload["source"] == claude_hook.CLAUDE_SOURCE == "claude_code"
@@ -99,13 +112,15 @@ def test_claude_hook_event_mapping_and_redaction(hook_name, extra, expected_kind
         assert payload["parent_run_id"].startswith("run-")
         assert payload["run_id"] != payload["parent_run_id"]
         assert payload["capabilities"]["parent_relation"] == "supported"
-        assert "sub-1" not in json.dumps(event)
+        assert "sub-1" not in json.dumps(payload)
     else:
         assert payload["run_id"].startswith("run-")
 
-    if expected_kind in ("reply.requested", "approval.requested"):
+    if hook_name == "PermissionRequest" or (hook_name == "Notification" and expected_kind == "approval.requested"):
+        assert payload["request_id"] is None
+    elif expected_kind in ("reply.requested", "approval.requested", "reply.received"):
         assert payload["request_id"] and payload["request_id"].startswith("request-")
-        assert "tu-" not in json.dumps(event)
+        assert "tu-" not in json.dumps(payload) and "el-1" not in json.dumps(payload)
 
 
 def test_claude_hook_subagent_requires_child_id_and_ignores_unknown_events():
@@ -215,10 +230,19 @@ def test_claude_patch_plan_matches_adapter_events():
     plan = load_claude_patch_plan(CLAUDE_PLAN_PATH)
     assert plan["source"] == claude_hook.CLAUDE_SOURCE
     assert set(plan["events"]) == {
-        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
-        "PermissionRequest", "Stop", "SubagentStart", "SubagentStop",
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "PermissionDenied", "Notification", "Elicitation", "ElicitationResult",
+        "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd",
     }
-    assert set(plan["matcher_events"]) == {"PreToolUse", "PostToolUse", "PermissionRequest"}
+    assert set(plan["matcher_events"]) == {
+        "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
+        "PermissionDenied", "Notification", "Elicitation", "ElicitationResult",
+    }
+    assert not ({"WorktreeCreate", "WorktreeRemove", "MessageDisplay"} & set(plan["events"]))
+    for key in ("flat_group", "matcher_group"):
+        handler = plan[key]["hooks"][0]
+        assert handler["timeout"] == 2
+        assert handler["onFailure"] == "continue"
 
 
 def test_installer_preserves_existing_settings_idempotent_install_uninstall_and_rollback(tmp_path):

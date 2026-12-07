@@ -1,0 +1,47 @@
+{
+  "operation": "merge_qwen_code_settings_hooks",
+  "target": "~/.qwen/settings.json",
+  "source": "qwen_code",
+  "marker": "collector/hook_cli.py",
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionDenied",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "SessionEnd"
+  ],
+  "matcher_events": [
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionDenied"
+  ],
+  "flat_group": {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@QWEN_CODE_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "matcher_group": {
+    "matcher": "*",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@QWEN_CODE_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "notes": "仅注册 V1 严格只读观察 Hook（同步短超时 timeout=2s、输出 {}、exit 0，严禁启用 async: true 以免注入 <qwen:async-hook-context> 污染对话上下文，严禁注册 MessageDisplay），遵循 QWEN_RUNTIME_DIR > QWEN_HOME > ~/.qwen，修改前创建 0600 时间戳备份并支持精确回滚。"
+}

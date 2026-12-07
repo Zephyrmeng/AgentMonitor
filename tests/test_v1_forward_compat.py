@@ -66,7 +66,10 @@ def test_source_and_activity_schema_parity():
     )
     assert TELEMETRY_FIELDS == ("activity", "activity_detail")
 
-    for src in ("codex_cli", "codex_desktop", "antigravity", "claude_code"):
+    for src in (
+        "codex_cli", "codex_desktop", "antigravity", "claude_code",
+        "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder",
+    ):
         ev = observation(1, source=src)
         validate_event(ev)
         WIRE.validate(ev)
@@ -97,8 +100,11 @@ def test_source_and_activity_schema_parity():
 
 def test_usage_summary_schema_and_offline_validator_parity():
     minimal = {"captured_at": NOW, "sources": [{"source": "codex_cli"}]}
-    eight = {"captured_at": NOW, "sources": [{"source": "codex_cli", "window_5h_used_pct": i * 12.5} for i in range(8)]}
-    for usage in (None, SAMPLE_USAGE, minimal, {"captured_at": NOW, "sources": []}, eight):
+    sixteen = {
+        "captured_at": NOW,
+        "sources": [{"source": "codex_cli", "window_5h_used_pct": i * 6.25} for i in range(16)],
+    }
+    for usage in (None, SAMPLE_USAGE, minimal, {"captured_at": NOW, "sources": []}, sixteen):
         ev = hb_event(1, usage_summary=usage)
         validate_event(ev)
         WIRE.validate(ev)
@@ -132,7 +138,7 @@ def test_usage_summary_schema_and_offline_validator_parity():
         with pytest.raises(ValueError):
             validate_event(hb_event(1, usage_summary=bad_nf))
 
-    too_many = {"captured_at": NOW, "sources": [{"source": "codex_cli"} for _ in range(9)]}
+    too_many = {"captured_at": NOW, "sources": [{"source": "codex_cli"} for _ in range(17)]}
     for bad_summary in (
         too_many, {"captured_at": "bad", "sources": []}, {"captured_at": NOW},
         {"sources": []}, {"captured_at": NOW, "sources": [], "extra": True},
@@ -295,6 +301,20 @@ def test_strip_helpers_detach_and_downgrade_claude_source():
     v081_snap["runs"][0]["capabilities"].clear()
     assert ev["payload"]["source"] == "claude_code" and ev["payload"]["activity"] == "editing"
     assert snap["usage_summary"] == SAMPLE_USAGE and snap["runs"][0]["source"] == "claude_code"
+
+    for new_src in ("workbuddy", "kimi_code", "zcode", "qwen_code", "qoder"):
+        new_ev = observation(10, source=new_src, **LABELS, activity="reading", activity_detail="阅读 main.py")
+        r_new = Reducer()
+        r_new.apply_event(new_ev)
+        new_snap = r_new.build_snapshot(NOW)
+        s_ev = strip_telemetry_fields_event(new_ev)
+        s_snap = strip_telemetry_fields_snapshot(new_snap)
+        V096_WIRE.validate(s_ev)
+        V096_WIRE.validate(s_snap)
+        assert s_ev["payload"]["source"] == "codex_cli"
+        assert s_snap["runs"][0]["source"] == "codex_cli"
+        LEGACY_WIRE.validate(strip_display_fields_event(s_ev))
+        LEGACY_WIRE.validate(strip_display_fields_snapshot(s_snap))
 
 
 def test_four_way_feature_negotiation_and_sqlite_restart(tmp_path):

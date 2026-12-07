@@ -78,7 +78,17 @@
       "enum": ["online", "collector_stale", "relay_disconnected", "unsynced"]
     },
     "Source": {
-      "enum": ["codex_cli", "codex_desktop", "antigravity", "claude_code"]
+      "enum": [
+        "codex_cli",
+        "codex_desktop",
+        "antigravity",
+        "claude_code",
+        "workbuddy",
+        "kimi_code",
+        "zcode",
+        "qwen_code",
+        "qoder"
+      ]
     },
     "ActivityKind": {
       "enum": [
@@ -129,7 +139,7 @@
         "captured_at": {"$ref": "#/$defs/UtcTime"},
         "sources": {
           "type": "array",
-          "maxItems": 8,
+          "maxItems": 16,
           "items": {"$ref": "#/$defs/UsageSourceSummary"}
         }
       },

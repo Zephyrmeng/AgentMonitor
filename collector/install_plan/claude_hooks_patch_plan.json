@@ -8,22 +8,35 @@
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
+    "PostToolUseFailure",
     "PermissionRequest",
+    "PermissionDenied",
+    "Notification",
+    "Elicitation",
+    "ElicitationResult",
     "Stop",
+    "StopFailure",
     "SubagentStart",
-    "SubagentStop"
+    "SubagentStop",
+    "SessionEnd"
   ],
   "matcher_events": [
     "PreToolUse",
     "PostToolUse",
-    "PermissionRequest"
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionDenied",
+    "Notification",
+    "Elicitation",
+    "ElicitationResult"
   ],
   "flat_group": {
     "hooks": [
       {
         "type": "command",
         "command": "@CLAUDE_OBSERVER@",
-        "timeout": 2
+        "timeout": 2,
+        "onFailure": "continue"
       }
     ]
   },
@@ -33,9 +46,10 @@
       {
         "type": "command",
         "command": "@CLAUDE_OBSERVER@",
-        "timeout": 2
+        "timeout": 2,
+        "onFailure": "continue"
       }
     ]
   },
-  "notes": "仅注册 V1 只读观察 Hook，保留已有非 agent_monitor Hook 与其他设置字段；修改前在同目录创建 0600 时间戳备份并支持精确回滚。"
+  "notes": "仅注册 V1 只读观察 Hook（绝不注册 WorktreeCreate/WorktreeRemove/MessageDisplay），配置 timeout=2 与 onFailure=continue 确保 fail-open；保留已有非 agent_monitor Hook 与其他设置字段，修改前在同目录创建 0600 时间戳备份并支持精确回滚。"
 }

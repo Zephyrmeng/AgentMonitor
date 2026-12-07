@@ -52,19 +52,84 @@ def _parse_arguments(arguments):
 
 def observe_record(record, source, redactor, queue):
     from collector.activity import classify_tool_activity
-    from collector.adapters import antigravity_hook, claude_hook, codex_hook
-    from collector.local_titles import lookup_antigravity_title, lookup_codex_metadata
+    from collector.adapters import (
+        antigravity_hook,
+        claude_hook,
+        codex_hook,
+        kimi_hook,
+        qoder_hook,
+        qwen_hook,
+        workbuddy_hook,
+        zcode_hook,
+    )
+    from collector.local_titles import (
+        lookup_antigravity_title,
+        lookup_claude_title,
+        lookup_codex_metadata,
+        lookup_kimi_title,
+        lookup_qoder_title,
+        lookup_qwen_code_title,
+        lookup_workbuddy_metadata,
+        lookup_zcode_title,
+    )
 
-    if source == "antigravity":
-        antigravity_hook.observe(record, redactor, queue, title_lookup=lookup_antigravity_title,
-                                 activity_classifier=classify_tool_activity)
-    elif source in ("claude", "claude_code"):
-        claude_hook.observe(record, redactor, queue, activity_classifier=classify_tool_activity, title_lookup=None)
-    else:
-        if source == "codex" and not redactor.codex_source(record.get("session_id")):
-            source = os.environ.get("AGENT_MONITOR_CODEX_SOURCE") or "codex"
-        codex_hook.observe(record, source, redactor, queue, metadata_lookup=lookup_codex_metadata,
-                           activity_classifier=classify_tool_activity)
+    if not isinstance(record, dict):
+        return
+    src = source.strip().lower() if isinstance(source, str) else ""
+    transcript = record.get("transcript_path") or record.get("transcriptPath")
+    if src == "antigravity":
+        artifact_dir = record.get("artifactDirectoryPath")
+        antigravity_hook.observe(
+            record, redactor, queue,
+            title_lookup=lambda cid: lookup_antigravity_title(
+                cid, artifact_dir=artifact_dir, transcript_path=transcript,
+            ),
+            activity_classifier=classify_tool_activity,
+        )
+    elif src in ("claude", "claude_code"):
+        claude_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            title_lookup=lambda sid: lookup_claude_title(sid, transcript_path=transcript),
+        )
+    elif src == "workbuddy":
+        workbuddy_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            metadata_lookup=lambda sid: lookup_workbuddy_metadata(sid, transcript_path=transcript),
+        )
+    elif src in ("kimi", "kimi_code"):
+        kimi_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            title_lookup=lambda sid: lookup_kimi_title(sid, transcript_path=transcript),
+        )
+    elif src == "zcode":
+        zcode_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            title_lookup=lookup_zcode_title,
+        )
+    elif src in ("qwen", "qwen_code", "qcode"):
+        qwen_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            title_lookup=lambda sid: lookup_qwen_code_title(sid, transcript_path=transcript),
+        )
+    elif src in ("qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn"):
+        qoder_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            title_lookup=lambda sid: lookup_qoder_title(sid, transcript_path=transcript),
+        )
+    elif src in ("codex", "codex_cli", "codex_desktop"):
+        if src == "codex" and not redactor.codex_source(record.get("session_id")):
+            src = os.environ.get("AGENT_MONITOR_CODEX_SOURCE") or "codex"
+        codex_hook.observe(
+            record, src, redactor, queue,
+            metadata_lookup=lookup_codex_metadata,
+            activity_classifier=classify_tool_activity,
+        )
 
 
 def main(arguments):

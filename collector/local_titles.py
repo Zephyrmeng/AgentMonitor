@@ -1,4 +1,4 @@
-"""Read-only local metadata lookup for Antigravity and Codex hook enrichment."""
+"""Read-only local metadata lookup for all 8 supported local agents."""
 from dataclasses import dataclass
 import json
 import os
@@ -7,6 +7,13 @@ import re
 import sqlite3
 import time
 
+from collector.local_titles_extra import (
+    WorkBuddyLocalMetadata, _extract_claude_index_title, _extract_claude_jsonl_title,
+    _open_ro_sqlite_file, _read_bounded as _read_bounded_file, _read_qwen_sidecar,
+    _resolve_with_fallbacks, _safe_child, _safe_under, _scan_projects,
+    is_kimi_session_lock_alive, lookup_claude_title, lookup_kimi_title, lookup_qwen_code_title,
+    lookup_workbuddy_metadata, lookup_workbuddy_title, lookup_zcode_title, read_kimi_session_lock,
+)
 from collector.redactor import extract_prompt_title, sanitize_display_text
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -15,10 +22,23 @@ _SQLITE_TIMEOUT = 0.08
 _LOOKUP_BUDGET_SECONDS = 0.18
 _MAX_STATE_DBS = 2
 _MAX_PBTXT_BYTES = 65536
+_MAX_CONFIG_TOML_BYTES = 65536
+_ANTIGRAVITY_REL_DIRS = (".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-ide")
+_IGNORED_CODEX_SUBAGENTS = frozenset({"review", "compact", "memory_consolidation"})
 
 _CLI_SOURCES = {"cli", "exec"}
 _CLI_ORIGINATORS = {"codex_exec", "codex_cli_rs", "codex_cli"}
 _DESKTOP_ORIGINATORS = {"Codex Desktop", "codex_work_desktop", "codex_bar_account", "codex_bar_activity"}
+
+
+@dataclass(frozen=True)
+class AntigravityLocalMetadata:
+    title: str | None = None
+    agent_name: str | None = None
+    parent_conversation_id: str | None = None
+    nesting_depth: int | None = None
+    status: str | None = None
+    killed: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -148,94 +168,116 @@ def parse_pbtxt_title(text):
 
 
 def _resolve_dir(explicit, env_key, default_rel):
-    if explicit is not None:
-        raw = str(explicit).strip()
-        return Path(raw).expanduser() if raw else None
-    env_val = os.environ.get(env_key)
-    if env_val is not None:
-        raw = env_val.strip()
-        return Path(raw).expanduser() if raw else None
-    return Path.home() / default_rel
-
-
-def _safe_child(base, *parts):
-    """Resolve child under base while rejecting symlinks at every path segment."""
-    try:
-        if not base.is_dir() or base.is_symlink():
-            return None
-        base_resolved = base.resolve(strict=True)
-        cur = base
-        for part in parts:
-            cur = cur / part
-            if cur.is_symlink():
-                return None
-        if not cur.exists():
-            return None
-        resolved = cur.resolve(strict=True)
-        if not resolved.is_relative_to(base_resolved):
-            return None
-        return resolved
-    except OSError:
-        return None
-
-
-def _read_bounded_file(path, limit):
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags)
-    try:
-        fh = os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
-    with fh:
-        return fh.read(limit)
+    return _resolve_with_fallbacks(explicit, env_key, default_rel)
 
 
 def _open_readonly_sqlite(base, *parts, timeout=_SQLITE_TIMEOUT):
-    target = _safe_child(base, *parts)
-    if target is None or not target.is_file():
-        return None
-    return sqlite3.connect(f"{target.as_uri()}?mode=ro", uri=True, timeout=max(0.01, timeout))
+    return _open_ro_sqlite_file(_safe_child(base, *parts), timeout=timeout)
 
 
-def lookup_antigravity_title(conversation_id, *, antigravity_dir=None):
-    """Best-effort read-only title lookup from Antigravity annotations and summary DB."""
-    if not _safe_id(conversation_id):
-        return None
-    base = _resolve_dir(antigravity_dir, "AGENT_MONITOR_ANTIGRAVITY_DIR", ".gemini/antigravity")
-    if base is None:
-        return None
+def _antigravity_candidate_dirs(antigravity_dir, artifact_dir, transcript_path):
+    if antigravity_dir is not None or "AGENT_MONITOR_ANTIGRAVITY_DIR" in os.environ:
+        base = _resolve_dir(antigravity_dir, "AGENT_MONITOR_ANTIGRAVITY_DIR", ".gemini/antigravity")
+        return [base] if base is not None else []
+    home = Path.home()
+    candidates = [home / rel for rel in _ANTIGRAVITY_REL_DIRS]
+    hinted = []
+    for hint, is_dir in ((artifact_dir, True), (transcript_path, False)):
+        if not hint:
+            continue
+        for base in candidates:
+            if _safe_under(base, hint, expect_dir=is_dir) is not None and base not in hinted:
+                hinted.append(base)
+    return hinted + [base for base in candidates if base not in hinted]
 
+
+def _lookup_antigravity_in_dir(base, conversation_id):
+    ann_found = False
+    ann_title = None
     ann = _safe_child(base, "annotations", f"{conversation_id}.pbtxt")
     if ann is not None and ann.is_file():
         try:
             raw_text = _read_bounded_file(ann, _MAX_PBTXT_BYTES).decode("utf-8", errors="ignore")
             raw_title = _extract_top_level_pbtxt_title_raw(raw_text)
             if raw_title is not None and raw_title.strip():
-                # An explicit title was present: return it if safe, else refuse fallback.
-                return sanitize_display_text(raw_title, max_len=80)
+                ann_found = True
+                ann_title = sanitize_display_text(raw_title, max_len=80)
         except OSError:
             pass
 
+    db_found = False
+    db_title = agent_name = parent_id = status = None
+    nesting_depth = killed = None
     con = None
     try:
         con = _open_readonly_sqlite(base, "conversation_summaries.db")
         if con is not None:
-            row = con.execute(
-                "SELECT title, agent_name FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
-                (conversation_id,),
-            ).fetchone()
-            if row:
-                db_title, agent_name = row
-                if isinstance(db_title, str) and db_title.strip():
-                    return sanitize_display_text(db_title, max_len=80)
-                return sanitize_display_text(agent_name, max_len=80)
+            cols = {row[1] for row in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+            if "conversation_id" in cols:
+                want = ("title", "agent_name", "parent_conversation_id", "nesting_depth", "status", "killed")
+                present = [col for col in want if col in cols]
+                if present:
+                    row = con.execute(
+                        f"SELECT {', '.join(present)} FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
+                        (conversation_id,),
+                    ).fetchone()
+                    if row:
+                        db_found = True
+                        mapped = dict(zip(present, row))
+                        raw_db_title = mapped.get("title")
+                        raw_agent = mapped.get("agent_name")
+                        if isinstance(raw_db_title, str) and raw_db_title.strip():
+                            db_title = sanitize_display_text(raw_db_title, max_len=80)
+                        elif isinstance(raw_agent, str) and raw_agent.strip():
+                            db_title = sanitize_display_text(raw_agent, max_len=80)
+                        agent_name = sanitize_display_text(raw_agent, max_len=80)
+                        raw_parent = mapped.get("parent_conversation_id")
+                        if isinstance(raw_parent, str) and raw_parent.strip() and raw_parent != conversation_id:
+                            parent_id = raw_parent.strip()
+                        if type(mapped.get("nesting_depth")) is int:
+                            nesting_depth = mapped["nesting_depth"]
+                        if isinstance(mapped.get("status"), str) and mapped["status"].strip():
+                            status = mapped["status"].strip()
+                        if mapped.get("killed") in (0, 1, False, True):
+                            killed = bool(mapped["killed"])
     except (OSError, sqlite3.Error):
         pass
     finally:
         if con is not None:
             con.close()
-    return None
+
+    if not ann_found and not db_found:
+        return None
+    final_title = ann_title if ann_found else db_title
+    return AntigravityLocalMetadata(
+        title=final_title,
+        agent_name=agent_name,
+        parent_conversation_id=parent_id,
+        nesting_depth=nesting_depth,
+        status=status,
+        killed=killed,
+    )
+
+
+def lookup_antigravity_metadata(conversation_id, *, antigravity_dir=None, artifact_dir=None, transcript_path=None):
+    """Best-effort read-only metadata lookup across Antigravity App / CLI / IDE data dirs."""
+    if not _safe_id(conversation_id):
+        return AntigravityLocalMetadata()
+    for base in _antigravity_candidate_dirs(antigravity_dir, artifact_dir, transcript_path):
+        meta = _lookup_antigravity_in_dir(base, conversation_id)
+        if meta is not None:
+            return meta
+    return AntigravityLocalMetadata()
+
+
+def lookup_antigravity_title(conversation_id, *, antigravity_dir=None, artifact_dir=None, transcript_path=None):
+    """Best-effort read-only title lookup from Antigravity annotations and summary DB."""
+    return lookup_antigravity_metadata(
+        conversation_id,
+        antigravity_dir=antigravity_dir,
+        artifact_dir=artifact_dir,
+        transcript_path=transcript_path,
+    ).title
 
 
 def _is_ignored_codex_source(source_value):
@@ -244,9 +286,14 @@ def _is_ignored_codex_source(source_value):
             parsed = json.loads(source_value)
         except ValueError:
             return False
-        sub = parsed.get("subagent") if isinstance(parsed, dict) else None
-        if isinstance(sub, dict) and "other" in sub:
-            return True
+        if isinstance(parsed, dict):
+            if "internal" in parsed:
+                return True
+            sub = parsed.get("subagent")
+            if isinstance(sub, dict) and "other" in sub:
+                return True
+            if isinstance(sub, str) and sub in _IGNORED_CODEX_SUBAGENTS:
+                return True
     return False
 
 
@@ -292,11 +339,36 @@ def _state_dbs(base):
     return [name for _, name in found[:_MAX_STATE_DBS]]
 
 
+def _resolve_codex_sqlite_dirs(base, *, allow_env):
+    dirs = []
+    if allow_env:
+        raw_env = os.environ.get("CODEX_SQLITE_HOME", "").strip()
+        if raw_env:
+            cand = Path(raw_env).expanduser()
+            if cand.is_dir() and not cand.is_symlink():
+                dirs.append(cand)
+    cfg = _safe_child(base, "config.toml")
+    if cfg is not None and cfg.is_file():
+        try:
+            import tomllib
+            parsed = tomllib.loads(_read_bounded_file(cfg, _MAX_CONFIG_TOML_BYTES).decode("utf-8-sig"))
+            raw_home = parsed.get("sqlite_home") if isinstance(parsed, dict) else None
+            if isinstance(raw_home, str) and raw_home.strip():
+                cand = Path(raw_home.strip()).expanduser()
+                if cand.is_dir() and not cand.is_symlink() and cand not in dirs:
+                    dirs.append(cand)
+        except Exception:
+            pass
+    if base not in dirs:
+        dirs.append(base)
+    return dirs
+
+
 def lookup_codex_metadata(session_id, *, codex_dir=None):
     """Best-effort read-only host classification and title lookup for local Codex sessions."""
     if not _safe_id(session_id):
         return CodexLocalMetadata()
-    base = _resolve_dir(codex_dir, "AGENT_MONITOR_CODEX_DIR", ".codex")
+    base = _resolve_with_fallbacks(codex_dir, "AGENT_MONITOR_CODEX_DIR", ".codex", ("CODEX_HOME",))
     if base is None or not base.is_dir() or base.is_symlink():
         return CodexLocalMetadata()
 
@@ -309,33 +381,39 @@ def lookup_codex_metadata(session_id, *, codex_dir=None):
     catalog_title = None
     fallback = None
 
-    for db_name in _state_dbs(base):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+    allow_env_sqlite = codex_dir is None and "AGENT_MONITOR_CODEX_DIR" not in os.environ
+    found_state = False
+    for db_dir in _resolve_codex_sqlite_dirs(base, allow_env=allow_env_sqlite):
+        if found_state:
             break
-        con = None
-        try:
-            con = _open_readonly_sqlite(base, db_name, timeout=min(_SQLITE_TIMEOUT, remaining))
-            if con is None:
-                continue
-            row = con.execute(
-                "SELECT source, originator, name, title, first_user_message FROM threads WHERE id = ? LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            if row:
-                src_val, orig_val, name_val, title_val, first_msg = row
-                if _is_ignored_codex_source(src_val):
-                    return CodexLocalMetadata(ignored=True)
-                if detected_source is None:
-                    detected_source = classify_codex_source(src_val, orig_val, has_tui_marker=has_tui)
-                curated = sanitize_display_text(name_val, max_len=80)
-                fallback = extract_prompt_title(title_val) or extract_prompt_title(first_msg)
+        for db_name in _state_dbs(db_dir):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 break
-        except (OSError, sqlite3.Error):
-            continue
-        finally:
-            if con is not None:
-                con.close()
+            con = None
+            try:
+                con = _open_readonly_sqlite(db_dir, db_name, timeout=min(_SQLITE_TIMEOUT, remaining))
+                if con is None:
+                    continue
+                row = con.execute(
+                    "SELECT source, originator, name, title, first_user_message FROM threads WHERE id = ? LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                if row:
+                    src_val, orig_val, name_val, title_val, first_msg = row
+                    if _is_ignored_codex_source(src_val):
+                        return CodexLocalMetadata(ignored=True)
+                    if detected_source is None:
+                        detected_source = classify_codex_source(src_val, orig_val, has_tui_marker=has_tui)
+                    curated = sanitize_display_text(name_val, max_len=80)
+                    fallback = extract_prompt_title(title_val) or extract_prompt_title(first_msg)
+                    found_state = True
+                    break
+            except (OSError, sqlite3.Error):
+                continue
+            finally:
+                if con is not None:
+                    con.close()
 
     remaining = deadline - time.monotonic()
     if remaining > 0 and (detected_source is None or curated is None):
@@ -367,3 +445,53 @@ def lookup_codex_metadata(session_id, *, codex_dir=None):
         catalog_title=catalog_title,
         fallback_title=fallback,
     )
+
+
+def _qoder_candidate_dirs(qoder_dir, transcript_path):
+    if qoder_dir is not None or "AGENT_MONITOR_QODER_DIR" in os.environ:
+        base = _resolve_dir(qoder_dir, "AGENT_MONITOR_QODER_DIR", ".qoder")
+        return [base] if base is not None else []
+    env_dirs = [Path(v).expanduser() for k in ("QODER_CONFIG_DIR", "QODERCN_CONFIG_DIR", "QODER_HOME")
+                if (v := os.environ.get(k, "").strip())]
+    candidates = list(dict.fromkeys([*env_dirs, Path.home() / ".qoder", Path.home() / ".qoder-cn"]))
+    if transcript_path:
+        hinted = [b for b in candidates if _safe_under(b, transcript_path) is not None]
+        return hinted + [b for b in candidates if b not in hinted]
+    return candidates
+
+
+def lookup_qoder_title(session_id, *, transcript_path=None, qoder_dir=None):
+    """Read-only Qoder / Qoder CN title lookup across ~/.qoder and ~/.qoder-cn projects."""
+    if not _safe_id(session_id):
+        return None
+    deadline = time.monotonic() + _LOOKUP_BUDGET_SECONDS
+
+    def probe_dir(folder, explicit_jsonl=None):
+        jsonl = explicit_jsonl or _safe_child(folder, f"{session_id}.jsonl")
+        sidecar_name = (jsonl.name[:-6] + ".title.json"
+                        if jsonl is not None and jsonl.name.endswith(".jsonl") else f"{session_id}.title.json")
+        sc = _safe_child(folder, sidecar_name)
+        if sc is not None and sc.is_file():
+            found, title = _read_qwen_sidecar(sc)
+            if found:
+                return True, title
+        if jsonl is not None and jsonl.is_file():
+            found, title = _extract_claude_jsonl_title(jsonl)
+            if found:
+                return True, title
+        idx = _safe_child(folder, "sessions-index.json")
+        return _extract_claude_index_title(idx, session_id) if idx is not None and idx.is_file() else (False, None)
+
+    for base in _qoder_candidate_dirs(qoder_dir, transcript_path):
+        projects_dir = _safe_child(base, "projects")
+        if projects_dir is None or not projects_dir.is_dir():
+            continue
+        safe_tx = _safe_under(projects_dir, transcript_path)
+        if safe_tx is not None:
+            found, title = probe_dir(safe_tx.parent, safe_tx)
+            if found:
+                return title
+        found, title = _scan_projects(projects_dir, deadline, probe_dir)
+        if found:
+            return title
+    return None

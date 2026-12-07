@@ -1,0 +1,44 @@
+{
+  "operation": "merge_workbuddy_settings_hooks",
+  "target": "~/.workbuddy/settings.json",
+  "source": "workbuddy",
+  "marker": "collector/hook_cli.py",
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop"
+  ],
+  "matcher_events": [
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest"
+  ],
+  "flat_group": {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@WORKBUDDY_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "matcher_group": {
+    "matcher": "*",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@WORKBUDDY_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "notes": "仅注册 V1 严格只读观察 Hook（exit 0 + {}，timeout=2s），保留已有用户 Hook 与其他设置字段（enabledPlugins/sandbox/claw 等），遵循 WORKBUDDY_CONFIG_DIR > CODEBUDDY_CONFIG_DIR > ~/.workbuddy 优先级；修改前创建 0600 时间戳备份并支持精确回滚。"
+}

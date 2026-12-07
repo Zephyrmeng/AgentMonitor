@@ -1,0 +1,61 @@
+{
+  "operation": "merge_zcode_config_hooks",
+  "format": "zcode_hooks_events",
+  "target": "~/.zcode/cli/config.json",
+  "source": "zcode",
+  "marker": "collector/hook_cli.py",
+  "enable_hooks": true,
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop"
+  ],
+  "matcher_events": [
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure"
+  ],
+  "flat_group": {
+    "hooks": [
+      {
+        "type": "process",
+        "command": "@PYTHON@",
+        "args": [
+          "-IB",
+          "@HOOK_CLI@",
+          "zcode",
+          "@OUTBOX@",
+          "@MAPPING@"
+        ],
+        "enabled": true,
+        "timeoutMs": 2000,
+        "onError": "allow"
+      }
+    ]
+  },
+  "matcher_group": {
+    "matcher": "*",
+    "hooks": [
+      {
+        "type": "process",
+        "command": "@PYTHON@",
+        "args": [
+          "-IB",
+          "@HOOK_CLI@",
+          "zcode",
+          "@OUTBOX@",
+          "@MAPPING@"
+        ],
+        "enabled": true,
+        "timeoutMs": 2000,
+        "onError": "allow"
+      }
+    ]
+  },
+  "notes": "仅注册 ZCode 官方支持的 7 个只读事件，写入 hooks.enabled = true 与 hooks.events.<Event>，使用 type='process' + timeoutMs=2000 + onError='allow'（绝不写入未支持的 SubagentStart/StopFailure 等键，避免 Zod .strict() 报错），修改前创建 0600 时间戳备份并支持精确回滚。"
+}

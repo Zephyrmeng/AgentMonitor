@@ -12,11 +12,13 @@ from urllib.parse import urlsplit
 from shared.protocol import (
     DISPLAY_FIELDS,
     TELEMETRY_FIELDS,
+    TELEMETRY_ONLY_SOURCES,
     strip_display_fields_event,
     strip_telemetry_fields_event,
 )
 from .outbox import Outbox
 from .telemetry_loop import TelemetryLoop
+from .usage_probe import resolve_codex_dir
 
 _MAX_ENDPOINT_OVERRIDE_BYTES = 1024
 _MAX_SECRET_FILE_BYTES = 4096
@@ -165,7 +167,7 @@ def http_transport(endpoint, bearer=None):
 def _has_telemetry_extensions(batch):
     return any(
         any(k in event["payload"] for k in (*TELEMETRY_FIELDS, "usage_summary"))
-        or event["payload"].get("source") == "claude_code"
+        or event["payload"].get("source") in TELEMETRY_ONLY_SOURCES
         for event in batch
     )
 
@@ -184,6 +186,7 @@ class Sender:
         self.outbox, self.post = outbox, post
         self.clock, self.monotonic = clock, monotonic
         self.interval, self.next_heartbeat = heartbeat_interval, monotonic()
+        resolved_codex_dir = codex_dir if codex_dir is not None else resolve_codex_dir()
         self.telemetry = TelemetryLoop(
             enable_default_probes=enable_telemetry,
             usage_probe=usage_probe,
@@ -191,7 +194,7 @@ class Sender:
             liveness_probe=liveness_probe,
             liveness_interval=liveness_interval,
             stale_grace_seconds=stale_grace_seconds,
-            codex_dir=codex_dir,
+            codex_dir=resolved_codex_dir,
             clock=clock,
         )
 
@@ -258,6 +261,7 @@ def main():
     parser.add_argument("--usage-interval", type=float, default=60.0)
     parser.add_argument("--liveness-interval", type=float, default=30.0)
     parser.add_argument("--stale-grace-seconds", type=float, default=45.0)
+    parser.add_argument("--codex-dir", default=None)
     parser.add_argument("--disable-telemetry", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
@@ -275,6 +279,7 @@ def main():
             usage_interval=args.usage_interval,
             liveness_interval=args.liveness_interval,
             stale_grace_seconds=args.stale_grace_seconds,
+            codex_dir=args.codex_dir if args.codex_dir is not None else resolve_codex_dir(),
         )
         while True:
             if not sender.tick():

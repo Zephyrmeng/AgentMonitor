@@ -1,0 +1,49 @@
+{
+  "operation": "merge_qoder_settings_hooks",
+  "target": "~/.qoder/settings.json",
+  "source": "qoder",
+  "marker": "collector/hook_cli.py",
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionDenied",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "SessionEnd"
+  ],
+  "matcher_events": [
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionDenied",
+    "Notification"
+  ],
+  "flat_group": {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@QODER_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "matcher_group": {
+    "matcher": "*",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@QODER_OBSERVER@",
+        "timeout": 2
+      }
+    ]
+  },
+  "notes": "仅注册 V1 严格只读观察 Hook（同步短超时 timeout=2s、输出 {}、exit 0，严禁启用 async: true 以免异步输出注入模型上下文），默认按 QODER_CONFIG_DIR > QODERCN_CONFIG_DIR > QODER_HOME > 实际存在的 ~/.qoder 或国内版 ~/.qoder-cn 智能解析 settings.json，保留用户已有 Hook 与配置，修改前创建 0600 时间戳备份并支持精确回滚。"
+}

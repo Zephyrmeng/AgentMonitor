@@ -432,3 +432,32 @@ def test_strict_python310_fromisoformat_simulation_across_collector_parsers(monk
         assert liveness._parse_timestamp(raw) is not None
         assert outbox_mod._parse_utc_epoch(raw) is not None
         assert usage_mod._parse_datetime(raw) is not None
+
+
+def test_sender_resolves_codex_home_default_and_downgrades_new_sources_on_422(tmp_path, monkeypatch):
+    codex_home = tmp_path / "codex_home"
+    codex_home.mkdir()
+    monkeypatch.delenv("AGENT_MONITOR_CODEX_DIR", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    redactor = Redactor()
+    with Outbox(":memory:") as queue:
+        sender = Sender(queue, lambda body: 200)
+        assert sender.telemetry.codex_dir == codex_home
+
+    for new_src in ("workbuddy", "kimi_code", "zcode", "qwen_code", "qoder"):
+        posted: list[list[dict]] = []
+        statuses = iter([422, 200])
+
+        def post_old_relay(body: dict) -> int:
+            posted.append(body["events"])
+            return next(statuses)
+
+        with Outbox(":memory:") as q:
+            ident = redactor.independent(new_src, f"s-{new_src}", None)
+            q.observe_hook(ident, "run.started")
+            sender = Sender(q, post_old_relay)
+            sender.next_heartbeat = float("inf")
+            assert sender.tick() is True and len(posted) == 2
+            assert posted[0][0]["payload"]["source"] == new_src
+            assert posted[1][0]["payload"]["source"] == "codex_cli"

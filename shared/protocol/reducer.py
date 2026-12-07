@@ -176,6 +176,7 @@ class _Run:
         self.order = _Order()
         self.pending = {}
         self.resolved = set()
+        self.resolved_unkeyed = defaultdict(_Order)
         self.error_order = _Order()
         self.last_tool_error = None
         self.activity = None
@@ -204,8 +205,15 @@ class _Run:
         if kind == "run.observed" and self.current is not None and tid != self.current:
             return False, False
         key = (tid, p["request_id"])
-        if kind in _WAIT and (*key, _WAIT[kind]) in self.resolved:
-            return False, False
+        if kind in _WAIT:
+            wait_state = _WAIT[kind]
+            if p["request_id"] is not None:
+                if (*key, wait_state) in self.resolved:
+                    return False, False
+            else:
+                unkeyed_order = self.resolved_unkeyed.get((tid, wait_state))
+                if unkeyed_order is not None and not unkeyed_order.allows(stamp):
+                    return False, False
         # A previously seen, superseded turn can never become current again.
         previous = self.current
         newer = self.order.allows(stamp)
@@ -242,7 +250,12 @@ class _Run:
             alert = active and fresh
         for state in resolves:
             binding = (*key, state)
-            self.resolved.add(binding)
+            if p["request_id"] is not None:
+                self.resolved.add(binding)
+            else:
+                order = self.resolved_unkeyed[(tid, state)]
+                if order.allows(stamp):
+                    order.record(stamp)
             if self.pending.pop(binding, None) is not None:
                 changed = True
 

@@ -11,11 +11,22 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collector.adapters import antigravity_hook, codex_hook
 from collector.local_titles import (
+    AntigravityLocalMetadata,
     CodexLocalMetadata,
+    WorkBuddyLocalMetadata,
     classify_codex_source,
+    is_kimi_session_lock_alive,
+    lookup_antigravity_metadata,
     lookup_antigravity_title,
+    lookup_claude_title,
     lookup_codex_metadata,
+    lookup_kimi_title,
+    lookup_qoder_title,
+    lookup_qwen_code_title,
+    lookup_workbuddy_metadata,
+    lookup_zcode_title,
     parse_pbtxt_title,
+    read_kimi_session_lock,
 )
 from collector.outbox import Outbox
 from collector.redactor import Redactor
@@ -334,3 +345,168 @@ def test_hook_cli_subprocess_isolated_enrichment_and_empty_env(tmp_path):
         assert batch[0]["payload"]["run_title"] == "子进程主对话"
         assert batch[1]["payload"]["source"] == "codex_cli"
         assert batch[1]["payload"]["run_title"] == "子进程 Codex 对话"
+
+
+def test_antigravity_three_surfaces_and_codex_home_env(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    cli_dir = fake_home / ".gemini/antigravity-cli"
+    (cli_dir / "brain/conv-cli").mkdir(parents=True)
+    con = sqlite3.connect(cli_dir / "conversation_summaries.db")
+    con.execute(
+        "CREATE TABLE conversation_summaries ("
+        "conversation_id TEXT PRIMARY KEY, title TEXT, agent_name TEXT, "
+        "parent_conversation_id TEXT, nesting_depth INTEGER, status TEXT, killed INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO conversation_summaries VALUES ('conv-cli', 'CLI 会话标题', 'worker', 'parent-1', 1, 'CASCADE_RUN_STATUS_RUNNING', 0)"
+    )
+    con.commit()
+    con.close()
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.delenv("AGENT_MONITOR_ANTIGRAVITY_DIR", raising=False)
+    meta = lookup_antigravity_metadata("conv-cli", artifact_dir=cli_dir / "brain/conv-cli")
+    assert meta == AntigravityLocalMetadata(
+        title="CLI 会话标题", agent_name="worker", parent_conversation_id="parent-1",
+        nesting_depth=1, status="CASCADE_RUN_STATUS_RUNNING", killed=False,
+    )
+    assert lookup_antigravity_title("conv-cli") == "CLI 会话标题"
+
+    # Codex respects $CODEX_HOME and ignores internal/review subagents.
+    codex_home = tmp_path / "custom-codex"
+    codex_home.mkdir()
+    _make_codex_state_db(codex_home / "state_5.sqlite", [
+        ("s-home", "cli", "codex_cli_rs", "自定义 CODEX_HOME 标题", "", ""),
+        ("s-review", '{"subagent":"review"}', "codex_cli_rs", "内部审查", "", ""),
+    ])
+    monkeypatch.delenv("AGENT_MONITOR_CODEX_DIR", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    assert lookup_codex_metadata("s-home").curated_title == "自定义 CODEX_HOME 标题"
+    assert lookup_codex_metadata("s-review").ignored is True
+
+
+def test_claude_workbuddy_kimi_zcode_qwen_readonly_titles_and_kimi_lock(tmp_path):
+    # 1) Claude Code: custom-title > ai-title > summary + sessions-index.json + symlink reject.
+    cc_dir = tmp_path / "claude"
+    cc_proj = cc_dir / "projects/-Users-demo"
+    cc_proj.mkdir(parents=True)
+    tx1 = cc_proj / "cc-1.jsonl"
+    tx1.write_text(
+        json.dumps({"type": "summary", "summary": "摘要"}) + "\n"
+        + json.dumps({"type": "ai-title", "aiTitle": "AI 标题"}) + "\n"
+        + json.dumps({"type": "custom-title", "customTitle": "手动重命名"}) + "\n",
+        encoding="utf-8",
+    )
+    assert lookup_claude_title("cc-1", transcript_path=tx1, claude_dir=cc_dir) == "手动重命名"
+    (cc_proj / "sessions-index.json").write_text(
+        json.dumps({"version": 1, "entries": [{"sessionId": "cc-idx", "summary": "索引摘要"}]}), encoding="utf-8",
+    )
+    assert lookup_claude_title("cc-idx", claude_dir=cc_dir) == "索引摘要"
+    outside = tmp_path / "leak.jsonl"
+    outside.write_text(json.dumps({"type": "custom-title", "customTitle": "越界"}) + "\n", encoding="utf-8")
+    sym_tx = cc_proj / "cc-sym.jsonl"
+    sym_tx.symlink_to(outside)
+    assert lookup_claude_title("cc-sym", transcript_path=sym_tx, claude_dir=cc_dir) is None
+
+    # 2) WorkBuddy: workbuddy.db custom_title/title/cwd + JSONL ai-title fallback.
+    wb_dir = tmp_path / "wb"
+    (wb_dir / "projects/demo").mkdir(parents=True)
+    con = sqlite3.connect(wb_dir / "workbuddy.db")
+    con.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, custom_title TEXT, title TEXT, status TEXT, transport TEXT, deleted_at INTEGER)")
+    con.execute("INSERT INTO sessions VALUES ('wb-1', '/tmp/proj', '自定义 WB', '自动 WB', 'active', 'local', NULL)")
+    con.execute("INSERT INTO sessions VALUES ('wb-2', '/tmp/proj2', NULL, NULL, 'active', 'local', NULL)")
+    con.commit()
+    con.close()
+    (wb_dir / "projects/demo/wb-2.jsonl").write_text(json.dumps({"type": "ai-title", "aiTitle": "WB JSONL 标题"}) + "\n", encoding="utf-8")
+    assert lookup_workbuddy_metadata("wb-1", workbuddy_dir=wb_dir) == WorkBuddyLocalMetadata(
+        title="自定义 WB", cwd="/tmp/proj", status="active", transport="local",
+    )
+    assert lookup_workbuddy_metadata("wb-2", workbuddy_dir=wb_dir).title == "WB JSONL 标题"
+
+    # 3) Kimi Code: state.json + wire.jsonl + active lock helper.
+    km_dir = tmp_path / "kimi"
+    sdir = km_dir / "sessions/wd_demo/session_1"
+    (sdir / "agents/main").mkdir(parents=True)
+    (sdir / "state.json").write_text(json.dumps({"id": "session_1", "title": "Kimi 状态标题"}), encoding="utf-8")
+    (km_dir / "session_index.jsonl").write_text(json.dumps({"sessionId": "session_1", "sessionDir": str(sdir)}) + "\n", encoding="utf-8")
+    assert lookup_kimi_title("session_1", kimi_dir=km_dir) == "Kimi 状态标题"
+
+    sdir2 = km_dir / "sessions/wd_demo/session_2"
+    wire2 = sdir2 / "agents/main/wire.jsonl"
+    wire2.parent.mkdir(parents=True)
+    wire2.write_text(json.dumps({"session_title": "Kimi Wire 标题"}) + "\n", encoding="utf-8")
+    assert lookup_kimi_title("session_2", transcript_path=wire2, kimi_dir=km_dir) == "Kimi Wire 标题"
+
+    locks_dir = km_dir / "locks/sessions"
+    locks_dir.mkdir(parents=True)
+    (locks_dir / "session_1.lock").write_text(json.dumps({"pid": os.getpid(), "hostname": "test-host"}), encoding="utf-8")
+    assert read_kimi_session_lock("session_1", kimi_dir=km_dir)["pid"] == os.getpid()
+    assert is_kimi_session_lock_alive("session_1", kimi_dir=km_dir, hostname="test-host") is True
+    assert is_kimi_session_lock_alive("session_missing", kimi_dir=km_dir, hostname="test-host") is False
+    (locks_dir / "session_dead.lock").write_text(json.dumps({"pid": 99999999, "hostname": "test-host"}), encoding="utf-8")
+    assert is_kimi_session_lock_alive("session_dead", kimi_dir=km_dir, hostname="test-host") is False
+    (locks_dir / "session_remote.lock").write_text(json.dumps({"pid": 99999999, "hostname": "other-host"}), encoding="utf-8")
+    assert is_kimi_session_lock_alive("session_remote", kimi_dir=km_dir, hostname="test-host") is True
+
+    # 4) ZCode: db.sqlite session table (custom / generated / skip default & deleted).
+    zc_dir = tmp_path / "zcode"
+    (zc_dir / "db").mkdir(parents=True)
+    con = sqlite3.connect(zc_dir / "db/db.sqlite")
+    con.execute("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, title_source TEXT, time_deleted INTEGER)")
+    con.executemany("INSERT INTO session VALUES (?,?,?,?)", [
+        ("z-1", "ZCode 生成标题", "generated", None),
+        ("z-def", "New Session", "default", None),
+        ("z-del", "已删除会话", "custom", 123456),
+    ])
+    con.commit()
+    con.close()
+    assert lookup_zcode_title("z-1", zcode_dir=zc_dir) == "ZCode 生成标题"
+    assert lookup_zcode_title("z-def", zcode_dir=zc_dir) is None
+    assert lookup_zcode_title("z-del", zcode_dir=zc_dir) is None
+
+    # 5) Qwen Code: <sessionId>.title.json sidecar via transcript_path and scan.
+    qw_dir = tmp_path / "qwen"
+    chats = qw_dir / "projects/-Users-demo/chats"
+    chats.mkdir(parents=True)
+    (chats / "qw-1.jsonl").write_text("{}\n", encoding="utf-8")
+    (chats / "qw-1.title.json").write_text(
+        json.dumps({"version": 1, "displayName": "Qwen 会话标题", "source": "manual"}), encoding="utf-8",
+    )
+    assert lookup_qwen_code_title("qw-1", transcript_path=chats / "qw-1.jsonl", qwen_dir=qw_dir) == "Qwen 会话标题"
+    assert lookup_qwen_code_title("qw-1", qwen_dir=qw_dir) == "Qwen 会话标题"
+
+    # 6) Qoder & Qoder CN: JSONL custom-title, sidecar, sessions-index, and symlink rejection.
+    qd_dir = tmp_path / "qoder"
+    qd_proj = qd_dir / "projects/demo-app"
+    qd_proj.mkdir(parents=True)
+    qd_tx = qd_proj / "qd-1.jsonl"
+    qd_tx.write_text(json.dumps({"type": "custom-title", "customTitle": "Qoder 主标题"}) + "\n", encoding="utf-8")
+    (qd_proj / "qd-2.title.json").write_text(
+        json.dumps({"version": 1, "displayName": "Qoder Sidecar 标题", "source": "auto"}), encoding="utf-8",
+    )
+    (qd_proj / "sessions-index.json").write_text(
+        json.dumps({"entries": [{"sessionId": "qd-3", "summary": "Qoder 索引摘要"}]}), encoding="utf-8",
+    )
+    assert lookup_qoder_title("qd-1", transcript_path=qd_tx, qoder_dir=qd_dir) == "Qoder 主标题"
+    assert lookup_qoder_title("qd-1", qoder_dir=qd_dir) == "Qoder 主标题"
+    assert lookup_qoder_title("qd-2", qoder_dir=qd_dir) == "Qoder Sidecar 标题"
+    assert lookup_qoder_title("qd-3", qoder_dir=qd_dir) == "Qoder 索引摘要"
+
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text(json.dumps({"type": "custom-title", "customTitle": "禁止越界读取"}) + "\n", encoding="utf-8")
+    sym = qd_proj / "qd-sym.jsonl"
+    sym.symlink_to(outside)
+    assert lookup_qoder_title("qd-sym", transcript_path=sym, qoder_dir=qd_dir) is None
+
+
+def test_lookup_qoder_title_auto_detects_cn_directory(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    cn_proj = fake_home / ".qoder-cn/projects/cn-repo"
+    cn_proj.mkdir(parents=True)
+    cn_tx = cn_proj / "qd-cn-1.jsonl"
+    cn_tx.write_text(json.dumps({"type": "ai-title", "aiTitle": "Qoder CN 国内版标题"}) + "\n", encoding="utf-8")
+    for key in ("AGENT_MONITOR_QODER_DIR", "QODER_CONFIG_DIR", "QODERCN_CONFIG_DIR", "QODER_HOME"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    assert lookup_qoder_title("qd-cn-1", transcript_path=cn_tx) == "Qoder CN 国内版标题"
+    assert lookup_qoder_title("qd-cn-1") == "Qoder CN 国内版标题"
