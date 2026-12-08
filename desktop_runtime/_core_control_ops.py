@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+from collector.redactor import alias
 from shared.protocol.control import validate_scope
 
 from ._core_ipc import IPCError
@@ -13,8 +14,40 @@ from .diagnostics import VERSION
 
 _SETTLED_EVENT_TYPES = frozenset({
     "run.completed", "run.failed", "run.cancelled", "run.running",
-    "turn.completed", "approval.resolved", "question.answered",
+    "turn.completed", "turn.ended", "turn.failed",
+    "tool.finished", "tool.failed",
+    "approval.resolved", "question.answered", "reply.received",
 })
+_RAW_SETTLEMENT_HOOK_EVENTS = frozenset({
+    "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd",
+})
+_SOURCE_RUN_ALIASES = {
+    "codebuddy": ("codebuddy",), "cbc": ("codebuddy",),
+    "claude": ("claude_code",), "claude_code": ("claude_code",),
+    "codex": ("codex_cli", "codex_desktop"),
+    "codex_cli": ("codex_cli",), "codex_desktop": ("codex_desktop",),
+    "dsh": ("deepseek_harness",), "deepseek": ("deepseek_harness",),
+    "deepseek_harness": ("deepseek_harness",), "deepseek-harness": ("deepseek_harness",),
+}
+
+
+def _normalized_sources(source) -> tuple[str, ...]:
+    if not isinstance(source, str):
+        return ()
+    key = source.strip().lower()
+    return _SOURCE_RUN_ALIASES.get(key, (key,))
+
+
+def _event_run_id(event) -> str | None:
+    if not isinstance(event, dict):
+        return None
+    payload = event.get("payload")
+    run_id = (payload.get("run_id") if isinstance(payload, dict) else None) or event.get("run_id")
+    return run_id if isinstance(run_id, str) and run_id else None
+
+
+def _dedupe(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(values))
 
 
 def init_core_control(core):
@@ -79,19 +112,55 @@ def core_control_state(core):
     return {**state, "has_controllable_phone": core.pairings.has_controllable_phone()}
 
 
-def core_observe_local_resolution(core, events):
+def core_observe_local_resolution(core, events) -> list[str]:
     """Best-effort auto-withdraw of pending cards when a local terminal event settles an action."""
     gate = getattr(core, "control_gate", None)
     if gate is None or not isinstance(events, (list, tuple)):
-        return
+        return []
+    removed: list[str] = []
     for event in events:
         if not isinstance(event, dict) or event.get("event_type") not in _SETTLED_EVENT_TYPES:
             continue
         payload = event.get("payload")
         payload = payload if isinstance(payload, dict) else {}
         try:
-            gate.resolve_locally(
+            removed.extend(gate.resolve_locally(
                 run_id=payload.get("run_id") or event.get("run_id"),
-                request_id=payload.get("request_id"), reason="local_settled")
+                request_id=payload.get("request_id"), reason="local_settled"))
         except Exception:
             continue
+    return _dedupe(removed)
+
+
+def core_observe_raw_hook_settlement(core, source: str, record: dict, events=None) -> list[str]:
+    """Best-effort auto-withdraw for raw hook records that settle locally without producing events."""
+    removed = list(core_observe_local_resolution(core, events or ()))
+    gate = getattr(core, "control_gate", None)
+    if gate is None or not isinstance(record, dict):
+        return _dedupe(removed)
+    if record.get("hook_event_name") not in _RAW_SETTLEMENT_HOOK_EVENTS:
+        return _dedupe(removed)
+    event_batch = events if isinstance(events, (list, tuple)) else ()
+    run_ids = [rid for rid in (_event_run_id(event) for event in event_batch) if rid]
+    session_id = record.get("session_id")
+    if isinstance(session_id, str) and session_id:
+        agent_id = record.get("agent_id")
+        for norm_src in _normalized_sources(source):
+            try:
+                if isinstance(agent_id, str) and agent_id.strip():
+                    run_ids.append(alias("child", norm_src, session_id, agent_id.strip()))
+                run_ids.append(alias("run", norm_src, session_id))
+            except Exception:
+                continue
+    request_id = record.get("request_id") or record.get("call_id") or record.get("tool_use_id")
+    for run_id in run_ids:
+        try:
+            removed.extend(gate.resolve_locally(run_id=run_id, reason="local_settled"))
+        except Exception:
+            continue
+    if isinstance(request_id, str) and request_id:
+        try:
+            removed.extend(gate.resolve_locally(request_id=request_id, reason="local_settled"))
+        except Exception:
+            pass
+    return _dedupe(removed)

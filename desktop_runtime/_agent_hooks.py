@@ -11,8 +11,11 @@ import stat
 
 from ._agent_hooks_dsh import DSH_EVENTS, DSH_MATCHERS
 from ._agent_hooks_extended import (
+    PERMISSION_CONTROL_TIMEOUT,
+    PERMISSION_CONTROL_WAIT_SEC,
     codex_managed_hooks_only,
     normalize_codex_handler_for_hash,
+    with_control_wait_arg,
     zcode_process_handler,
 )
 from ._agent_hooks_toml import KIMI_EVENTS, format_kimi_hook_entry
@@ -209,8 +212,13 @@ def windows_powershell(env=None):
 _DSH_WIN_NATIVE_SOURCES = frozenset({"dsh", "deepseek", "deepseek_harness", "deepseek-harness"})
 
 
-def hook_command(args, state_file, source, platform, env=None):
+def hook_command(args, state_file, source, platform, env=None, *, control_wait_sec=None):
     args = [*args, "--source", source, "--state", str(state_file)]
+    if (
+        isinstance(control_wait_sec, (int, float)) and not isinstance(control_wait_sec, bool)
+        and control_wait_sec > 0
+    ):
+        args = [*args, "--control-wait-sec", str(int(control_wait_sec))]
     if platform != "win32":
         return shlex.join(args) + " 2>/dev/null || printf '{}\\n'"
 
@@ -237,7 +245,8 @@ def hook_command(args, state_file, source, platform, env=None):
     return f'"{ps}" -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand {encoded}'
 
 
-def expected_groups(agent, command, *, helper=None, state_file=None):
+def expected_groups(agent, command, *, helper=None, state_file=None, control_enabled=False,
+                    permission_command=None, codex_permission_timeout=None):
     if agent == "kimi_code":
         return {event: format_kimi_hook_entry(event, command, timeout=2) for event in _EVENTS[agent]}
     if agent == "zcode":
@@ -252,17 +261,32 @@ def expected_groups(agent, command, *, helper=None, state_file=None):
                 "enabled": True, "timeoutMs": 2000, "onError": "allow",
             }
         return {
-            event: {"hooks": [handler], **({"matcher": "*"} if event in _ZCODE_MATCHERS else {})}
+            event: {"hooks": [dict(handler)], **({"matcher": "*"} if event in _ZCODE_MATCHERS else {})}
             for event in _EVENTS[agent]
         }
     handler = {"type": "command", "command": command, "timeout": 2}
     if agent == "claude":
         handler["onFailure"] = "continue"
+    permission_handler = None
+    if agent in ("codebuddy", "claude") and control_enabled is True:
+        permission_handler = dict(handler)
+        permission_handler["timeout"] = PERMISSION_CONTROL_TIMEOUT
+        permission_handler["command"] = permission_command or with_control_wait_arg(
+            command, wait_sec=PERMISSION_CONTROL_WAIT_SEC)
+    elif (
+        agent == "codex" and isinstance(codex_permission_timeout, (int, float))
+        and not isinstance(codex_permission_timeout, bool) and codex_permission_timeout > 0
+    ):
+        permission_handler = dict(handler)
+        permission_handler["timeout"] = int(codex_permission_timeout)
+        if permission_command is not None:
+            permission_handler["command"] = permission_command
     if agent == "antigravity":
         group = {"enabled": True}
         for event in _EVENTS[agent]:
             group[event] = (
-                [{"matcher": "*", "hooks": [handler]}] if event in ("PreToolUse", "PostToolUse") else [handler]
+                [{"matcher": "*", "hooks": [dict(handler)]}]
+                if event in ("PreToolUse", "PostToolUse") else [dict(handler)]
             )
         return {_AG_GROUP: group}
     matcher_set = {
@@ -274,7 +298,10 @@ def expected_groups(agent, command, *, helper=None, state_file=None):
         "deepseek_harness": DSH_MATCHERS,
     }.get(agent, frozenset())
     return {
-        event: {"hooks": [handler], **({"matcher": "*"} if event in matcher_set else {})}
+        event: {
+            "hooks": [dict(permission_handler) if event == "PermissionRequest" and permission_handler else dict(handler)],
+            **({"matcher": "*"} if event in matcher_set else {}),
+        }
         for event in _EVENTS[agent]
     }
 

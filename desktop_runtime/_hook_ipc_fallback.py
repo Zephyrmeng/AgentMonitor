@@ -230,6 +230,9 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
 
     if accepted and hasattr(core, "_board_mirror") and core._board_mirror is not None:
         core._board_mirror.observe_batch(accepted)
+    if accepted:
+        from ._core_control_ops import core_observe_local_resolution
+        core_observe_local_resolution(core, accepted)
     return {"accepted": len(accepted), "monitoring": True}
 
 
@@ -285,4 +288,6 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
 
     if new_events and hasattr(core, "_board_mirror") and core._board_mirror is not None:
         core._board_mirror.observe_batch(new_events)
+    from ._core_control_ops import core_observe_raw_hook_settlement
+    core_observe_raw_hook_settlement(core, source, record, new_events)
     return {"accepted": len(new_events), "monitoring": True}

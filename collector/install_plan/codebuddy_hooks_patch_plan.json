@@ -40,5 +40,21 @@
       }
     ]
   },
+  "control_permission_group": {
+    "matcher": "*",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "@CODEBUDDY_OBSERVER@ --control-wait-sec 115",
+        "timeout": 120
+      }
+    ]
+  },
+  "control_timeout_split": {
+    "event": "PermissionRequest",
+    "enabled_timeout": 120,
+    "disabled_timeout": 2,
+    "control_wait_sec": 115
+  },
   "notes": "仅注册 10 个 V1 严格只读观察 Hook（exit 0 + {}，timeout=2s），保留已有用户 Hook 与其他设置字段（enabledPlugins/sandbox 等）；CodeBuddy 独立目录解析为 CODEBUDDY_CONFIG_DIR > ~/.codebuddy，与 WORKBUDDY_CONFIG_DIR / ~/.workbuddy 严格隔离；修改前创建 0600 时间戳备份并支持精确回滚。"
 }

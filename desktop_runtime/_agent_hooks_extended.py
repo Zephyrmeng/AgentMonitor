@@ -1,9 +1,11 @@
 """Extended multi-agent hook helpers, policy checks, and ZCode/Antigravity/Claude safeguards."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -29,6 +31,50 @@ _CODEX_MATCHER_EVENTS = frozenset({
     "SessionStart", "SessionEnd", "SubagentStart", "SubagentStop",
 })
 _CODEX_SHORT_TIMEOUT_EVENTS = frozenset({"SessionEnd", "Interrupt"})
+
+PERMISSION_CONTROL_TIMEOUT = 120
+PERMISSION_CONTROL_WAIT_SEC = 115
+
+_ENCODED_COMMAND = re.compile(r"(-EncodedCommand\s+)([A-Za-z0-9+/=]+)$")
+
+
+def _insert_before_anchor(command: str, inserted: str, anchor: str) -> str:
+    index = command.find(anchor)
+    if index < 0:
+        return command + inserted
+    return command[:index] + inserted + command[index:]
+
+
+def with_control_wait_arg(command: str, wait_sec: int = PERMISSION_CONTROL_WAIT_SEC) -> str:
+    """Add `--control-wait-sec` to an observer command while preserving its fail-open tail."""
+    if not isinstance(command, str) or "--control-wait-sec" in command:
+        return command
+    wait = int(wait_sec)
+    match = _ENCODED_COMMAND.search(command)
+    if match:
+        try:
+            script = base64.b64decode(match[2]).decode("utf-16-le")
+        except (ValueError, UnicodeDecodeError):
+            return command
+        if "--control-wait-sec" in script:
+            return command
+        script = _insert_before_anchor(script, f" '--control-wait-sec' '{wait}'", " 2>$null")
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        return command[:match.start(2)] + encoded + command[match.end(2):]
+    return _insert_before_anchor(command, f" --control-wait-sec {wait}", " 2>/dev/null")
+
+
+def upgrade_codex_permission_group(
+    group: dict, *, timeout: int = PERMISSION_CONTROL_TIMEOUT, permission_command: str | None = None,
+) -> dict:
+    """Copy a Codex `PermissionRequest` group with an explicit longer observer timeout."""
+    upgraded = dict(group)
+    hooks = [dict(hook) if isinstance(hook, dict) else hook for hook in group.get("hooks") or []]
+    hooks[0]["timeout"] = int(timeout)
+    if permission_command is not None:
+        hooks[0]["command"] = permission_command
+    upgraded["hooks"] = hooks
+    return upgraded
 
 
 def _read_regular_small(path: Path, *, limit: int = _MAX_POLICY_BYTES) -> bytes | None:
