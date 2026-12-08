@@ -14,8 +14,8 @@ android {
         applicationId = "dev.agentmonitor"
         minSdk = 33
         targetSdk = 37
-        versionCode = 24
-        versionName = "1.2.0"
+        versionCode = 25
+        versionName = "1.2.5"
     }
 
     val keystorePath = System.getenv("AGENT_MONITOR_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }

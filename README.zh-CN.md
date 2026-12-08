@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor v1.2.0 — 用 Android 手机只读查看 macOS 与 Windows 上 9 款本地 AI 编程助手的实时进度、审批提醒与剩余额度">
+  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor v1.2.5 — 用 Android 手机只读查看 macOS 与 Windows 上 9 款本地 AI 编程助手的实时进度、审批提醒与剩余额度">
 </p>
 
 # Agent Monitor
@@ -50,13 +50,13 @@
 
 ## 下载安装
 
-前往 [GitHub Releases（`v1.2.0`）](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) 下载对应系统的正式版安装包。下载后建议对照同页的 `SHA256SUMS.txt` 核对文件完整性。
+前往 [GitHub Releases（`v1.2.5`）](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) 下载对应系统的正式版安装包。下载后建议对照同页的 `SHA256SUMS.txt` 核对文件完整性。
 
 | 设备 | 适用系统 | 安装包文件 | 说明 |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon（M 系列芯片） | `AgentMonitor-1.2.0-macos-arm64.dmg` | 打开后拖入「应用程序」即可使用（当前为开发者本地签名，首次打开请看下方放行提示） |
-| **Windows** | Windows 11（64 位 `x64`） | `AgentMonitor-1.2.0-windows-x64-setup.exe` 或便携版 `AgentMonitor-1.2.0-windows-x64-portable.zip` | 无需管理员权限，装完直接可用（当前暂未附加商业证书签名） |
-| **Android** | Android 13–17 手机 | `AgentMonitor-v1.2.0-release.apk` | 正式签名安装包；若此前装过开发测试版 `app-debug.apk`，请先卸载旧测试包再安装 |
+| **macOS** | Apple Silicon（M 系列芯片） | `AgentMonitor-1.2.5-macos-arm64.dmg` | 打开后拖入「应用程序」即可使用（当前为开发者本地签名，首次打开请看下方放行提示） |
+| **Windows** | Windows 11（64 位 `x64`） | `AgentMonitor-1.2.5-windows-x64-setup.exe` 或便携版 `AgentMonitor-1.2.5-windows-x64-portable.zip` | 无需管理员权限，装完直接可用（当前暂未附加商业证书签名） |
+| **Android** | Android 13–17 手机 | `AgentMonitor-v1.2.5-release.apk` | 正式签名安装包；若此前装过开发测试版 `app-debug.apk`，请先卸载旧测试包再安装 |
 
 <details>
 <summary><strong>首次打开或安装时遇到系统安全提示怎么办？（点击展开单应用放行方法）</strong></summary>
@@ -65,7 +65,7 @@
 
 - **macOS 15+**：将 `AgentMonitor.app` 拖入 `/Applications`（应用程序）并打开一次；弹出提示时先点 **完成（Done）**，随后前往 **系统设置 → 隐私与安全性 → 安全性**，在 `AgentMonitor` 旁点击 **仍要打开（Open Anyway）**。
 - **Windows 11**：运行安装程序或便携包时若出现 SmartScreen 提示，点击 **更多信息（More info）→ 仍要运行（Run anyway）**。
-- **Android / 小米 HyperOS**：安装 `AgentMonitor-v1.2.0-release.apk` 时，仅允许当前浏览器或文件管理器安装应用，并保持系统安全检测开启。
+- **Android / 小米 HyperOS**：安装 `AgentMonitor-v1.2.5-release.apk` 时，仅允许当前浏览器或文件管理器安装应用，并保持系统安全检测开启。
 
 </details>
 
@@ -100,7 +100,7 @@
 | **macOS（Apple Silicon）** | 电脑监控端 | **已在实机完整验证**：日常安装升级、开机自启、菜单栏常驻、多助手接入与额度同步均可稳定使用 |
 | **Android 13–17** | 手机查看端 | **已在小米 17 Pro（HyperOS 4 / Android 17）实机与模拟器完整验证**：扫码连接、超级岛实况胶囊、4 种尺寸小组件与 4G/5G 切换均已实测 |
 | **Windows 11（`x64`）** | 电脑监控端 | **已在中文 Windows 11 真机与云端构建完整验证**：200% 高分屏界面、托盘快览、沙盒回环投递、多助手接入与安装/升级冒烟测试均已实测 |
-| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | 暂未适配 | 当前 `v1.2.0` 未打包或未验证，暂不支持 |
+| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | 暂未适配 | 当前 `v1.2.5` 未打包或未验证，暂不支持 |
 
 ### 已适配的 9 款本地 AI 编程助手
 
@@ -148,7 +148,7 @@
 <summary><strong>安全与隐私是怎么保障的？（点击查看只读架构图与隐私边界）</strong></summary>
 
 <p align="center">
-  <img src="./assets/readme/architecture-zh.svg" width="100%" alt="Agent Monitor v1.2.0 单向只读架构图">
+  <img src="./assets/readme/architecture-zh.svg" width="100%" alt="Agent Monitor v1.2.5 单向只读架构图">
 </p>
 
 - **物理级单向只读**：写入本地 AI 助手的观察脚本每次只向助手返回空结果 `{}`，绝不替你批准高危命令或干预任务运行；电脑端与远程中继均从协议层拒绝任何远程控制请求。

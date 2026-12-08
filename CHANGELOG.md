@@ -2,6 +2,20 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.2.5] - 2026-12-08
+
+Feature and signal-accuracy release introducing standalone `CodeBuddy CLI` 10-source monitoring across protocol, collector, desktop, and Android, read-only failed-run dismissal with 24-hour historical auto-denoising on desktop, and a fix eliminating false `run.idle` transitions for Antigravity subagents waiting on background tasks.
+
+### Standalone CodeBuddy CLI 10th Source (`shared/`, `collector/`, `desktop_runtime/`, `desktop_ui/`, `android/`)
+- **Full-stack `codebuddy` source (`shared/protocol/schema.json`, `telemetry.py`, `collector/adapters/codebuddy_hook.py`, `collector/install_plan/codebuddy_hooks_patch_plan.json`, `collector/local_titles_codebuddy.py`, `collector/usage_codebuddy_probe.py`)**: Added independent `codebuddy` monitoring isolated under `~/.codebuddy` (`CODEBUDDY_CONFIG_DIR`) separate from `~/.workbuddy`, with 10 read-only observation hooks (`exit 0` + `{}`), sanitized local title & token usage probes, symlink guards, broken `WorkBuddy.app` CLI path rejection (`platform_adapters/_shell_path.py`, `desktop_runtime/_agent_hooks_extended.py`), and legacy fallback compatibility (`_LEGACY_SOURCE_FALLBACK`).
+- **Desktop & Android 10-source branding (`desktop_ui/brand_icons.py`, `_brand_svg_paths.py`, `pages_status.py`, `quota_settings_card.py`, `android/.../MonitorModels.kt`, `DisplayMapper.kt`, `WidgetModels.kt`, `LiveUpdateRotator.kt`, `ic_agent_codebuddy.xml`, `ic_halo_agent_codebuddy.webp`)**: Added violet terminal `CodeBuddy CLI` branding (`CB` Live Update short code, 256×256 deterministic light/dark VP8L halo icons, 10-source desktop quota overview and status badges).
+
+### Desktop Read-Only Failed-Run Dismissal & 24h Auto-Denoising (`desktop_runtime/`, `desktop_ui/`)
+- **One-click「清除失败」& 24h historical denoising (`desktop_runtime/_status_board.py`, `_core_ipc.py`, `_core_v12_ops.py`, `core.py`, `desktop_ui/ipc_client.py`, `status_board_cards.py`, `main_window.py`)**: Added strictly read-only presentation-layer failure dismissal (`POST /ipc/v1/board/dismiss-failed`) persisted as local `run_id -> state_observed_at` watermarks (`dismissed_failed_runs`) with instant board & tray quick popover sync, automatic hiding of historical failed runs older than 24 hours (`86400s`), and automatic reappearance if the same `run_id` reports a newer failure timestamp.
+
+### Antigravity Subagent Idle Accuracy (`collector/`)
+- **Prevent false `run.idle` while subagents wait on background tasks (`collector/adapters/antigravity_hook.py`, `collector/reconciler.py`)**: Deferred stop-outcome resolution until `parent_run_id` / `nesting_depth` are known so Antigravity subagents with `fullyIdle == false` / `not_fully_idle == 1` (excluding `TERMINAL_CUSTOM_HOOK`) report `run.observed` (`activity="executing"`, `等待后台任务完成`) instead of prematurely flipping mobile notifications to idle.
+
 ## [1.2.0] - 2026-12-08
 
 Reliability, zero-friction onboarding, diagnostics, and multi-network release featuring first-launch one-click batch onboarding, 5-tier agent discovery, decoupled `route.json` hook routing, bundled native read-only DeepSeek Harness observer plugin, end-to-end Doctor self-check and synthetic probe, Diagnostic Bundle v2 with deterministic CLI and AI fix prompts, concurrent LAN/Tailscale multi-endpoint racing with automatic LAN recovery, and macOS tray popover fixes.
