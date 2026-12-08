@@ -7,8 +7,8 @@ from PySide6.QtCore import QPoint, QRect, QRectF, Qt
 from PySide6.QtGui import QAction, QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
+    QLayout,
     QMenu,
     QSizePolicy,
     QSystemTrayIcon,
@@ -20,6 +20,48 @@ from desktop_ui.brand_icons import AgentBadgeWidget, agent_display_name, pulse_i
 from desktop_ui.collapsible import ElidedCaptionLabel
 from desktop_ui.theme_palette import current_palette, parse_color
 from desktop_ui.widgets import AnimatedStatusPill, _ClickableTile, button, label, set_pill
+
+
+_PENDING_WORK_STATES = frozenset({"approval_requested", "awaiting_reply"})
+
+
+def _select_popover_items(
+    attention_items: list[dict] | tuple[dict, ...],
+    running_items: list[dict] | tuple[dict, ...],
+    limit: int = 4,
+) -> list[dict]:
+    """Select up to `limit` items without letting historical failures starve active runs."""
+    if limit <= 0:
+        return []
+    attn = [it for it in (attention_items or ()) if isinstance(it, dict)]
+    runs = [it for it in (running_items or ()) if isinstance(it, dict)]
+    pending_items = [it for it in attn if it.get("work_state") in _PENDING_WORK_STATES]
+    failed_items = [it for it in attn if it.get("work_state") not in _PENDING_WORK_STATES]
+
+    selected_pending = pending_items[:limit]
+    remaining = limit - len(selected_pending)
+    if remaining <= 0:
+        return selected_pending
+
+    reserved_running = min(len(runs), 2, remaining)
+    failed_budget = remaining - reserved_running
+    selected_failed = failed_items[:failed_budget]
+
+    running_budget = limit - len(selected_pending) - len(selected_failed)
+    selected_running = runs[:running_budget]
+    return selected_pending + selected_running + selected_failed
+
+
+def _invalidate_nested_layouts(layout: QLayout | None) -> None:
+    if layout is None:
+        return
+    for idx in range(layout.count()):
+        item = layout.itemAt(idx)
+        if item is not None:
+            sub = item.layout()
+            if sub is not None:
+                _invalidate_nested_layouts(sub)
+    layout.invalidate()
 
 
 def format_tray_tooltip(monitoring: bool, pending_count: int, failed_count: int, running_count: int) -> str:
@@ -153,8 +195,9 @@ class TrayQuickPopover(QFrame):
         box.setSpacing(9)
 
         head = QHBoxLayout()
-        head.setSpacing(7)
+        head.setSpacing(5)
         self.brand_lbl = label("AgentMonitor", style="section")
+        self.brand_lbl.setWordWrap(False)
         self.state_pill = AnimatedStatusPill("○ 已停止", "neutral")
         self.attn_pill = AnimatedStatusPill("全部正常", "good")
         head.addWidget(self.brand_lbl)
@@ -191,21 +234,29 @@ class TrayQuickPopover(QFrame):
         q_row.addWidget(self.quota_summary_lbl, stretch=1)
         box.addWidget(self.quota_tile)
 
-        actions = QGridLayout()
+        actions = QVBoxLayout()
         actions.setContentsMargins(0, 2, 0, 0)
-        actions.setHorizontalSpacing(7)
-        actions.setVerticalSpacing(7)
+        actions.setSpacing(8)
         self.open_main_btn = button("打开主窗口", lambda: (self.close(), on_open_main()))
         self.pair_btn = button("连接手机", lambda: (self.close(), on_open_pairing()))
         self.toggle_btn = button("开启监控", lambda: (self.close(), on_toggle_monitoring()))
         self.quit_btn = button("退出", lambda: (self.close(), on_quit()), danger=True)
         for btn in (self.open_main_btn, self.pair_btn, self.toggle_btn, self.quit_btn):
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            btn.setStyleSheet("min-height: 28px; padding: 4px 10px; font-size: 12px;")
-        actions.addWidget(self.open_main_btn, 0, 0)
-        actions.addWidget(self.pair_btn, 0, 1)
-        actions.addWidget(self.toggle_btn, 1, 0)
-        actions.addWidget(self.quit_btn, 1, 1)
+            btn.setStyleSheet("min-height: 30px; max-height: 30px; padding: 0px 10px; font-size: 12px;")
+            btn.setFixedHeight(32)
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.setSpacing(8)
+        row1.addWidget(self.open_main_btn, stretch=1)
+        row1.addWidget(self.pair_btn, stretch=1)
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(8)
+        row2.addWidget(self.toggle_btn, stretch=1)
+        row2.addWidget(self.quit_btn, stretch=1)
+        actions.addLayout(row1)
+        actions.addLayout(row2)
         box.addLayout(actions)
 
     def _activate_status_row(self) -> None:
@@ -216,13 +267,29 @@ class TrayQuickPopover(QFrame):
         self.close()
         self._on_open_quota()
 
+    def _sync_popover_size(self) -> None:
+        root = self.layout()
+        if root is not None:
+            _invalidate_nested_layouts(root)
+            root.invalidate()
+            root.activate()
+        target_h = self.sizeHint().height()
+        if target_h > 0:
+            self.resize(self.width(), target_h)
+
     def update_snapshot(self, status_data: dict, *, can_toggle: bool, can_pair: bool) -> None:
         monitoring = status_data.get("monitoring") is True
         board = status_data.get("board_summary") if isinstance(status_data.get("board_summary"), dict) else {}
         pending = int(board.get("pending_count") or 0)
         failed = int(board.get("failed_count") or 0)
+        running = int(board.get("running_count") or 0)
 
-        set_pill(self.state_pill, "● 监控中" if monitoring else "○ 已停止", "running" if monitoring else "neutral")
+        if not monitoring:
+            set_pill(self.state_pill, "○ 已停止", "neutral")
+        elif running > 0:
+            set_pill(self.state_pill, f"● 运行中 · {running}", "running")
+        else:
+            set_pill(self.state_pill, "● 监控中", "running")
         if pending + failed > 0:
             parts = ([f"{pending} 待处理"] if pending else []) + ([f"{failed} 失败"] if failed else [])
             set_pill(self.attn_pill, " · ".join(parts), "bad" if failed > 0 else "warn")
@@ -236,8 +303,11 @@ class TrayQuickPopover(QFrame):
         else:
             self.endpoint_lbl.setText(f"局域网监听 · {ep}" if (monitoring and ep) else "局域网监听未启动")
 
-        combined = list(board.get("attention_items") or []) + list(board.get("running_items") or [])
-        shown = combined[:4]
+        shown = _select_popover_items(
+            list(board.get("attention_items") or []),
+            list(board.get("running_items") or []),
+            limit=4,
+        )
         self.empty_lbl.setVisible(not shown)
         for idx, r in enumerate(self.rows):
             if idx < len(shown):
@@ -259,13 +329,13 @@ class TrayQuickPopover(QFrame):
         self.toggle_btn.setText("停止监控" if monitoring else "开启监控")
         self.toggle_btn.setEnabled(can_toggle)
         self.pair_btn.setEnabled(can_pair)
-        self.adjustSize()
+        self._sync_popover_size()
 
     def toggle_near_tray(self, tray: QSystemTrayIcon) -> None:
         if self.isVisible():
             self.close()
             return
-        self.adjustSize()
+        self._sync_popover_size()
         geo = tray.geometry()
         if geo.isValid() and (geo.width() > 0 or geo.height() > 0):
             anchor = QPoint(geo.center().x() - self.width() // 2, geo.bottom() + 6)

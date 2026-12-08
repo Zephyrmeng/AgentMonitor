@@ -155,7 +155,7 @@ def _is_clean_instance_dsh_group(ev: str, grp: object, desired: dict, state_file
 
 def _inspect_hooks_file(
     hooks_path: Path, desired: dict, *, owned: bool, state_file: Path, command: str,
-    recorded_slots: dict | None = None,
+    recorded_slots: dict | None = None, allow_self_adopt: bool = False,
 ) -> tuple[bytes | None, list[str], bool]:
     """Return (raw_bytes, missing_events, upgradable_drift)."""
     from ._agent_hooks import hook_groups, read_document
@@ -170,7 +170,14 @@ def _inspect_hooks_file(
     groups = hook_groups(doc, "deepseek_harness")
     if not owned:
         if groups:
-            raise DshHookError(DSH_HOOKS_UNOWNED_DETAIL)
+            all_self = allow_self_adopt and all(
+                not items or (len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], desired, state_file, command))
+                for ev, items in groups.items()
+            )
+            if not all_self:
+                raise DshHookError(DSH_HOOKS_UNOWNED_DETAIL)
+            missing = [ev for ev in desired if ev not in groups or not groups[ev]]
+            return raw, missing, True
         return raw, list(desired.keys()), False
 
     rec_slots = recorded_slots if isinstance(recorded_slots, dict) else {}
@@ -258,7 +265,7 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             clean_legacy_root_cordis_patch(
                 root_patch, hooks_path,
                 legacy_record=record if isinstance(record, dict) else None,
-                allow_tampered=True,
+                allow_tampered=has_live,
             )
             if scan.compatible_profiles:
                 if not mgr._helper_ready():
@@ -290,6 +297,10 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                 cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
                 mgr._write_manifest_only(journal, agent, None)
                 return mgr._inactive(agent, mgr._installed(agent))
+            if not installed:
+                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
+                mgr._write_manifest_only(journal, agent, None)
+                return mgr._inactive(agent, False)
             # Defer mutating root cordis.patch.yml until all read-only preflight checks succeed!
             root_st, _ = inspect_dsh_cordis_patch(read_raw_file(root_patch), hooks_path)
             if root_st == "duplicated":
@@ -307,6 +318,8 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                 mgr._write_manifest_only(journal, agent, None)
             else:
                 clean_legacy_root_cordis_patch(root_patch, hooks_path)
+                if has_live_dsh_instance_hooks(root_patch, mgr.state_file, command):
+                    hooks_path.unlink(missing_ok=True)
             return mgr._inactive(agent, mgr._installed(agent))
         if not installed and not owned and not migrating_v101:
             return mgr._inactive(agent, installed)
@@ -356,6 +369,7 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             _inspect_hooks_file(
                 hooks_path, desired, owned=migrating_v101, state_file=mgr.state_file, command=command,
                 recorded_slots=legacy_v101_rec.get("slots") if legacy_v101_rec else None,
+                allow_self_adopt=(rec_state == "valid_passive" or action in ("enable", "repair")),
             )
 
         if action in ("enable", "repair"):
@@ -389,6 +403,8 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
 
             if (rec_state == "valid_profile_hooks" or migrating_v101) and isinstance(record, dict):
                 cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
+            elif has_live_dsh_instance_hooks(root_patch, mgr.state_file, command):
+                hooks_path.unlink(missing_ok=True)
             if rec_state != "valid_passive" or not isinstance(record, dict):
                 record = {
                     "mode": "passive_projcache",

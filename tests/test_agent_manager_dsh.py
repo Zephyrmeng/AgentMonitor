@@ -318,3 +318,105 @@ def test_dsh_hook_helper_neutral_output_installer_cli_and_diagnostics(tmp_path, 
         "monitoring": True, "mode": "lan", "agents_connected": ["deepseek_harness", "qoder"],
     })
     assert _read_json(bundle)["status"]["agents_connected"] == ["deepseek_harness", "qoder"]
+
+
+def test_windows_v101_plugin_free_passive_migration_all_residual_variants(tmp_path):
+    import base64
+    import hashlib
+    from desktop_runtime._agent_hooks import expected_groups, hook_command
+
+    home = tmp_path / "win-home"
+    helper = tmp_path / "app/agent-monitor-hook.exe"
+    _write(helper, b"MZ")
+    state = tmp_path / "state/runtime-state.json"
+
+    # Build genuine v1.0.1 Windows -EncodedCommand hook command for deepseek_harness
+    tmpl_cmd = hook_command([str(helper)], state, "claude", "win32", {"SystemRoot": r"C:\Windows"})
+    prefix, raw_b64 = tmpl_cmd.rsplit("-EncodedCommand ", 1)
+    v101_ps = base64.b64decode(raw_b64).decode("utf-16-le").replace("'claude'", "'deepseek_harness'")
+    v101_cmd = prefix + "-EncodedCommand " + base64.b64encode(v101_ps.encode("utf-16-le")).decode("ascii")
+    v101_desired = expected_groups("deepseek_harness", v101_cmd)
+    v101_hooks_bytes = (json.dumps({"hooks": {ev: [grp] for ev, grp in v101_desired.items()}}) + "\n").encode("utf-8")
+
+    def _make_v101_rec(root_patch: Path, hooks_path: Path, *, existed_before: bool = False) -> dict:
+        return {
+            "path": str(root_patch),
+            "hooks_path": str(hooks_path),
+            "command": v101_cmd,
+            "digest": hashlib.sha256(v101_cmd.encode()).hexdigest(),
+            "patch_existed_before": existed_before,
+            "slots": {ev: {"index": 0, "group": grp} for ev, grp in v101_desired.items()},
+            "registered_at": "2026-12-01T00:00:00+00:00",
+        }
+
+    # Variant A: legacy_v101 record + root cordis.patch.yml present (with user rules) + NO bridge plugin -> check & repair
+    dsh_a = tmp_path / "dsh-a"
+    (dsh_a / "profiles/desktop").mkdir(parents=True)
+    root_a, hooks_a = dsh_a / DSH_PATCH_FILENAME, dsh_a / DSH_HOOKS_FILENAME
+    user_yaml = "# keep user rule\n- enable:\n    id: custom-log\n"
+    _write(root_a, (user_yaml + "\n" + format_dsh_cordis_block(hooks_a)).encode("utf-8"))
+    _write(hooks_a, v101_hooks_bytes)
+    mgr_a = AgentManager(
+        tmp_path / "data-a", (str(helper),), state, home_dir=home, platform="win32",
+        env={"USERPROFILE": str(home), "DSH_HOME": str(dsh_a), "PATH": ""},
+    )
+    _write(mgr_a.manifest, json.dumps({"agents": {"deepseek_harness": _make_v101_rec(root_a, hooks_a, existed_before=True)}}).encode("utf-8"))
+    chk_a = mgr_a.check("dsh")
+    assert chk_a["status"] == "error" and chk_a["can_repair"] is True
+    rep_a = mgr_a.repair("dsh")
+    assert rep_a["status"] == "connected_idle" and rep_a["dsh_mode"] == "passive_projcache"
+    assert root_a.read_text(encoding="utf-8") == user_yaml and not hooks_a.exists()
+    assert mgr_a.check("dsh")["status"] == "connected_idle"
+
+    # Variant B: legacy_v101 record + user already deleted root cordis.patch.yml + NO bridge plugin -> enable succeeds
+    dsh_b = tmp_path / "dsh-b"
+    dsh_b.mkdir(parents=True)
+    root_b, hooks_b = dsh_b / DSH_PATCH_FILENAME, dsh_b / DSH_HOOKS_FILENAME
+    _write(hooks_b, v101_hooks_bytes)  # root_b is missing!
+    mgr_b = AgentManager(
+        tmp_path / "data-b", (str(helper),), state, home_dir=home, platform="win32",
+        env={"USERPROFILE": str(home), "DSH_HOME": str(dsh_b), "PATH": ""},
+    )
+    _write(mgr_b.manifest, json.dumps({"agents": {"deepseek_harness": _make_v101_rec(root_b, hooks_b)}}).encode("utf-8"))
+    en_b = mgr_b.enable("deepseek_harness")
+    assert en_b["status"] == "connected_idle" and en_b["dsh_mode"] == "passive_projcache"
+    assert not root_b.exists() and not hooks_b.exists()
+
+    # Variant C: NO manifest record, residual root patch + instance hooks on disk -> plugin-free enable, then bridge upgrade
+    dsh_c = tmp_path / "dsh-c"
+    root_c, hooks_c = dsh_c / DSH_PATCH_FILENAME, dsh_c / DSH_HOOKS_FILENAME
+    _write(root_c, format_dsh_cordis_block(hooks_c).encode("utf-8"))
+    _write(hooks_c, v101_hooks_bytes)
+    mgr_c = AgentManager(
+        tmp_path / "data-c", (str(helper),), state, home_dir=home, platform="win32",
+        env={"USERPROFILE": str(home), "DSH_HOME": str(dsh_c), "PATH": ""},
+    )
+    assert mgr_c.check("dsh")["status"] == "not_enabled"
+    en_c = mgr_c.enable("dsh")
+    assert en_c["status"] == "connected_idle" and en_c["dsh_mode"] == "passive_projcache"
+    assert not root_c.exists() and not hooks_c.exists()
+    # Even if our own stale hooks file reappears before user installs 0.2.2-rc.5 bridge, repair adopts it cleanly
+    _write(hooks_c, v101_hooks_bytes)
+    _install_fake_bridge(dsh_c, "web", "0.2.2-rc.5")
+    up_c = mgr_c.repair("dsh")
+    assert up_c["status"] == "connected_idle" and up_c["dsh_mode"] == "profile_hooks"
+    assert (dsh_c / "profiles/web" / DSH_PATCH_FILENAME).is_file()
+    # Third-party hooks file when unowned is still strictly rejected
+    dsh_3p = tmp_path / "dsh-3p"
+    _install_fake_bridge(dsh_3p, "web", "0.2.2-rc.5")
+    _write(dsh_3p / DSH_HOOKS_FILENAME, b'{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"other","timeout":2}]}]}}\n')
+    mgr_3p = AgentManager(
+        tmp_path / "data-3p", (str(helper),), state, home_dir=home, platform="win32",
+        env={"USERPROFILE": str(home), "DSH_HOME": str(dsh_3p), "PATH": ""},
+    )
+    assert mgr_3p.enable("dsh")["detail"] == DSH_HOOKS_UNOWNED_DETAIL
+
+    # Variant D: legacy_v101 record when DSH was completely uninstalled (dsh_home missing, no CLI) -> clears orphan record
+    dsh_d = tmp_path / "dsh-uninstalled"
+    mgr_d = AgentManager(
+        tmp_path / "data-d", (str(helper),), state, home_dir=home, platform="win32",
+        env={"USERPROFILE": str(home), "DSH_HOME": str(dsh_d), "PATH": ""},
+    )
+    _write(mgr_d.manifest, json.dumps({"agents": {"deepseek_harness": _make_v101_rec(dsh_d / DSH_PATCH_FILENAME, dsh_d / DSH_HOOKS_FILENAME)}}).encode("utf-8"))
+    rep_d = mgr_d.repair("dsh")
+    assert rep_d["status"] == "not_installed" and "deepseek_harness" not in _read_json(mgr_d.manifest)["agents"]

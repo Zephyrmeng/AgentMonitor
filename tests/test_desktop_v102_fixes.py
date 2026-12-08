@@ -415,3 +415,82 @@ def test_theme_startup_emits_zero_missing_font_alias_warnings():
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert "Populating font family aliases" not in proc.stderr
     assert "Replace uses of missing font family" not in proc.stderr
+
+
+def test_v111_tray_popover_layout_non_overlap_and_fair_running_selection():
+    app = _require_qt()
+    from desktop_ui.theme import apply_theme
+    from desktop_ui.tray_popover import TrayQuickPopover, _select_popover_items
+
+    def _it(rid: str, st: str) -> dict:
+        return {"run_id": rid, "source": "codex", "title": rid, "work_state": st, "state_label": st}
+
+    # 1) Fair slot allocation: historical failures never starve active running tasks
+    sel_2run = _select_popover_items(
+        [_it("f1", "failed"), _it("f2", "failed"), _it("f3", "failed"), _it("f4", "failed")],
+        [_it("r1", "running"), _it("r2", "running")],
+        limit=4,
+    )
+    assert [x["run_id"] for x in sel_2run] == ["r1", "r2", "f1", "f2"]
+
+    sel_mixed = _select_popover_items(
+        [_it("p1", "approval_requested"), _it("f1", "failed"), _it("f2", "failed"), _it("f3", "failed")],
+        [_it("r1", "running"), _it("r2", "running"), _it("r3", "running")],
+        limit=4,
+    )
+    assert [x["run_id"] for x in sel_mixed] == ["p1", "r1", "r2", "f1"]
+
+    sel_4pend = _select_popover_items(
+        [_it(f"p{i}", "awaiting_reply") for i in range(4)],
+        [_it("r1", "running"), _it("r2", "running")],
+        limit=4,
+    )
+    assert [x["run_id"] for x in sel_4pend] == ["p0", "p1", "p2", "p3"]
+
+    sel_fill_run = _select_popover_items(
+        [_it("f1", "failed")],
+        [_it("r1", "running"), _it("r2", "running"), _it("r3", "running"), _it("r4", "running")],
+        limit=4,
+    )
+    assert [x["run_id"] for x in sel_fill_run] == ["r1", "r2", "r3", "f1"]
+
+    # 2) Startup order reproduction: instantiate parentless TrayQuickPopover BEFORE apply_theme
+    pop = TrayQuickPopover(
+        on_open_status=lambda: None, on_open_quota=lambda: None, on_open_main=lambda: None,
+        on_open_pairing=lambda: None, on_toggle_monitoring=lambda: None, on_quit=lambda: None, parent=None,
+    )
+    try:
+        full_snap = {
+            "monitoring": True,
+            "mode": "lan",
+            "board_summary": {
+                "pending_count": 1, "failed_count": 3, "running_count": 2,
+                "listen_endpoint": "192.168.31.218:8765",
+                "attention_items": [_it("p1", "approval_requested"), _it("f1", "failed"), _it("f2", "failed"), _it("f3", "failed")],
+                "running_items": [_it("r1", "running"), _it("r2", "running")],
+                "quota_items": [{"label": "Codex", "display_value": "78%"}],
+            },
+        }
+        for mode in ("light", "dark"):
+            apply_theme(app, mode)
+            pop.update_snapshot(full_snap, can_toggle=True, can_pair=True)
+            pop.show()
+            app.processEvents()
+            assert pop.state_pill.text() == "● 运行中 · 2"
+            assert [r.title_lbl.text() for r in pop.rows if r.isVisible()] == ["p1", "r1", "r2", "f1"]
+            g1, g2 = pop.open_main_btn.geometry(), pop.pair_btn.geometry()
+            g3, g4 = pop.toggle_btn.geometry(), pop.quit_btn.geometry()
+            assert (g1.height(), g2.height(), g3.height(), g4.height()) == (32, 32, 32, 32)
+            assert g3.y() - (g1.y() + g1.height()) >= 7
+            assert g4.y() - (g2.y() + g2.height()) >= 7
+            assert g2.x() - (g1.x() + g1.width()) >= 7
+            assert pop.height() - (g3.y() + g3.height()) >= 12
+
+        pop.update_snapshot({"monitoring": True, "board_summary": {"running_count": 0}}, can_toggle=True, can_pair=True)
+        assert pop.state_pill.text() == "● 监控中"
+        pop.update_snapshot({"monitoring": False, "board_summary": {"running_count": 2}}, can_toggle=True, can_pair=True)
+        assert pop.state_pill.text() == "○ 已停止"
+    finally:
+        pop.close()
+        pop.deleteLater()
+        app.processEvents()

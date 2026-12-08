@@ -3,7 +3,7 @@ import gc
 import sys
 
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLayout, QWidget
 
 from desktop_ui.brand_icons import pulse_icon
 from desktop_ui.theme_palette import (
@@ -393,7 +393,23 @@ def apply_theme(app: QApplication, theme: str) -> SoftGlassPalette:
         if was_gc:
             gc.enable()
     for top in app.topLevelWidgets():
-        top.update()
         for child in top.findChildren(QWidget):
+            child.updateGeometry()
+            _invalidate_layout_tree(child.layout())
             child.update()
+        top.updateGeometry()
+        _invalidate_layout_tree(top.layout())
+        top.update()
     return p
+
+
+def _invalidate_layout_tree(layout: QLayout | None) -> None:
+    if layout is None:
+        return
+    for idx in range(layout.count()):
+        item = layout.itemAt(idx)
+        if item is not None:
+            sub = item.layout()
+            if sub is not None:
+                _invalidate_layout_tree(sub)
+    layout.invalidate()
