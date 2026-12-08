@@ -37,8 +37,8 @@ for line in lines:
 
 FAIL_RESULT = """
 import json, sys
-print(json.dumps({"type":"result","subtype":SUBTYPE,"is_error":IS_ERROR,"result":TEXT,
-                  "session_id":"sess-abc","permission_denials":DENIALS}))
+print(json.dumps({"type":"result","subtype":SUBTYPE,"is_error":IS_ERROR,"result":"assistant draft",
+                  "errors":ERRORS,"session_id":"sess-abc","permission_denials":DENIALS}))
 sys.exit(EXIT)
 """
 
@@ -219,34 +219,152 @@ def test_exit_zero_result_error_is_nonzero_exit(capsys, tmp_path):
 @pytest.mark.parametrize(("body", "code", "status", "error"), [
     ("print('Authentication required. Please use /login command to continue.')\n", 1, "failed", "auth_required"),
     (FAIL_RESULT.replace("SUBTYPE", "'success'").replace("IS_ERROR", "False")
-     .replace("TEXT", "'done'").replace("DENIALS", "['Bash']").replace("EXIT", "0"),
+     .replace("ERRORS", "[]").replace("DENIALS", "['Bash']").replace("EXIT", "0"),
      1, "failed", "permission_denied"),
     (FAIL_RESULT.replace("SUBTYPE", "'error'").replace("IS_ERROR", "True")
-     .replace("TEXT", "'Insufficient credit balance'").replace("DENIALS", "[]").replace("EXIT", "1"),
+     .replace("ERRORS", "['Insufficient credit balance']").replace("DENIALS", "[]").replace("EXIT", "1"),
      1, "failed", "quota_exceeded"),
     ("print('this is not json')\n", 1, "failed", "parse_error"),
 ])
 def test_error_classification(capsys, tmp_path, body, code, status, error):
-    got, _, _, receipt = run_receipt(tmp_path, capsys, body=body)
+    got, summary, _, receipt = run_receipt(tmp_path, capsys, body=body)
     assert got == code and receipt["status"] == status and receipt["error_code"] == error
     assert receipt["exit_code"] == code
+    if error == "auth_required":
+        assert "/login" in (summary["error_message"] or "")
+
+
+def test_failed_run_assistant_body_keywords_do_not_misclassify(capsys, tmp_path):
+    body = """
+import json
+print(json.dumps({
+    "type": "result", "subtype": "error_max_turns", "is_error": True,
+    "result": "Reviewed /login route, permission denied checks, credit balance, quota, and 429 retry logic.",
+    "errors": ["Max turns (10) exceeded"], "session_id": "sess-abc", "permission_denials": [],
+}))
+"""
+    got, summary, _, receipt = run_receipt(tmp_path, capsys, body=body)
+    assert got == 1 and receipt["status"] == "failed" and receipt["error_code"] == "nonzero_exit"
+    assert summary["error_message"] == "Max turns (10) exceeded"
+
+
+def test_signal_exit_normalization_and_scrub_tokens_preserving_slash_login(capsys, tmp_path):
+    sig_body = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+    got, summary, runs, receipt = run_receipt(tmp_path, capsys, body=sig_body, run_id="cb-sigkill")
+    assert got == 137
+    assert summary["exit_code"] == 137 and receipt["exit_code"] == 137
+    lifecycle = [json.loads(line) for line in (runs / "launcher-events.jsonl").read_text().splitlines()]
+    assert lifecycle[-1]["exit_code"] == 137
+
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig123456"
+    scrubbed = runner._scrub(
+        f"Please use /login command; failed at /opt/project/main.py with Bearer secret_tok_99 and {jwt} api_key=k123"
+    )
+    assert scrubbed is not None
+    assert "/login" in scrubbed
+    assert "/opt/project/main.py" not in scrubbed and "[path]" in scrubbed
+    assert "secret_tok_99" not in scrubbed and "eyJhbGci" not in scrubbed and "k123" not in scrubbed
+
+
+def test_timeout_rejects_nan_and_inf(tmp_path):
+    for bad_timeout in ("nan", "inf", "-inf", "0", "-5"):
+        args, _, _ = base_args(tmp_path)
+        with pytest.raises(SystemExit) as exc:
+            runner.main(args + ["--dry-run", "--timeout", bad_timeout])
+        assert exc.value.code == 2
+
+
+def test_duplicate_run_id_rejected_and_emit_events_jsonl_wired(capsys, tmp_path):
+    custom_lifecycle = tmp_path / "custom-sink" / "lifecycle.jsonl"
+    code, _, runs, _ = run_receipt(
+        tmp_path, capsys, run_id="cb-dup-01", extra=["--emit-events-jsonl", str(custom_lifecycle)],
+    )
+    assert code == 0 and custom_lifecycle.is_file()
+    assert stat.S_IMODE(custom_lifecycle.stat().st_mode) == 0o600
+    rows = [json.loads(line) for line in custom_lifecycle.read_text().splitlines()]
+    assert [r["event_kind"] for r in rows] == ["launcher.run_started", "launcher.run_finished"]
+
+    # Re-using the same --run-id is rejected before spawning or appending duplicate lifecycle rows
+    bin_path = make_bin(tmp_path, SUCCESS_BODY)
+    args, _, _ = base_args(tmp_path, bin_path=bin_path, run_id="cb-dup-01")
+    with pytest.raises(SystemExit) as exc:
+        runner.main(args + ["--emit-events-jsonl", str(custom_lifecycle)])
+    assert exc.value.code == 2
+    assert len(custom_lifecycle.read_text().splitlines()) == 2
+
+    # Symlinked --emit-events-jsonl target is refused
+    sym_sink = tmp_path / "sym-lifecycle.jsonl"
+    sym_sink.symlink_to(custom_lifecycle)
+    args2, _, _ = base_args(tmp_path, bin_path=bin_path, run_id="cb-dup-02")
+    with pytest.raises(SystemExit) as exc2:
+        runner.main(args2 + ["--emit-events-jsonl", str(sym_sink)])
+    assert exc2.value.code == 2
+
+
+def test_persist_tightens_existing_mode_full_buffer_and_rejects_intermediate_symlinks(capsys, tmp_path):
+    # 1) Pre-existing overly-permissive launcher-events.jsonl (0o644) is tightened to 0o600, and multi-MB stream writes completely
+    repo = tmp_path / "repo"
+    runs_dir = repo / ".agent-monitor" / "runs"
+    runs_dir.mkdir(parents=True)
+    existing_lc = runs_dir / "launcher-events.jsonl"
+    existing_lc.write_bytes(b"")
+    existing_lc.chmod(0o644)
+    big_body = (
+        "import json\n"
+        "sid = 'sess-big'\n"
+        "print(json.dumps({'type':'system','subtype':'init','session_id':sid,'model':'deepseek-v4.1-flash'}))\n"
+        "print(json.dumps({'type':'assistant','session_id':sid,'message':{'content':[{'type':'text','text':'x' * (1500 * 1024)}]}}))\n"
+        "print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':'ok','session_id':sid,'permission_denials':[]}))\n"
+    )
+    code, _, runs, receipt = run_receipt(tmp_path, capsys, body=big_body, run_id="cb-big-01")
+    assert code == 0
+    assert stat.S_IMODE(existing_lc.stat().st_mode) == 0o600
+    ev_bytes = Path(receipt["events_path"]).read_bytes()
+    assert len(ev_bytes) > 1500 * 1024
+    assert len(LauncherAdapter(Redactor(), runs, runs).events("cb-big-01")) >= 4
+
+    # 2) Intermediate directory symlink (.agent-monitor, runs, or codebuddy-events) is refused without traversing
+    bin_path = make_bin(tmp_path, SUCCESS_BODY)
+    outside = tmp_path / "outside_victim"
+    outside.mkdir()
+    for idx, rel_sym in enumerate((".agent-monitor", ".agent-monitor/runs", ".agent-monitor/runs/codebuddy-events")):
+        bad_repo = tmp_path / f"bad_repo_{idx}"
+        target_link = bad_repo / rel_sym
+        target_link.parent.mkdir(parents=True, exist_ok=True)
+        target_link.symlink_to(outside)
+        ws = tmp_path / "ws"
+        args = ["--task-id", "t1", "--model", "deepseek-v4.1-flash", "--workspace", str(ws),
+                "--repo-root", str(bad_repo), "--prompt", "hi", "--run-id", f"cb-sym-{idx}",
+                "--codebuddy-bin", bin_path]
+        with pytest.raises(SystemExit) as exc:
+            runner.main(args)
+        assert exc.value.code == 2
+    assert list(outside.iterdir()) == []
 
 
 def test_timeout_kills_process_group(capsys, tmp_path):
-    pid_file = tmp_path / "child.pid"
-    body = ("import os, time\n"
-            "open(os.environ['CB_PID'], 'w').write(str(os.getpid()))\n"
-            "time.sleep(30)\n")
+    pid_file = tmp_path / "grandchild.pid"
+    sh_bin = tmp_path / "hang-codebuddy"
+    sh_bin.write_text("#!/bin/sh\nsleep 30 &\necho $! > \"$CB_PID\"\nwait\n", encoding="utf-8")
+    sh_bin.chmod(0o755)
+    args, _, repo = base_args(tmp_path, bin_path=str(sh_bin), run_id="cb-timeout-pg")
     os.environ["CB_PID"] = str(pid_file)
     try:
-        got, _, _, receipt = run_receipt(tmp_path, capsys, body=body, extra=["--timeout", "0.5"])
+        got, _ = invoke(capsys, args + ["--timeout", "0.4"])
     finally:
         os.environ.pop("CB_PID", None)
+    receipt = json.loads((repo / ".agent-monitor/runs/cb-timeout-pg.json").read_text())
     assert got == 124 and receipt["status"] == "failed"
     assert receipt["error_code"] == "timeout" and receipt["exit_code"] == 124
-    pid = int(pid_file.read_text())
+    grandchild_pid = int(pid_file.read_text().strip())
+    for _ in range(20):
+        try:
+            os.kill(grandchild_pid, 0)
+            time.sleep(0.02)
+        except ProcessLookupError:
+            break
     with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+        os.kill(grandchild_pid, 0)
 
 
 def test_adapter_imports_workbuddy_receipt(capsys, tmp_path):

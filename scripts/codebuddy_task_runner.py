@@ -2,38 +2,39 @@
 """Project-level non-interactive CodeBuddy CLI runner that emits Agent Monitor receipts."""
 from __future__ import annotations
 
-import argparse
-import json
-import os
-import re
-import secrets
-import shutil
-import signal
-import subprocess
-import sys
+import argparse, json, math, os, re, secrets, shutil, signal, subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
 ALLOWED_MODELS = ("deepseek-v4.1-flash", "kimi-k3.1-pro", "glm-5.3-flash", "glm-5.4", "minimax-m4")
-RECURSION_DENY_TOOLS = ("Agent", "TeamCreate", "TeamDelete", "SendMessage", "CronCreate",
-                        "EnterWorktree", "LeaveWorktree", "ComputerUse")
+RECURSION_DENY_TOOLS = ("Agent", "TeamCreate", "TeamDelete", "SendMessage", "CronCreate", "EnterWorktree", "LeaveWorktree", "ComputerUse")
 READ_MODE_DENY_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "PowerShell")
 RUN_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}")
-_LOCAL_PATH = re.compile(r"""(?:[A-Za-z]:[\\/][^\s"']*|[\\/][^\s"']*)""")
+_LOCAL_PATH = re.compile(r"""(?:[A-Za-z]:[\\/][^\s"',;)\]}]*|(?<![A-Za-z0-9_.:-])/(?:Users|home|private|var|tmp|opt|usr|etc|Volumes|mnt|srv|root)(?:/[^\s"',;)\]}]*)?(?=$|[\s"',;)\]}])|(?<![A-Za-z0-9_.:-])/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)""")
+_SECRET_RULES = (
+    (re.compile(r"\b(Bearer\s+)(?!\[REDACTED)[A-Za-z0-9._~+/=-]+", re.I), r"\1[REDACTED]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}(?:\.[A-Za-z0-9_-]{2,})?"), "[REDACTED_JWT]"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,}|am[cv]_[A-Za-z0-9._~+/=-]{3,}|gh[pousr]_[A-Za-z0-9_]{8,})"), "[REDACTED_TOKEN]"),
+    (re.compile(r"([A-Za-z0-9_.-]*?(?:token|secret|password|passwd|api[_-]?key)\s*[:=]\s*[\"']?)(?!\[REDACTED)[^\s\"',;)\]}]+", re.I), r"\1[REDACTED]"),
+)
+_AUTH_RE = re.compile(r"authentication\s+required|(?:use|run)\s+/login\b|not\s+logged\s+in|\bunauthorized\b|invalid\s+(?:api[_ -]?key|token)", re.I)
+_PERM_RE = re.compile(r"\bpermission\s+denied\b", re.I)
+_QUOTA_RE = re.compile(r"quota\s+exceeded|insufficient\s+(?:quota|credits?|balance)|out\s+of\s+credits?|credit\s+balance\b|\brate\s+limit(?:ed)?\b|\b(?:http|status|error|code)\s*[:=]?\s*429\b", re.I)
 
 
 class LaunchError(RuntimeError):
     """The CodeBuddy binary cannot be resolved or executed safely."""
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+def _now() -> str: return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+def _norm_exit(rc: int | None) -> int: return 0 if rc is None else ((128 - int(rc)) if rc < 0 else int(rc))
+def _number(v) -> float | None: return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+def _public_id(v): return v if isinstance(v, str) and v and "/" not in v and "\\" not in v else None
 
 
 def _forbidden_binary(value) -> bool:
-    text = str(value)
-    if "WorkBuddy.app" in text:
+    if "WorkBuddy.app" in str(value):
         return True
     try:
         return "WorkBuddy.app" in str(Path(value).resolve())
@@ -44,66 +45,49 @@ def _forbidden_binary(value) -> bool:
 def _usable_binary(candidate) -> str | None:
     try:
         path = Path(candidate)
-    except (TypeError, ValueError):
-        return None
-    if _forbidden_binary(path):
-        return None
-    try:
-        executable = os.name != "posix" or os.access(path, os.X_OK)
-        if path.is_file() and executable:
+        if not _forbidden_binary(path) and path.is_file() and (os.name != "posix" or os.access(path, os.X_OK)):
             return str(path)
-    except OSError:
+    except (TypeError, ValueError, OSError):
         pass
     return None
 
 
-def resolve_codebuddy_bin(cli_bin: str | None = None,
-                          env: Mapping[str, str] | None = None) -> str:
+def resolve_codebuddy_bin(cli_bin: str | None = None, env: Mapping[str, str] | None = None) -> str:
     """Resolve the CLI in explicit, environment, PATH and user-local order."""
     env = os.environ if env is None else env
     if cli_bin:
         if _forbidden_binary(cli_bin):
             raise LaunchError("Refusing a CodeBuddy binary inside WorkBuddy.app")
-        found = _usable_binary(cli_bin)
-        if found:
+        if found := _usable_binary(cli_bin):
             return found
         raise LaunchError("CodeBuddy binary is missing or not executable")
-    candidates = []
+    candidates: list[object] = []
     if env.get("CODEBUDDY_BIN"):
         candidates.append(env["CODEBUDDY_BIN"])
-    which = shutil.which("codebuddy", path=env.get("PATH"))
-    if which:
+    if which := shutil.which("codebuddy", path=env.get("PATH")):
         candidates.append(which)
     try:
         candidates.append(Path.home() / ".local" / "bin" / "codebuddy")
     except (OSError, RuntimeError):
         pass
     for candidate in candidates:
-        if _forbidden_binary(candidate):
-            continue
-        found = _usable_binary(candidate)
-        if found:
+        if not _forbidden_binary(candidate) and (found := _usable_binary(candidate)):
             return found
     raise LaunchError("CodeBuddy binary was not found")
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run one non-interactive CodeBuddy task")
-    parser.add_argument("--codebuddy-bin")
+    for flag in ("--codebuddy-bin", "--run-id", "--title", "--task-title", "--reason", "--tools", "--session"):
+        parser.add_argument(flag)
     parser.add_argument("--task-id", required=True)
-    parser.add_argument("--run-id")
     parser.add_argument("--parent-run-id", default="antigravity-main")
     parser.add_argument("--project-id", default="agent-monitor")
-    parser.add_argument("--title")
-    parser.add_argument("--task-title")
-    parser.add_argument("--reason")
     parser.add_argument("--model", required=True)
     parser.add_argument("--allow-any-model", action="store_true")
     parser.add_argument("--effort", default="max", choices=("low", "medium", "high", "xhigh", "max"))
     parser.add_argument("--mode", default="read", choices=("read", "write"))
-    parser.add_argument("--permission-mode",
-                        choices=("plan", "acceptEdits", "dontAsk", "auto", "bypassPermissions"))
-    parser.add_argument("--tools")
+    parser.add_argument("--permission-mode", choices=("plan", "acceptEdits", "dontAsk", "auto", "bypassPermissions"))
     parser.add_argument("--allowed-tools", action="append", default=[])
     parser.add_argument("--disallowed-tools", action="append", default=[])
     parser.add_argument("--max-turns", type=int)
@@ -113,18 +97,16 @@ def build_parser() -> argparse.ArgumentParser:
     prompt = parser.add_mutually_exclusive_group(required=True)
     prompt.add_argument("--prompt")
     prompt.add_argument("--prompt-file")
-    parser.add_argument("--session")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--emit-events-jsonl", action="store_true")
+    parser.add_argument("--emit-events-jsonl", nargs="?", const="", default=None)
     return parser
 
 
 def _split_tools(values: Sequence[str]) -> list[str]:
-    merged = []
+    merged: list[str] = []
     for value in values:
         for part in str(value).split(","):
-            part = part.strip()
-            if part and part not in merged:
+            if (part := part.strip()) and part not in merged:
                 merged.append(part)
     return merged
 
@@ -132,20 +114,17 @@ def _split_tools(values: Sequence[str]) -> list[str]:
 def _options(args, parser) -> dict:
     if not args.allow_any_model and args.model not in ALLOWED_MODELS:
         parser.error(f"unsupported model {args.model!r}; pass --allow-any-model to override")
-    run_id = args.run_id or ("cb-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-                             + "-" + secrets.token_hex(4))
+    run_id = args.run_id or f"cb-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(4)}"
     if not RUN_ID_RE.fullmatch(run_id):
         parser.error("invalid --run-id")
     mode = args.mode
     permission_mode = args.permission_mode or ("plan" if mode == "read" else "acceptEdits")
-    tools = args.tools
-    if tools is None:
-        tools = "Read,Glob,Grep" if mode == "read" else None
+    tools = ("Read,Glob,Grep" if mode == "read" else None) if args.tools is None else args.tools
     max_turns = args.max_turns if args.max_turns is not None else (10 if mode == "read" else 30)
     if max_turns < 1:
         parser.error("--max-turns must be at least 1")
-    if args.timeout <= 0:
-        parser.error("--timeout must be greater than zero")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a finite number greater than zero")
     workspace = Path(args.workspace)
     if not workspace.is_dir():
         parser.error("--workspace must be an existing directory")
@@ -160,19 +139,17 @@ def _options(args, parser) -> dict:
         if not prompt.strip():
             parser.error("--prompt-file must not be empty")
     allowed = _split_tools(args.allowed_tools)
-    denied = _split_tools(args.disallowed_tools)
     deny_extra = list(RECURSION_DENY_TOOLS) + (list(READ_MODE_DENY_TOOLS) if mode == "read" else [])
-    disallowed = []
-    for tool in list(denied) + deny_extra:
-        if tool not in disallowed:
-            disallowed.append(tool)
+    disallowed = list(dict.fromkeys(_split_tools(args.disallowed_tools) + deny_extra))
+    lifecycle_override = Path(args.emit_events_jsonl) if args.emit_events_jsonl else None
     receipt = dict(model=args.model, effort=args.effort, mode=mode, permission_mode=permission_mode,
                    tools=tools, allowed_tools=allowed, disallowed_tools=disallowed,
                    max_turns=max_turns, timeout=args.timeout, resumed_session=args.session,
                    observed_model=None, observed_permission_mode=None, api_key_source=None)
     return dict(run_id=run_id, mode=mode, permission_mode=permission_mode, tools=tools,
                 max_turns=max_turns, allowed=allowed, disallowed=disallowed, workspace=workspace,
-                prompt=prompt, receipt=receipt, repo_root=Path(args.repo_root).resolve())
+                prompt=prompt, receipt=receipt, repo_root=Path(args.repo_root).resolve(),
+                lifecycle_override=lifecycle_override)
 
 
 def _command(bin_path: str, args, opts) -> list[str]:
@@ -189,11 +166,20 @@ def _command(bin_path: str, args, opts) -> list[str]:
     return cmd
 
 
-def _parse_stream(stdout: str) -> tuple[dict, dict | None, str]:
-    init, result, scraps = {}, None, []
-    for line in stdout.splitlines():
-        line = line.strip()
-        if not line:
+def _extract_err_strings(val) -> list[str]:
+    if isinstance(val, str) and val.strip():
+        return [val.strip()]
+    if isinstance(val, dict):
+        return _extract_err_strings(val.get("message") or val.get("error"))
+    if isinstance(val, list):
+        return [item for el in val for item in _extract_err_strings(el)]
+    return []
+
+
+def _parse_stream(stdout: str) -> tuple[dict, dict | None, str, list[str]]:
+    init, result, scraps, stream_errs = {}, None, [], []
+    for raw_line in stdout.splitlines():
+        if not (line := raw_line.strip()):
             continue
         try:
             obj = json.loads(line)
@@ -202,15 +188,14 @@ def _parse_stream(stdout: str) -> tuple[dict, dict | None, str]:
             continue
         if not isinstance(obj, dict):
             continue
-        if obj.get("type") == "system" and obj.get("subtype") == "init":
+        kind, sub = obj.get("type"), obj.get("subtype")
+        if kind == "system" and sub == "init":
             init = obj
-        elif obj.get("type") == "result":
+        elif kind == "result":
             result = obj
-    return init, result, "\n".join(scraps)
-
-
-def _number(value) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        elif kind == "error" or (kind == "system" and sub == "error"):
+            stream_errs.extend(_extract_err_strings(obj.get("error") or obj.get("message")))
+    return init, result, "\n".join(scraps), stream_errs
 
 
 def _credits(result: dict) -> float | None:
@@ -218,27 +203,25 @@ def _credits(result: dict) -> float | None:
     raw = meta.get("codebuddy.ai/sessionCost") if isinstance(meta, dict) else None
     if isinstance(raw, dict):
         for key in ("credits", "credit", "cost", "amount", "value", "total"):
-            value = raw.get(key)
-            found = _number(value.get("credits")) if isinstance(value, dict) else _number(value)
-            if found is not None:
+            val = raw.get(key)
+            if (found := _number(val.get("credits")) if isinstance(val, dict) else _number(val)) is not None:
                 return found
     if isinstance(meta, dict) and isinstance(turn := meta.get("codebuddy.ai/turnUsage"), dict):
-        if isinstance(total := turn.get("total"), dict) and (found := _number(total.get("credits"))) is not None:
+        if isinstance(tot := turn.get("total"), dict) and (found := _number(tot.get("credits"))) is not None:
             return found
     return found if (found := _number(raw)) is not None else _number(result.get("credits"))
 
 
 def _classify(stdout: str, stderr: str, raw_exit: int, timed_out: bool) -> dict:
-    init, result, scraps = _parse_stream(stdout or "")
-    valid_result = isinstance(result, dict)
-    result = result if valid_result else {}
+    raw_exit = _norm_exit(raw_exit)
+    init, result_obj, scraps, stream_errs = _parse_stream(stdout or "")
+    valid_result = isinstance(result_obj, dict)
+    result = result_obj if valid_result else {}
     denials = result.get("permission_denials") if isinstance(result.get("permission_denials"), list) else []
-    text = result.get("result") if isinstance(result.get("result"), str) else ""
     session = result.get("session_id") or init.get("session_id")
-    combined = "\n".join(part for part in (scraps, text, stderr or "") if part).lower()
-    auth = "authentication required" in combined or "/login" in combined
-    permitted = bool(denials) or "permission denied" in combined
-    quota = any(token in combined for token in ("quota", "credit", "insufficient", "balance", "429"))
+    res_errs = [s for k in ("errors", "result_error", "error", "error_message") for s in _extract_err_strings(result.get(k))]
+    # Never include `result["result"]` (assistant reply body) in error keyword classification.
+    err_blob = "\n".join(part for part in (scraps, *stream_errs, *res_errs, (stderr or "").strip()) if part)
     completed = (not timed_out and raw_exit == 0 and result.get("is_error") is False
                  and result.get("subtype") == "success" and isinstance(session, str)
                  and bool(session) and not denials)
@@ -246,45 +229,74 @@ def _classify(stdout: str, stderr: str, raw_exit: int, timed_out: bool) -> dict:
         status, error, code = "failed", "timeout", 124
     elif completed:
         status, error, code = "completed", None, 0
-    elif auth:
+    elif _AUTH_RE.search(err_blob):
         status, error, code = "failed", "auth_required", 1
-    elif permitted:
+    elif denials or _PERM_RE.search(err_blob):
         status, error, code = "failed", "permission_denied", raw_exit or 1
-    elif quota:
+    elif _QUOTA_RE.search(err_blob):
         status, error, code = "failed", "quota_exceeded", raw_exit or 1
     elif raw_exit == 0 and (not valid_result or not (isinstance(session, str) and session)):
         status, error, code = "failed", "parse_error", 1
     else:
         status, error, code = "failed", "nonzero_exit", raw_exit or 1
+    err_msg = "" if status == "completed" else ("; ".join(res_errs or stream_errs) or (stderr or "").strip() or scraps.strip())
     return dict(status=status, exit_code=code, error_code=error, session_id=session,
                 usage=result.get("usage") if isinstance(result.get("usage"), dict) else None,
                 model_usage=result.get("modelUsage") if isinstance(result.get("modelUsage"), dict) else None,
                 credits=_credits(result), permission_denials=denials,
                 observed_model=init.get("model"), observed_permission_mode=init.get("permissionMode"),
-                api_key_source=init.get("apiKeySource"),
-                error_message="" if status == "completed" else (text or (stderr or "").strip()))
+                api_key_source=init.get("apiKeySource"), error_message=err_msg)
 
 
-def _write_nofollow_0600(path: Path, data: bytes, *, append: bool = False) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
+def _ensure_nosymlink_dir(path: Path) -> None:
+    if path.is_symlink():
+        raise OSError(f"Refusing symlinked directory: {path.name}")
+    path.mkdir(mode=0o700, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise OSError(f"Invalid storage directory: {path.name}")
+
+
+def _write_nofollow_0600(path: Path, data: bytes, *, append: bool = False, exclusive: bool = False) -> None:
     if path.is_symlink() or path.parent.is_symlink():
         raise OSError("Refusing to write through a symlink")
+    flags = (os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+             | (os.O_EXCL if exclusive else 0) | getattr(os, "O_NOFOLLOW", 0))
     fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, data)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(data)
     finally:
-        os.close(fd)
+        if fd >= 0:
+            os.close(fd)
 
 
-def _persist(repo_root: Path, args, opts, outcome: dict, started: str, finished: str,
-             run_id: str, stdout_bytes: bytes) -> Path:
-    runs = repo_root / ".agent-monitor" / "runs"
-    os.makedirs(runs, mode=0o700, exist_ok=True)
-    runs = runs.resolve(strict=True)
-    events_dir = runs / "codebuddy-events" / run_id
-    os.makedirs(events_dir, mode=0o700, exist_ok=True)
-    events_path = events_dir / "events.jsonl"
+def _prepare_storage(repo_root: Path, run_id: str, lifecycle_override: Path | None) -> tuple[Path, Path, Path]:
+    am_dir = repo_root / ".agent-monitor"
+    runs, cb_root = am_dir / "runs", am_dir / "runs" / "codebuddy-events"
+    for directory in (am_dir, runs, cb_root):
+        _ensure_nosymlink_dir(directory)
+    if os.path.lexists(runs / f"{run_id}.json"):
+        raise FileExistsError(f"Receipt already exists for --run-id {run_id!r}")
+    events_dir = cb_root / run_id
+    _ensure_nosymlink_dir(events_dir)
+    if lifecycle_override is not None:
+        if lifecycle_override.is_symlink() or lifecycle_override.parent.is_symlink():
+            raise OSError("Refusing symlinked --emit-events-jsonl path")
+        lifecycle_override.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if lifecycle_override.parent.is_symlink():
+            raise OSError("Refusing symlinked --emit-events-jsonl directory")
+        lifecycle_path = lifecycle_override
+    else:
+        lifecycle_path = runs / "launcher-events.jsonl"
+    return runs, events_dir / "events.jsonl", lifecycle_path
+
+
+def _persist(paths: tuple[Path, Path, Path], args, opts, outcome: dict,
+             started: str, finished: str, run_id: str, stdout_bytes: bytes) -> Path:
+    runs, events_path, lifecycle_path = paths
     _write_nofollow_0600(events_path, stdout_bytes)
     session = outcome.get("session_id")
     base = dict(project_id=args.project_id, task_id=args.task_id, run_id=run_id, parent_run_id=args.parent_run_id,
@@ -294,23 +306,23 @@ def _persist(repo_root: Path, args, opts, outcome: dict, started: str, finished:
     ended = dict(base, event_kind=("launcher.run_finished" if outcome["status"] == "completed" else "launcher.run_failed"),
                  observed_at=finished, session_id=session, thread_id=session, events_path=str(events_path),
                  exit_code=outcome["exit_code"], status=outcome["status"])
-    lifecycle = (json.dumps(start) + "\n" + json.dumps(ended) + "\n").encode()
-    _write_nofollow_0600(runs / "launcher-events.jsonl", lifecycle, append=True)
+    _write_nofollow_0600(lifecycle_path, (json.dumps(start) + "\n" + json.dumps(ended) + "\n").encode(), append=True)
     record = dict(base, started_at=started, finished_at=finished, session_id=session,
                   thread_id=session, events_path=str(events_path), status=outcome["status"],
                   exit_code=outcome["exit_code"], error_code=outcome["error_code"],
                   usage=outcome.get("usage"), model_usage=outcome.get("model_usage"), credits=outcome.get("credits"),
                   permission_denials=outcome["permission_denials"], observable_config_receipt=opts["receipt"])
-    _write_nofollow_0600(runs / (run_id + ".json"), json.dumps(record).encode())
+    _write_nofollow_0600(runs / f"{run_id}.json", json.dumps(record).encode(), exclusive=True)
     return events_path
 
 
-def _public_id(value):
-    return value if isinstance(value, str) and value and "/" not in value and "\\" not in value else None
-
-
-def _scrub(text):
-    return _LOCAL_PATH.sub("[path]", text)[:300] or None if isinstance(text, str) else None
+def _scrub(text) -> str | None:
+    if not isinstance(text, str) or not text:
+        return None
+    cleaned = text
+    for pattern, repl in _SECRET_RULES:
+        cleaned = pattern.sub(repl, cleaned)
+    return _LOCAL_PATH.sub("[path]", cleaned)[:300] or None
 
 
 def _summary(args, opts, outcome: dict, run_id: str) -> dict:
@@ -328,69 +340,53 @@ def _summary(args, opts, outcome: dict, run_id: str) -> dict:
                 observable_config_receipt=opts["receipt"])
 
 
-def _dry_run(args, opts, run_id: str, parser) -> int:
-    if args.codebuddy_bin and _forbidden_binary(args.codebuddy_bin):
-        parser.error("refusing a CodeBuddy binary inside WorkBuddy.app")
-    outcome = dict(status="dry_run", exit_code=0, error_code=None, dry_run=True,
-                   session_id=args.session, usage=None, model_usage=None, credits=None,
-                   permission_denials=[], error_message=None)
-    print(json.dumps(_summary(args, opts, outcome, run_id), ensure_ascii=True, sort_keys=True))
-    return 0
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     opts = _options(args, parser)
-    run_id = opts["run_id"]
-    started = _now()
+    run_id, started = opts["run_id"], _now()
     if args.dry_run:
-        return _dry_run(args, opts, run_id, parser)
+        if args.codebuddy_bin and _forbidden_binary(args.codebuddy_bin):
+            parser.error("refusing a CodeBuddy binary inside WorkBuddy.app")
+        outcome = dict(status="dry_run", exit_code=0, error_code=None, dry_run=True,
+                       session_id=args.session, usage=None, model_usage=None, credits=None,
+                       permission_denials=[], error_message=None)
+        print(json.dumps(_summary(args, opts, outcome, run_id), ensure_ascii=True, sort_keys=True))
+        return 0
+    try:
+        storage_paths = _prepare_storage(opts["repo_root"], run_id, opts["lifecycle_override"])
+    except OSError as exc:
+        parser.error(str(exc))
     try:
         bin_path = resolve_codebuddy_bin(args.codebuddy_bin)
-    except LaunchError as exc:
-        outcome = dict(status="failed", exit_code=127, error_code="launch_error", dry_run=False, session_id=None,
-                       usage=None, model_usage=None, credits=None, permission_denials=[], error_message=str(exc))
-        finished = _now()
-        _persist(opts["repo_root"], args, opts, outcome, started, finished, run_id, b"")
-        print(json.dumps(_summary(args, opts, outcome, run_id), ensure_ascii=True, sort_keys=True))
-        return 127
-    child_env = dict(os.environ)
-    child_env["CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
-    child_env.pop("CODEBUDDY_IS_SANDBOX", None)
-    stdout, stderr, raw_exit, timed_out = "", "", 0, False
-    try:
+        child_env = {**os.environ, "CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+        child_env.pop("CODEBUDDY_IS_SANDBOX", None)
         proc = subprocess.Popen(_command(bin_path, args, opts), cwd=str(opts["workspace"]),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                 errors="replace", env=child_env, start_new_session=(os.name == "posix"))
-    except OSError as exc:
+    except (LaunchError, OSError) as exc:
         outcome = dict(status="failed", exit_code=127, error_code="launch_error", dry_run=False, session_id=None,
                        usage=None, model_usage=None, credits=None, permission_denials=[], error_message=str(exc))
-        finished = _now()
-        _persist(opts["repo_root"], args, opts, outcome, started, finished, run_id, b"")
+        _persist(storage_paths, args, opts, outcome, started, _now(), run_id, b"")
         print(json.dumps(_summary(args, opts, outcome, run_id), ensure_ascii=True, sort_keys=True))
         return 127
+    timed_out = False
     try:
         stdout, stderr = proc.communicate(timeout=args.timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
-            if os.name == "posix":
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
+            os.killpg(proc.pid, signal.SIGKILL) if os.name == "posix" else proc.kill()
         except (ProcessLookupError, PermissionError):
             pass
         stdout, stderr = proc.communicate()
-    raw_exit = proc.returncode or 0
-    outcome = _classify(stdout, stderr, raw_exit, timed_out)
+    outcome = _classify(stdout, stderr, _norm_exit(proc.returncode), timed_out)
     outcome["dry_run"] = False
     opts["receipt"].update({k: outcome[k] for k in ("observed_model", "observed_permission_mode", "api_key_source")})
-    finished = _now()
-    _persist(opts["repo_root"], args, opts, outcome, started, finished, run_id, (stdout or "").encode())
+    _persist(storage_paths, args, opts, outcome, started, _now(), run_id, (stdout or "").encode())
     print(json.dumps(_summary(args, opts, outcome, run_id), ensure_ascii=True, sort_keys=True))
-    return 0 if outcome["status"] == "completed" else (outcome["exit_code"] if outcome["exit_code"] > 0 else 1)
+    return 0 if outcome["status"] == "completed" else outcome["exit_code"]
 
 
 if __name__ == "__main__":
