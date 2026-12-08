@@ -233,4 +233,7 @@ internal object WireProtocol {
             }
         }
     }
+
+    /** Cheap discriminator that lets the transport divert control-state frames before V1 decode. */
+    fun isControlStateFrame(text: String): Boolean = ControlWireProtocol.isControlStateFrame(text)
 }

@@ -90,14 +90,13 @@ open class MainActivity : ComponentActivity() {
             outState.putString("pendingRouteRun", (route as? MonitorRoute.RunDetail)?.runId)
         }
     }
-
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { startMonitor() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val initialMode = (applicationContext as? MonitorApplication)?.monitor?.appearance?.effectiveThemeMode?.value
             ?: ThemeMode.SYSTEM
-        val initialDark = darkTheme(initialMode, systemDark)
+        val initialDark = resolveDarkTheme(initialMode, systemDark)
         lastAppliedDark = initialDark
         applyImmersiveSystemBars(initialDark)
         super.onCreate(savedInstanceState)
@@ -110,16 +109,10 @@ open class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by runtime.appearance.effectiveThemeMode.collectAsStateWithLifecycle()
             val effectMode by runtime.appearance.effectiveEffectMode.collectAsStateWithLifecycle()
-            val dark = darkTheme(themeMode, isSystemInDarkTheme())
+            val dark = resolveDarkTheme(themeMode, isSystemInDarkTheme())
             val signals = rememberSystemEffectSignals()
-            val requestedEffect = resolveEffect(effectMode, signals)
             val shaderSupported = isRuntimeShaderSupported() && LocalView.current.isHardwareAccelerated
-            val resolvedEffect = when {
-                !requestedEffect.useBackdropBlur -> requestedEffect
-                signals.powerSaveMode -> ResolvedEffect(false, false, true, "系统省电模式已开启")
-                !shaderSupported -> ResolvedEffect(false, false, requestedEffect.reduceMotion, "着色器不可用")
-                else -> requestedEffect
-            }
+            val resolvedEffect = resolveActivityEffect(effectMode, signals, shaderSupported)
             DisposableEffect(dark) {
                 lastAppliedDark = dark
                 applyImmersiveSystemBars(dark)
@@ -186,6 +179,12 @@ open class MainActivity : ComponentActivity() {
         val active by runtime.appearance.active.collectAsStateWithLifecycle()
         val profiles by runtime.profiles.collectAsStateWithLifecycle()
         val phase by runtime.phase.collectAsStateWithLifecycle()
+        val controlState by runtime.control.state.collectAsStateWithLifecycle()
+        val controlInFlight by runtime.control.inFlightActionIds.collectAsStateWithLifecycle()
+        val activeDirectRoute by runtime.directRoutes.activeRoute.collectAsStateWithLifecycle()
+        val activeControlEndpoint by runtime.control.activeDirectEndpoint.collectAsStateWithLifecycle()
+        val isDirectLanControl = !sampleActive && activeDirectRoute != null && activeControlEndpoint != null
+        var selectedControlActionId by rememberSaveable { mutableStateOf<String?>(null) }
         val stopMonitoring = { stopService(Intent(this@MainActivity, MonitorForegroundService::class.java)); Unit }
         val openConnect = {
             connectSheet.discoverOnOpen = phase == ConnectionPhase.AWAITING_AUTHORIZATION
@@ -199,11 +198,7 @@ open class MainActivity : ComponentActivity() {
         val settingsDraft = remember(runtime) { SettingsDraftState() }
         var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
         var previewMode by rememberSaveable { mutableStateOf<PreviewPanelMode?>(null) }
-        val page = when {
-            path.isNotEmpty() -> MonitorPage.Detail(path.last(), path.size)
-            diagnosticsOpen -> MonitorPage.Diagnostics
-            else -> MonitorPage.Primary(Tab.entries.firstOrNull { it.name == tab } ?: Tab.OVERVIEW)
-        }
+        val page = resolveMonitorPage(path, diagnosticsOpen, tab)
         val visiblePreviewMode = previewMode?.forCurrentSample(sampleActive)
         val showPreview = page is MonitorPage.Primary && visiblePreviewMode != null
         val overlayVisibility = remember { MutableTransitionState(false) }
@@ -325,6 +320,8 @@ open class MainActivity : ComponentActivity() {
                                         if (topVisit != null && topVisit.id == destination.visit.id) setPath(toggleDetailTech(path))
                                     },
                                     onSelect = { openRun(it) }, onBack = closeSecondary,
+                                    controlState = controlState, isDirectLan = isDirectLanControl,
+                                    inFlightActionIds = controlInFlight, onOpenControlAction = { selectedControlActionId = it.actionId },
                                 )
                                 MonitorPage.Diagnostics -> DiagnosticsRoute(
                                     runtime, current, connection, profiles.active, padding.detail, closeSecondary,
@@ -362,6 +359,8 @@ open class MainActivity : ComponentActivity() {
                                                     runtime.acknowledgeAllFailures(queue.failures, received?.snapshot, scenario)
                                                 },
                                                 onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
+                                                controlState = controlState, isDirectLan = isDirectLanControl,
+                                                inFlightActionIds = controlInFlight, onOpenControlAction = { selectedControlActionId = it.actionId },
                                             )
                                             Tab.SETTINGS -> SettingsScreen(
                                                 runtime, settingsDraft, active, padding.primary, sampleActive, signals,
@@ -435,6 +434,10 @@ open class MainActivity : ComponentActivity() {
                     tab = Tab.SETTINGS.name
                 },
             )
+            ControlSheetHost(
+                control = runtime.control, selectedActionId = selectedControlActionId, isDirectLan = isDirectLanControl,
+                onDismissSheet = { selectedControlActionId = null }, modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 
@@ -451,12 +454,6 @@ open class MainActivity : ComponentActivity() {
             monitor.record("系统拒绝启动监控，请在应用前台开启")
             android.widget.Toast.makeText(this, "无法启动监控，请查看诊断", android.widget.Toast.LENGTH_LONG).show()
         }
-    }
-
-    private fun darkTheme(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode) {
-        ThemeMode.SYSTEM -> systemDark
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
     }
 }
 

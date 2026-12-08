@@ -340,6 +340,7 @@ internal data class PreparedStatus(
     val tapRouteOverride: MonitorRoute?,
     val online: Boolean,
     val signature: StatusRenderSignature,
+    val quickApprovalSpec: QuickApprovalSpec? = null,
 )
 
 internal data class BuiltStatus(
@@ -378,6 +379,9 @@ internal fun buildPlatformStatusNotification(
         .setVisibility(Notification.VISIBILITY_PUBLIC)
     if (largeBadge != null) builder.setLargeIcon(largeBadge)
     if (deleteIntent != null) builder.setDeleteIntent(deleteIntent)
+    if (!prepared.isSamplePreview && prepared.online && prepared.quickApprovalSpec != null) {
+        buildQuickApprovalNotificationActions(context, prepared.quickApprovalSpec).forEach(builder::addAction)
+    }
 
     val baseNotification = builder.build()
     val notification = if (prepared.requestPromotion) {

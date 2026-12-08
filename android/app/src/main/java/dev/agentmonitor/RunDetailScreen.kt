@@ -49,12 +49,21 @@ internal fun RunDetailRoute(
     onToggleTech: () -> Unit,
     onSelect: (String) -> Unit,
     onBack: () -> Unit,
+    controlState: ControlState = ControlState(),
+    isDirectLan: Boolean = false,
+    inFlightActionIds: Set<String> = emptySet(),
+    onOpenControlAction: (PendingControlAction) -> Unit = {},
 ) {
     val timeline = sample?.timeline ?: runtime.timeline.collectAsStateWithLifecycle().value
+    val matchedActions = remember(sample, controlState, isDirectLan, visit.id) {
+        if (sample == null) controlState.visibleActions(isDirectLan).filter { it.runId == visit.id } else emptyList()
+    }
     RunDetailScreen(
         runId = visit.id, snapshot = received?.snapshot, transport = transport, timeline = timeline,
         contentPadding = contentPadding, sample = sample?.scenario, requestKey = visit.requestKey,
         techExpanded = visit.techExpanded, onToggleTech = onToggleTech, onSelect = onSelect, onBack = onBack,
+        pendingControlActions = matchedActions, controlState = controlState, isDirectLan = isDirectLan,
+        inFlightActionIds = inFlightActionIds, onOpenControlAction = onOpenControlAction,
     )
 }
 
@@ -71,6 +80,11 @@ internal fun RunDetailScreen(
     onToggleTech: () -> Unit,
     onSelect: (String) -> Unit,
     onBack: () -> Unit,
+    pendingControlActions: List<PendingControlAction> = emptyList(),
+    controlState: ControlState = ControlState(),
+    isDirectLan: Boolean = false,
+    inFlightActionIds: Set<String> = emptySet(),
+    onOpenControlAction: (PendingControlAction) -> Unit = {},
 ) {
     val link = DisplayMapper.link(transport, snapshot)
     val runs = snapshot?.runs.orEmpty()
@@ -126,6 +140,17 @@ internal fun RunDetailScreen(
                         modifier = gap,
                         timeline = history,
                     )
+                }
+                if (pendingControlActions.isNotEmpty()) {
+                    items(pendingControlActions, key = { "run-ctrl:${it.actionId}" }, contentType = { "run-control-action" }) { action ->
+                        PendingControlActionCard(
+                            action = action,
+                            controllable = controlState.isActionControllable(action, isDirectLan),
+                            submitting = action.actionId in inFlightActionIds,
+                            onOpen = onOpenControlAction,
+                            modifier = gap,
+                        )
+                    }
                 }
                 val activityLine = DisplayMapper.activityLine(run)
                 if (activityLine != null) {

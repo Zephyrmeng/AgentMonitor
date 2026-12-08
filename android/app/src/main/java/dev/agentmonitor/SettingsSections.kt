@@ -259,6 +259,35 @@ internal fun WidgetDisplaySettings(showCounts: Boolean, appearance: AppearanceCo
 }
 
 @Composable
+internal fun ControlQuickApprovalSettings(
+    enabled: Boolean, controlState: ControlState, isDirectLan: Boolean, onToggle: (Boolean) -> Unit,
+) {
+    val colors = LocalSoftGlassColors.current; val (status, tone) = when {
+        !controlState.controlEnabled -> "电脑端未开启远程控制" to colors.textTertiary
+        controlState.deviceScope == ControlScope.READ_ONLY -> "当前为只读权限" to colors.textTertiary
+        !isDirectLan -> "等待局域网 / Tailscale 直连" to colors.stale
+        else -> "直连控制已就绪" to colors.ended
+    }
+    V3GroupedCard {
+        Row(
+            Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = onToggle)
+                .heightIn(min = 52.dp).padding(horizontal = 15.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("通知栏快捷审批", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text("默认关闭；仅在局域网/Tailscale 在线直连且屏幕解锁时生效", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            WidgetCountsSwitch(enabled)
+        }
+        SettingsGroupDivider(); Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("当前控制权限：$status", color = tone, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text("锁屏自动拦截，执行前实时向电脑核验待决动作；远程中继不开放控制。", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
 internal fun MoreStatusDisplaySettings(
     appearance: AppearanceController,
     trigger: LiveUpdateTrigger,

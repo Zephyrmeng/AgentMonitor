@@ -16,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -33,6 +34,7 @@ class MonitorForegroundService : Service() {
     private var observationJob: Job? = null
     private var timedOut = false
     private var statusSessionGeneration: Long? = null
+    private val controlRefreshSeq = MutableStateFlow(0L)
 
     private data class WidgetRefreshSignal(
         val snapshot: MonitorSnapshot?,
@@ -72,6 +74,17 @@ class MonitorForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val controlAction = parseNotificationControlIntent(intent)
+        if (controlAction != null) {
+            serviceScope.launch {
+                try {
+                    handleNotificationControlAction(controlAction)
+                } finally {
+                    if (!monitoring) stopSelf(startId)
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (monitoring) return START_NOT_STICKY
         val target = monitor.monitoringTarget()
         if (target == null) {
@@ -125,10 +138,22 @@ class MonitorForegroundService : Service() {
         notificationScope.launch {
             var previous = monitor.effectiveLiveSnapshot()
             val promotionAccess = monitor.liveUpdateDiagnostics.map { it.canPostPromoted }.distinctUntilChanged()
-            combine(source, monitor.liveUpdateSessionState, promotionAccess) { data, session, _ ->
-                data to session.config
+            val quickSpec = combine(
+                monitor.control.state,
+                monitor.control.quickApprovalEnabled,
+                monitor.directRoutes.activeRoute,
+                controlRefreshSeq,
+            ) { controlState, quickEnabled, activeDirectRoute, _ ->
+                selectQuickApprovalAction(
+                    controlState = controlState,
+                    isDirectLan = activeDirectRoute != null && monitor.control.activeDirectEndpoint.value != null,
+                    quickApprovalEnabled = quickEnabled,
+                )
             }
-                .collect { (data, liveConfig) ->
+            combine(source, monitor.liveUpdateSessionState, promotionAccess, quickSpec) { data, session, _, spec ->
+                Triple(data, session.config, spec)
+            }
+                .collect { (data, liveConfig, spec) ->
                     val (snapshot, transport, status) = data
                     val observedAt = newEventTime(previous, snapshot)
                     previous = snapshot
@@ -141,7 +166,7 @@ class MonitorForegroundService : Service() {
                         val result = notices.publishStatusDetailed(
                             snapshot, transport, liveConfig, chip, precomputedChips = chips,
                             sessionGeneration = statusSession, connectionStatus = status,
-                            tapRouteOverride = tapRoute,
+                            tapRouteOverride = tapRoute, quickApprovalSpec = spec,
                         )
                         notified = result.notified
                         result.active
@@ -194,6 +219,49 @@ class MonitorForegroundService : Service() {
 
     private fun alert(event: MonitorEvent) {
         if (monitor.alert(event)) monitor.latency("关键提醒已提交", event.observedAt)
+    }
+
+    private suspend fun handleNotificationControlAction(action: NotificationControlIntentData) {
+        ControlNotificationActionHandler(
+            isQuickApprovalEnabled = { monitor.control.quickApprovalEnabled.value },
+            isLiveDirectOnline = {
+                monitoring && monitor.connection.value == TransportState.CONNECTED &&
+                    monitor.control.activeDirectEndpoint.value != null
+            },
+            isDeviceLocked = { isDeviceKeyguardLocked(this) },
+            journal = monitor.control.journal,
+            fetchLatestState = {
+                withControlClient { it.fetchState() }
+                    ?: ControlStateFetchResult.Unavailable("当前未建立在线直连")
+            },
+            submitCommand = { request ->
+                withControlClient { it.submitCommand(request) }
+                    ?: ControlSubmitResult.NotAllowed("当前未建立在线直连")
+            },
+            queryCommand = { commandId ->
+                withControlClient { it.queryCommand(commandId) }
+                    ?: ControlQueryResult.Unavailable("当前未建立在线直连")
+            },
+            onStateSynced = { monitor.control.onControlStateFrame(it) },
+            onFeedback = { message, isError ->
+                monitor.control.emitFeedback(message, isError)
+                monitor.record("通知快捷控制：$message")
+            },
+            onRefreshNotifications = {
+                notices.invalidateStatusCache()
+                controlRefreshSeq.value += 1L
+            },
+        ).execute(action.actionId, action.expectedCreatedAt, action.kind)
+    }
+
+    private suspend fun <T> withControlClient(block: suspend (ControlTransport) -> T): T? {
+        val endpoint = monitor.control.activeDirectEndpoint.value ?: return null
+        val client = ControlClient.fromDirectEndpoint(endpoint)
+        return try {
+            block(client)
+        } finally {
+            client.close()
+        }
     }
 
     // Android 15+ signals the 6-hour cumulative background dataSync limit.

@@ -58,12 +58,19 @@ internal fun AttentionScreen(
     onRun: (runId: String, requestKey: String?) -> Unit,
     onAcknowledgeAllFailures: (() -> Unit)? = null,
     onScrollCompactChange: (Boolean) -> Unit = {},
+    controlState: ControlState = ControlState(),
+    isDirectLan: Boolean = false,
+    inFlightActionIds: Set<String> = emptySet(),
+    onOpenControlAction: (PendingControlAction) -> Unit = {},
 ) {
     val reduceMotion = LocalResolvedEffect.current.reduceMotion
     val titles = remember(snapshot) { SnapshotTitles(snapshot?.runs.orEmpty(), snapshot?.projects.orEmpty()) }
     val entries = remember(queue) { queue.listEntries() }
     val latest = remember(entries) { buildAttentionRows(entries) }
     val highlights = rememberRunHighlights(snapshot, scenario, visible, entries)
+    val controlActions = remember(scenario, controlState, isDirectLan) {
+        if (scenario == SampleScenario.NONE) controlState.visibleActions(isDirectLan) else emptyList()
+    }
     ReadingAnchorList(
         latest, ReadingContext(snapshot?.authorityId, scenario), contentPadding, AttentionRow::currentKey,
         retainOrder = { buildAttentionRows(entries, it) }, countInsertion = { it is AttentionRow.Entry },
@@ -92,6 +99,37 @@ internal fun AttentionScreen(
                         }
                         V3ToneChip(label, tone)
                     }
+                }
+            }
+            if (controlActions.isNotEmpty()) {
+                item("control-actions-heading", contentType = "control-heading") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "可执行远程控制",
+                            Modifier.semantics { heading() },
+                            color = LocalSoftGlassColors.current.textSecondary,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "${controlActions.size} 项",
+                            color = LocalSoftGlassColors.current.textTertiary,
+                            style = tabularStyle(MaterialTheme.typography.labelMedium),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                items(controlActions, key = { "ctrl:${it.actionId}" }, contentType = { "control-action" }) { action ->
+                    PendingControlActionCard(
+                        action = action,
+                        controllable = controlState.isActionControllable(action, isDirectLan),
+                        submitting = action.actionId in inFlightActionIds,
+                        onOpen = onOpenControlAction,
+                    )
                 }
             }
             items(presented, key = AttentionRow::renderKey, contentType = { it::class }) { row ->
@@ -141,7 +179,7 @@ internal fun AttentionScreen(
                     }
                 }
             }
-            if (queue.totalBadgeCount == 0L) item("empty", contentType = "empty-card") {
+            if (queue.totalBadgeCount == 0L && controlActions.isEmpty()) item("empty", contentType = "empty-card") {
                 AttentionEmptyCard(
                     snapshot = snapshot,
                     active = active,
@@ -150,7 +188,16 @@ internal fun AttentionScreen(
                     onOverview = onOverview,
                 )
             } else item("readonly-notice", contentType = "readonly-notice") {
-                V3ReadOnlyNotice(ATTENTION_READ_ONLY_NOTICE, Modifier.padding(top = 4.dp))
+                val directReady = isDirectLan && controlState.controlEnabled &&
+                    controlState.deviceScope != ControlScope.READ_ONLY
+                V3ReadOnlyNotice(
+                    if (directReady) {
+                        "在线直连轻量控制已就绪：可点击上方待决控制卡安全审批或回复，电脑本地操作随时优先。"
+                    } else {
+                        ATTENTION_READ_ONLY_NOTICE
+                    },
+                    Modifier.padding(top = 4.dp),
+                )
             }
         }
     }

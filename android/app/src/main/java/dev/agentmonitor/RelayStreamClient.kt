@@ -136,6 +136,7 @@ internal class RelayStreamClient(
             } finally {
                 connectivity.unregisterNetworkCallback(networkCallback)
                 runtime.directRoutes.clearForProfile(profile.profileId)
+                runtime.control.onStreamDisconnected()
                 runtime.setConnection(TransportState.DISCONNECTED)
             }
         }
@@ -166,6 +167,7 @@ internal class RelayStreamClient(
         val serviceName: String?,
         val routeKind: String? = null,
         val usedNsdGrant: Boolean = false,
+        val controlEndpoint: DirectControlEndpoint? = null,
     )
 
     private suspend fun transport(): AttemptTransport {
@@ -181,6 +183,17 @@ internal class RelayStreamClient(
             serviceName = resolved.serviceName,
             routeKind = resolved.routeKind,
             usedNsdGrant = resolved.usedNsdGrant,
+            controlEndpoint = controlEndpointFor(resolved),
+        )
+    }
+
+    /** Remote relay never exposes control; direct LAN/Tailscale streams resolve a control endpoint. */
+    private fun controlEndpointFor(resolved: ResolvedDirectTransport): DirectControlEndpoint? {
+        val deviceId = profile.deviceId ?: return null
+        val fingerprint = profile.spkiFingerprint ?: return null
+        return DirectControlEndpoint(
+            profileId = profile.profileId, endpoint = resolved.endpoint, viewerToken = token, deviceId = deviceId,
+            spkiFingerprint = fingerprint, network = resolved.network, resolvedAddress = resolved.resolvedAddress,
         )
     }
 
@@ -223,6 +236,7 @@ internal class RelayStreamClient(
             runtime.record("收到无法解析的 V1 响应")
         } finally {
             transport?.pinned?.close()
+            runtime.control.onStreamDisconnected()
         }
         if (runtime.connection.value == TransportState.CONNECTED) runtime.setPhase(ConnectionPhase.RECONNECTING)
         return AttemptExit.DISCONNECTED
@@ -256,7 +270,10 @@ internal class RelayStreamClient(
                 messages.close()
             }
         }
-        val socket = openStream(transport.config, subscription, listener, transport.pinned?.client ?: wsHttp)
+        val socket = openStream(
+            transport.config, subscription, listener, transport.pinned?.client ?: wsHttp, includeControl = lan,
+        )
+        if (lan) transport.controlEndpoint?.let(runtime.control::onDirectStreamAttached)
         val grant = launch {
             if (lan && transport.usedNsdGrant && Build.VERSION.SDK_INT >= 37) {
                 while (true) {
@@ -271,6 +288,7 @@ internal class RelayStreamClient(
                     ?: throw IOException("Incomplete observation handoff")
                 val text = received.getOrNull()
                     ?: throw (received.exceptionOrNull() ?: IOException("Observation handoff closed"))
+                if (handleControlFrameIfPresent(text)) continue
                 require(sync.frame(decodeFrame(text)) == null) { "Unexpected alert during handoff" }
             }
             // Page requests start only after handoff. A reset in either child cancels this
@@ -298,6 +316,7 @@ internal class RelayStreamClient(
             }
             try {
                 for (text in messages) {
+                    if (handleControlFrameIfPresent(text)) continue
                     val alert = sync.frame(decodeFrame(text))
                     if (alert != null) onCritical(alert)
                     if (sync.hasUncoveredHistory()) historyRefresh.trySend(Unit)
@@ -312,6 +331,14 @@ internal class RelayStreamClient(
             messages.cancel()
             historyRefresh.cancel()
         }
+    }
+
+    /** Diverts LAN control-state frames away from the V1 snapshot pipeline. Returns true when consumed. */
+    private fun handleControlFrameIfPresent(text: String): Boolean {
+        if (!WireProtocol.isControlStateFrame(text)) return false
+        if (lan) runCatching { ControlWireProtocol.parseControlStateFrame(text) }
+            .onSuccess { runtime.control.onControlStateFrame(it) }
+        return true
     }
 
     private suspend fun decodeFrame(text: String): StreamFrame = try {
@@ -375,12 +402,13 @@ internal class RelayStreamClient(
         }
 
         fun openStream(
-            config: RelayConfig, subscription: Subscription, listener: WebSocketListener, client: OkHttpClient = wsHttp,
+            config: RelayConfig, subscription: Subscription, listener: WebSocketListener,
+            client: OkHttpClient = wsHttp, includeControl: Boolean = false,
         ): WebSocket {
             val endpoint = config.origin.newBuilder().addPathSegments("ws/v1/stream")
                 .addQueryParameter("after_cursor", subscription.afterCursor.toString())
                 .apply { subscription.authorityId?.let { addQueryParameter("authority_id", it) } }.build()
-            return client.newWebSocket(request(config, endpoint), listener)
+            return client.newWebSocket(request(config, endpoint, includeControl), listener)
         }
 
         suspend fun fetchSnapshot(config: RelayConfig, client: OkHttpClient = http): MonitorSnapshot {
@@ -391,9 +419,9 @@ internal class RelayStreamClient(
             }
         }
 
-        private fun request(config: RelayConfig, url: HttpUrl): Request = Request.Builder()
+        private fun request(config: RelayConfig, url: HttpUrl, includeControl: Boolean = false): Request = Request.Builder()
             .url(url)
-            .header("X-Agent-Monitor-Features", NEGOTIATED_FEATURES)
+            .header("X-Agent-Monitor-Features", if (includeControl) LAN_NEGOTIATED_FEATURES else NEGOTIATED_FEATURES)
             .header("Authorization", "Bearer ${config.viewerToken}")
             .build()
 

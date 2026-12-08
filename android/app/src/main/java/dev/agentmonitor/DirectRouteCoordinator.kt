@@ -281,6 +281,8 @@ internal data class ResolvedDirectTransport(
     val serviceName: String?,
     val routeKind: String,
     val usedNsdGrant: Boolean,
+    val network: android.net.Network? = null,
+    val resolvedAddress: java.net.InetAddress? = null,
 )
 
 internal fun MonitorRuntime.recordDiscoveredLanService(profileId: String, service: LanService) {
@@ -342,6 +344,8 @@ internal suspend fun resolveDirectAttemptTransport(
             serviceName = target.serviceName,
             routeKind = matched.candidate.kind,
             usedNsdGrant = sdkInt >= 37 && target.serviceName != null && matched.candidate.isLan,
+            network = target.network,
+            resolvedAddress = target.address,
         )
     }
 

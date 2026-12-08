@@ -123,6 +123,10 @@ internal fun SettingsScreen(
     val appearance = runtime.appearance
     val profiles by runtime.profiles.collectAsStateWithLifecycle()
     val phase by runtime.phase.collectAsStateWithLifecycle()
+    val controlState by runtime.control.state.collectAsStateWithLifecycle()
+    val quickApproval by runtime.control.quickApprovalEnabled.collectAsStateWithLifecycle()
+    val activeDirectRoute by runtime.directRoutes.activeRoute.collectAsStateWithLifecycle()
+    val activeControlEndpoint by runtime.control.activeDirectEndpoint.collectAsStateWithLifecycle()
     var connectionTestResult by remember(runtime) { mutableStateOf("") }
     var testingConnection by remember(runtime) { mutableStateOf(false) }
     var savingRemote by remember(runtime) { mutableStateOf(false) }
@@ -218,6 +222,17 @@ internal fun SettingsScreen(
         item("alerts-heading", contentType = "group-heading") { SettingsGroupHeading("提醒分级", "哪些事情需要提醒我？") }
         item("alerts", contentType = "alert-settings") { SettingsAlertSection(appearance) }
         item("quota-low-alert", contentType = "quota-low-alert") { SettingsQuotaLowAlertCard(appearance) }
+        item("control-heading", contentType = "group-heading") {
+            SettingsGroupHeading("远程轻量控制", "通知栏快捷审批与直连控制权限")
+        }
+        item("control-quick-approval", contentType = "control-quick-approval") {
+            ControlQuickApprovalSettings(
+                enabled = quickApproval,
+                controlState = controlState,
+                isDirectLan = !sampleActive && activeDirectRoute != null && activeControlEndpoint != null,
+                onToggle = runtime.control::setQuickApprovalEnabled,
+            )
+        }
         item("status-heading", contentType = "group-heading") { SettingsGroupHeading("状态显示", "锁屏持续卡、超级岛与桌面小组件") }
         item("live-preview", contentType = "live-preview") {
             V3GroupedCard {

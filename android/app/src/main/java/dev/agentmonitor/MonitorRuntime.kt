@@ -3,13 +3,10 @@ package dev.agentmonitor
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.Process
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,40 +26,29 @@ internal class MonitorRuntime(private val app: Application) {
     private val prefsWriteLock = Any()
     val notices by lazy { MonitorNotificationManager(app) }
     private val widgetRefresh = Mutex()
-    @Volatile private var sampleTickerInitialized = false
-    private val sampleTicker by lazy {
-        sampleTickerInitialized = true
-        LiveUpdateTicker(app, sampleScope, notices, appearance.effectiveEffectMode)
-    }
-    @Volatile private var sampleDismissReceiver: BroadcastReceiver? = null
-    @Volatile private var sampleGeneration = 0L
-    private val ongoingSample get() = sampleDismissReceiver != null
-
-    private fun observeSampleDismissal() {
-        if (ongoingSample) return
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == MonitorNotificationManager.ACTION_DISMISS_SAMPLE_STATUS) {
-                    cancelSampleStatusOnDismiss(this, intent.getLongExtra(MonitorNotificationManager.EXTRA_SAMPLE_GENERATION, -1L))
-                }
-            }
-        }
-        app.registerReceiver(receiver, IntentFilter(MonitorNotificationManager.ACTION_DISMISS_SAMPLE_STATUS), Context.RECEIVER_NOT_EXPORTED)
-        sampleDismissReceiver = receiver
-    }
+    private val sampleStatus = MonitorSampleStatusHost(
+        app, sampleScope, notices,
+        { appearance.effectiveEffectMode },
+        ::cancelSampleStatusIfCurrent,
+        ::onSampleDismissed,
+    )
 
     @Synchronized
-    private fun cancelSampleStatusOnDismiss(receiver: BroadcastReceiver, receivedGeneration: Long) {
-        if (receiver === sampleDismissReceiver && shouldHandleSampleDismiss(receivedGeneration, sampleGeneration)) {
+    private fun onSampleDismissed(receiver: BroadcastReceiver, receivedGeneration: Long) {
+        if (sampleStatus.isInstalledReceiver(receiver) && shouldHandleSampleDismiss(receivedGeneration, sampleStatus.generation)) {
             cancelSampleStatus()
         }
     }
 
-    private fun stopSampleTicker() {
-        if (sampleTickerInitialized) sampleTicker.close()
-        sampleDismissReceiver?.let(app::unregisterReceiver)
-        sampleDismissReceiver = null
-    }
+    internal val control: ControlRuntimeCoordinator = ControlRuntimeCoordinator(
+        scope = scope,
+        quickApprovalStorage = PreferenceStrings(app.getSharedPreferences("control_preferences", Context.MODE_PRIVATE)),
+        journal = ControlJournalStore(
+            PreferenceStrings(app.getSharedPreferences("control_journal", Context.MODE_PRIVATE)),
+        ),
+        onRecord = ::record,
+        onTerminalCleanup = { notices.invalidateStatusCache() },
+    )
 
     val liveUpdateDiagnostics get() = notices.liveUpdateDiagnostics
     val appearance: AppearanceController = AppearanceController(
@@ -148,7 +134,7 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     @Synchronized
-    private fun cancelStaleSampleStatus() { if (sampleGeneration == 0L) notices.cancelSampleStatus() }
+    private fun cancelStaleSampleStatus() = sampleStatus.cancelStale()
 
     fun config(): RelayConfig? {
         val index = profiles.value
@@ -271,6 +257,7 @@ internal class MonitorRuntime(private val app: Application) {
             }
         }
         directRoutes.clearExcept(profiles.value.activeProfileId)
+        control.onStreamDisconnected()
         phaseValue.value = restoredPhase(profiles.value.active)
         notices.cancelPausedStatus()
         scope.launch { refreshWidget() }
@@ -331,6 +318,7 @@ internal class MonitorRuntime(private val app: Application) {
         }
         if (phase.value.requiresPairingAction || timedOut) notices.publishPausedStatus(status())
         directRoutes.clearForProfile(null)
+        control.onStreamDisconnected()
         setActive(false)
         serviceStopping = false
         record("监控服务结束")
@@ -366,42 +354,28 @@ internal class MonitorRuntime(private val app: Application) {
     @Synchronized
     fun sendSampleStatusNotification(ongoing: Boolean = false): Boolean {
         val sample = appearance.sampleBundle.value ?: return false
-        val generation = ++sampleGeneration
         val config = liveUpdateConfig.value
         val snapshot = applyFailureAcks(sample.received.snapshot, failureAcks.value, sample.scenario)
-        val chips = buildLiveUpdateChips(snapshot, sample.transport, config.mode)
-        if (!ongoing) {
-            stopSampleTicker()
-            return notices.publishSampleStatus(
-                snapshot, sample.transport, liveUpdateConfig = config, generation = generation, precomputedChips = chips,
-            )
-        }
-        observeSampleDismissal()
-        val initialCall = AtomicBoolean(true)
-        val postedNow = sampleTicker.update(config, chips) { chip ->
-            val isInitial = initialCall.getAndSet(false)
-            // A user-dismissed sample must stay dismissed on later ticks or power broadcasts.
-            val mayPost = isInitial || notices.samplePosted()
-            val posted = mayPost && notices.publishSampleStatus(
-                snapshot, sample.transport, true, config, chip, generation, precomputedChips = chips,
-            )
-            // Never acquire MonitorRuntime lock synchronously inside sampleTicker's lock.
-            if (!posted && !isInitial) sampleScope.launch { cancelSampleStatusIfCurrent(generation) }
-            posted
-        }
-        if (!postedNow) cancelSampleStatus()
-        return postedNow
+        return sampleStatus.publish(
+            snapshot = snapshot,
+            transport = sample.transport,
+            config = config,
+            chips = buildLiveUpdateChips(snapshot, sample.transport, config.mode),
+            ongoing = ongoing,
+        )
     }
 
-    @Synchronized private fun ongoingSampleGeneration(): Long? = if (ongoingSample) sampleGeneration else null
+    @Synchronized private fun ongoingSampleGeneration(): Long? = sampleStatus.generationIfOngoing()
 
-    @Synchronized private fun cancelSampleStatusIfCurrent(generation: Long) { if (ongoingSample && sampleGeneration == generation) cancelSampleStatus() }
+    @Synchronized private fun cancelSampleStatusIfCurrent(generation: Long) {
+        if (sampleStatus.ongoing && sampleStatus.generation == generation) cancelSampleStatus()
+    }
 
     private fun refreshOngoingSample() {
         val generation = ongoingSampleGeneration() ?: return
         val posted = notices.samplePosted()
         synchronized(this) {
-            if (!ongoingSample || sampleGeneration != generation) return
+            if (!sampleStatus.ongoing || sampleStatus.generation != generation) return
             if (posted) sendSampleStatusNotification(ongoing = true) else cancelSampleStatus()
         }
     }
@@ -414,7 +388,7 @@ internal class MonitorRuntime(private val app: Application) {
         }
     }
 
-    @Synchronized fun cancelSampleStatus() { stopSampleTicker(); notices.cancelSampleStatus() }
+    @Synchronized fun cancelSampleStatus() = sampleStatus.cancel()
 
     fun activeAlertScope(): String? =
         store.current.value?.snapshot?.authorityId?.let { "auth:$it" } ?: profiles.value.activeProfileId?.let { "profile:$it" }

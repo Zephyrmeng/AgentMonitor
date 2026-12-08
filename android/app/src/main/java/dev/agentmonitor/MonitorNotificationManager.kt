@@ -80,22 +80,8 @@ internal class MonitorNotificationManager(private val context: Context) {
                 NotificationChannel(OUTCOME_SILENT_CHANNEL, "静默完成", NotificationManager.IMPORTANCE_LOW)
                     .apply { setSound(null, null) },
             )
-            deleteLegacyStatusChannelIfUnused()
+            deleteLegacyStatusChannelIfUnused(system, LEGACY_STATUS_CHANNEL)
             channelsReady = true
-        }
-    }
-
-    private fun deleteLegacyStatusChannelIfUnused() {
-        try {
-            if (system.getNotificationChannel(LEGACY_STATUS_CHANNEL) == null) return
-            val inUse = system.activeNotifications.any {
-                val notification = it.notification
-                notification.channelId == LEGACY_STATUS_CHANNEL &&
-                    (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
-            }
-            if (!inUse) system.deleteNotificationChannel(LEGACY_STATUS_CHANNEL)
-        } catch (_: SecurityException) {
-            // Android can still find a foreground service using the channel after the check.
         }
     }
 
@@ -127,12 +113,14 @@ internal class MonitorNotificationManager(private val context: Context) {
         liveUpdateConfig: LiveUpdateConfig,
         connectionStatus: ConnectionStatus? = null,
         tapRouteOverride: MonitorRoute? = null,
+        quickApprovalSpec: QuickApprovalSpec? = null,
     ): Notification {
         ensureChannels()
         if (!statusChannelDisabled()) {
             val prepared = prepareStatus(
                 snapshot, transport, liveUpdateConfig = liveUpdateConfig,
                 connectionStatus = connectionStatus, tapRouteOverride = tapRouteOverride,
+                quickApprovalSpec = quickApprovalSpec,
             )
             val built = buildStatusNotification(prepared)
             val canPost = queryCanPostPromoted()
@@ -158,15 +146,8 @@ internal class MonitorNotificationManager(private val context: Context) {
                     .apply { setSound(null, null); setShowBadge(false) },
             )
         }
-        return NotificationCompat.Builder(context, FOREGROUND_NOTICE_CHANNEL)
-            .setSmallIcon(R.drawable.ic_agent_monitor)
-            .setContentTitle("监控服务运行中")
-            .setContentIntent(tapRouteOverride?.let { openRoute(it, STATUS_TAP_OVERRIDE_ID) } ?: openStatus)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setOngoing(true)
-            .setShowWhen(false)
-            .build()
+        val contentIntent = tapRouteOverride?.let { openRoute(it, STATUS_TAP_OVERRIDE_ID) } ?: openStatus
+        return buildForegroundNoticeNotification(context, FOREGROUND_NOTICE_CHANNEL, contentIntent)
     }
 
     private fun prepareStatus(
@@ -180,6 +161,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         precomputedChips: List<String>? = null,
         connectionStatus: ConnectionStatus? = null,
         tapRouteOverride: MonitorRoute? = null,
+        quickApprovalSpec: QuickApprovalSpec? = null,
     ): PreparedStatus {
         val styleMode = liveUpdateConfig.styleMode
         val content = buildStatusNotificationContent(snapshot, transport, isSamplePreview, connectionStatus = connectionStatus)
@@ -190,6 +172,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         val online = connected && DisplayMapper.link(transport, snapshot) == LinkHealth.ONLINE
         val request = Build.VERSION.SDK_INT >= 36 && ongoing && connected &&
             shouldPromoteLiveUpdate(liveUpdateConfig.trigger, snapshot)
+        val effectiveQuickApproval = quickApprovalSpec.takeIf { !isSamplePreview && online }
         val signature = StatusRenderSignature(
             content = content,
             chipText = selected.takeIf { request },
@@ -201,10 +184,12 @@ internal class MonitorNotificationManager(private val context: Context) {
             islandContent = island,
             styleMode = styleMode,
             tapRouteOverride = tapRouteOverride,
+            controlActionKey = effectiveQuickApproval?.signatureKey,
         )
         return PreparedStatus(
             content, island, chips, selected, request, ongoing, isSamplePreview,
             sampleGeneration, styleMode, tapRouteOverride, online, signature,
+            quickApprovalSpec = effectiveQuickApproval,
         )
     }
 
@@ -272,8 +257,10 @@ internal class MonitorNotificationManager(private val context: Context) {
         chipText: String? = null,
         precomputedChips: List<String>? = null,
         tapRouteOverride: MonitorRoute? = null,
+        quickApprovalSpec: QuickApprovalSpec? = null,
     ): Boolean = publishStatusDetailed(
-        snapshot, transport, liveUpdateConfig, chipText, precomputedChips, tapRouteOverride = tapRouteOverride,
+        snapshot, transport, liveUpdateConfig, chipText, precomputedChips,
+        tapRouteOverride = tapRouteOverride, quickApprovalSpec = quickApprovalSpec,
     ).active
 
     internal fun publishStatusDetailed(
@@ -285,6 +272,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         sessionGeneration: Long? = null,
         connectionStatus: ConnectionStatus? = null,
         tapRouteOverride: MonitorRoute? = null,
+        quickApprovalSpec: QuickApprovalSpec? = null,
     ): StatusPublishResult = statusSessionGuard.runIfActive(
         sessionGeneration,
         inactiveValue = StatusPublishResult(active = false, notified = false),
@@ -293,7 +281,8 @@ internal class MonitorNotificationManager(private val context: Context) {
             STATUS_ID,
             prepareStatus(
                 snapshot, transport, liveUpdateConfig = liveUpdateConfig, chipText = chipText,
-                precomputedChips = precomputedChips, connectionStatus = connectionStatus, tapRouteOverride = tapRouteOverride,
+                precomputedChips = precomputedChips, connectionStatus = connectionStatus,
+                tapRouteOverride = tapRouteOverride, quickApprovalSpec = quickApprovalSpec,
             ),
         )
     }
@@ -359,19 +348,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         ensureChannels()
         val resume = status.phase == ConnectionPhase.STOPPED_TIMEOUT
         val action = openRoute(if (resume) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview, PAUSED_STATUS_ID)
-        val content = disconnectedStatusContent(status)
-        publish(PAUSED_STATUS_ID, NotificationCompat.Builder(context, STATUS_CHANNEL)
-            .setSmallIcon(R.drawable.ic_agent_monitor)
-            .setContentTitle(content.title)
-            .setContentText(content.secondaryLine?.text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content.styledText()))
-            .setSubText(content.subText)
-            .setContentIntent(action)
-            .addAction(0, if (resume) "恢复监控" else "查看连接", action)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setShowWhen(false)
-            .setSilent(true)
-            .build())
+        publish(PAUSED_STATUS_ID, buildPausedStatusNotification(context, STATUS_CHANNEL, status, action))
     }
 
     fun cancelPausedStatus() = notifications.cancel(PAUSED_STATUS_ID)
@@ -384,13 +361,8 @@ internal class MonitorNotificationManager(private val context: Context) {
     fun cancelRunAlert(runId: String) {
         if (runId.isBlank()) return
         alertTracker.removeRun(runId).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
-        try {
-            system.activeNotifications.forEach { entry ->
-                if (entry.id == ALERT_ID && entry.notification.extras?.getString(EXTRA_ALERT_RUN_ID) == runId) {
-                    notifications.cancel(entry.tag, ALERT_ID)
-                }
-            }
-        } catch (_: RuntimeException) {
+        cancelActiveAlertNotifications(system, ALERT_ID, { tag, id -> notifications.cancel(tag, id) }) {
+            it.extras?.getString(EXTRA_ALERT_RUN_ID) == runId
         }
     }
 
@@ -398,16 +370,10 @@ internal class MonitorNotificationManager(private val context: Context) {
         val targets = runIds.filterTo(hashSetOf()) { it.isNotBlank() }
         if (targets.isEmpty()) return
         alertTracker.removeFailureAlerts(targets).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
-        try {
-            system.activeNotifications.forEach { entry ->
-                val extras = entry.notification.extras
-                val runId = extras?.getString(EXTRA_ALERT_RUN_ID)
-                val wireType = extras?.getString(EXTRA_ALERT_EVENT_TYPE)
-                if (entry.id == ALERT_ID && runId in targets && (wireType == null || wireType in failureAlertWireNames)) {
-                    notifications.cancel(entry.tag, ALERT_ID)
-                }
-            }
-        } catch (_: RuntimeException) {
+        cancelActiveAlertNotifications(system, ALERT_ID, { tag, id -> notifications.cancel(tag, id) }) {
+            val extras = it.extras
+            extras?.getString(EXTRA_ALERT_RUN_ID) in targets &&
+                extras?.getString(EXTRA_ALERT_EVENT_TYPE).let { wire -> wire == null || wire in failureAlertWireNames }
         }
     }
 
@@ -446,15 +412,10 @@ internal class MonitorNotificationManager(private val context: Context) {
     internal fun publishQuotaLowAlert(tag: String, title: String, body: String): Boolean {
         ensureChannels()
         if (system.getNotificationChannel(OUTCOME_SILENT_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
-        val notification = NotificationCompat.Builder(context, OUTCOME_SILENT_CHANNEL)
-            .setSmallIcon(R.drawable.ic_agent_monitor)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentIntent(openRoute(MonitorRoute.Overview, QUOTA_LOW_ALERT_ID, tag))
-            .setAutoCancel(true)
-            .build()
+        val contentIntent = openRoute(MonitorRoute.Overview, QUOTA_LOW_ALERT_ID, tag)
+        val notification = buildQuotaLowAlertNotification(
+            context, OUTCOME_SILENT_CHANNEL, title, body, contentIntent,
+        )
         return publish(QUOTA_LOW_ALERT_ID, notification, tag)
     }
 
