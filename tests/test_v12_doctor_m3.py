@@ -165,7 +165,10 @@ def test_redactor_scrubs_all_credentials_and_paths(tmp_path: Path) -> None:
         f"jwt={jwt}\n{pem}\nmail=dev.ops+alert@company.internal.io\n"
         f"p1={Path.home()}/.claude/settings.json p2=/Users/johndoe/.codex/hooks.json "
         f"p3=/home/janedoe/.dsh/cordis.yml p4=C:\\Users\\winuser\\AppData\\Local\\AgentMonitor "
-        f"p5=/tmp/pytest-of-johndoe/pytest-9/test_case0/file.json p6={tmp_path}/sub/secret.txt"
+        f"p5=/tmp/pytest-of-johndoe/pytest-9/test_case0/file.json p6={tmp_path}/sub/secret.txt\n"
+        f'compound={{"csrfToken": "deadbeef123456", "ipc_bearer": "abc123bearer999", "pairing_secret": "s3cr3tPairing777"}} '
+        f"csrfToken=deadbeef654321 ipc_bearer=abc987bearer111 hub_token: \"hubSecret888\" auth_token=authSecret666 "
+        f"secret=12345678-abcd-ef01-2345-6789abcdef01 token=98765432-dead-beef-1234-567890abcdef token=0"
     )
     out = redact_diagnostic_text(raw, extra_paths=(tmp_path,))
     for forbidden in (
@@ -175,8 +178,12 @@ def test_redactor_scrubs_all_credentials_and_paths(tmp_path: Path) -> None:
         "ghp_1234567890abcdef", "ghs_abcdef1234567890", "AIzaSyA1234567890abcdefghijk",
         "AKIAIOSFODNN7EXAMPLE", jwt, "MHcCAQEEIFakePrivateKeyMaterial",
         "dev.ops+alert@company.internal.io", "johndoe", "janedoe", "winuser",
+        "deadbeef123456", "deadbeef654321", "abc123bearer999", "abc987bearer111",
+        "s3cr3tPairing777", "hubSecret888", "authSecret666",
+        "12345678-abcd-ef01-2345-6789abcdef01", "98765432-dead-beef-1234-567890abcdef",
     ):
         assert forbidden not in out
+    assert "token=0" in out
     assert "https://[REDACTED]@relay.example.com:8443" in out
     assert "ok=1" in out and "Basic configuration" in out
     assert "~/.claude/settings.json" in out and "<TMP>/sub/secret.txt" in out
@@ -331,14 +338,24 @@ def test_doctor_codex_trust_tailscale_and_macos_3s_timeout(tmp_path: Path, monke
     assert eval_untr["ok"] is False and eval_untr["category"] == "codex_hooks_untrusted"
 
     monkeypatch.setattr(sys, "platform", "darwin")
-    real_run = subprocess.run
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    fake_frozen_exe = "/Applications/AgentMonitor.app/Contents/MacOS/AgentMonitor"
+    monkeypatch.setattr(sys, "executable", fake_frozen_exe)
+    real_popen = subprocess.Popen
+    seen_stat_cmds: list[list[str]] = []
 
-    def timeout_stat(cmd, *args, **kwargs):
-        if isinstance(cmd, list) and len(cmd) >= 3 and cmd[1] == "-I" and cmd[2] == "-c":
-            raise subprocess.TimeoutExpired(cmd=cmd, timeout=3.0)
-        return real_run(cmd, *args, **kwargs)
+    def frozen_safe_popen(cmd, *args, **kwargs):
+        assert not (isinstance(cmd, list) and cmd and cmd[0] == fake_frozen_exe), "Must never spawn frozen sys.executable!"
+        if isinstance(cmd, list) and cmd and "stat" in str(cmd[0]):
+            seen_stat_cmds.append(list(cmd))
+        return real_popen(cmd, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", timeout_stat)
+    monkeypatch.setattr(subprocess, "Popen", frozen_safe_popen)
+    rep_mac_ok = run_doctor(data_dir, home_dir=home_dir, env=env)
+    assert seen_stat_cmds and seen_stat_cmds[0][1:3] == ["-f", "%m"]
+    assert not any(c["category"] == "macos_path_probe_timeout" for c in rep_mac_ok["checks"])
+
+    monkeypatch.setattr("desktop_runtime.doctor._macos_stat_timed_out", lambda *a, **kw: True)
     rep_mac_to = run_doctor(data_dir, home_dir=home_dir, env=env)
     assert any(c["category"] == "macos_path_probe_timeout" and c["status"] == "WARN" for c in rep_mac_to["checks"])
 
@@ -354,6 +371,18 @@ def test_synthetic_loopback_probe_offline_and_live_zero_residue(tmp_path: Path) 
 
     async def run_live_checks() -> None:
         async with _running_core_harness(data_dir, home_dir, {"HOME": str(home_dir), "PATH": ""}) as core:
+            real_ev = {
+                "protocol_version": 1, "event_id": "evt-real-1", "producer_id": "real-prod", "producer_epoch": "ep-1",
+                "seq": 1, "observed_at": "2026-12-08T12:00:00Z", "event_type": "run.started",
+                "payload": {"source": "codex_cli", "project_id": "proj-1", "worktree_id": None, "task_id": None,
+                            "task_id_confirmed": False, "run_id": "run-real-1", "parent_run_id": None,
+                            "session_id": "s-1", "turn_id": "t-1", "request_id": None, "run_title": "Real Work",
+                            "capabilities": {"approval_wait": "supported", "parent_relation": "unknown"}},
+            }
+            await core.relay_obj.ingest([real_ev], wire_time())
+            cur_before = core.store_db.cursor
+            assert cur_before >= 1
+
             res_direct = run_synthetic_loopback_probe(data_dir, core=core)
             assert res_direct["synthetic"] is True and res_direct["status"] == "PASS" and res_direct["cleaned"] is True
             assert all(res_direct["stages"].values())
@@ -362,12 +391,31 @@ def test_synthetic_loopback_probe_offline_and_live_zero_residue(tmp_path: Path) 
             os.environ["HTTP_PROXY"] = "http://127.0.0.1:1"
             try:
                 res_ipc = await asyncio.to_thread(run_synthetic_loopback_probe, data_dir, timeout=2.5)
+                rc_cli = await asyncio.to_thread(
+                    run_management_cli, ["doctor", "--json", "--probe", "--data-dir", str(data_dir)],
+                    home_dir=home_dir, env={"HOME": str(home_dir), "PATH": ""},
+                )
             finally:
                 if old_proxy is None:
                     os.environ.pop("HTTP_PROXY", None)
                 else:
                     os.environ["HTTP_PROXY"] = old_proxy
-            assert res_ipc["status"] == "PASS" and res_ipc["cleaned"] is True
+            assert res_ipc["status"] == "PASS" and res_ipc["cleaned"] is True and rc_cli == 0
+
+            # Durable arrival cursor invariant on lan-relay.sqlite remains intact (no tear)
+            assert core.store_db.cursor >= cur_before
+            real_ev2 = {**real_ev, "event_id": "evt-real-2", "seq": 2}
+            await core.relay_obj.ingest([real_ev2], wire_time())
+            assert core.store_db.cursor >= cur_before + 1
+
+            # Remote mode never writes synthetic events to remote outbox or sends over network
+            rem_prof = Profile(str(uuid4()), "remote", endpoint="https://relay.prod.example.com")
+            core.profile = rem_prof
+            rem_probe = run_synthetic_loopback_probe(data_dir, core=core)
+            assert rem_probe["mode"] == "remote" and rem_probe["status"] == "PASS" and rem_probe["cleaned"] is True
+            rem_outbox = profile_outbox_path(data_dir / "profiles", rem_prof.profile_id)
+            assert not rem_outbox.exists()
+            core.profile = Profile(core.controller.state.active_profile_id, "lan", device_id=str(uuid4()))
 
             outbox_file = profile_outbox_path(data_dir / "profiles", core.selected.profile_id)
             with closing(sqlite3.connect(outbox_file.resolve().as_uri() + "?mode=ro", uri=True)) as odb:

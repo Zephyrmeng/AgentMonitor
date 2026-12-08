@@ -319,9 +319,18 @@ class DoctorPanel:
             return
         btn.set_status("loading", "处理中…")
 
-        def _done(_data: dict) -> None:
-            btn.set_status("success", "已修复")
-            self._on_toast(f"已完成 {agent_id} 自动修复", tone="good")
+        def _done(data: dict) -> None:
+            st = str((data or {}).get("status") or "")
+            if st in ("connected_active", "connected_idle"):
+                btn.set_status("success", "已修复")
+                self._on_toast(f"已完成 {agent_id} 自动修复", tone="good")
+            elif st == "awaiting_trust":
+                btn.set_status("idle", "待信任")
+                self._on_toast(f"{agent_id} 已写入配置，请在应用内确认信任", tone="warn")
+            else:
+                btn.set_status("idle", "修复失败")
+                raw_det = redact_diagnostic_text(str((data or {}).get("detail") or "自动修复未成功，请查看 Agent 页说明"))
+                self._on_toast(f"{agent_id} 修复未完成：{raw_det}", tone="error")
             self._on_repair_done()
             with QSignalBlocker(btn):
                 self.run_doctor()

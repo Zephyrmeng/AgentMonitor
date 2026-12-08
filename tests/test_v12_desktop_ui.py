@@ -266,7 +266,10 @@ def test_doctor_panel_four_groups_probe_summary_copy_and_auto_repair():
                 "overall_status": "WARN",
             })
         elif ep == Endpoint.AGENT_ACTION and on_success:
-            on_success({"id": item, "status": "connected_idle"})
+            if item == "claude" and action == "repair":
+                on_success({"id": item, "status": "error", "detail": "Hook conflict in settings.json"})
+            else:
+                on_success({"id": item, "status": "connected_idle"})
         return True
 
     panel = DoctorPanel(fake_perform, on_toast=lambda m, tone="info": toasts.append((m, tone)))
@@ -284,7 +287,8 @@ def test_doctor_panel_four_groups_probe_summary_copy_and_auto_repair():
             assert heading in rendered_texts
         assert "alice" not in rendered_texts and "amc_SECRET123" not in rendered_texts
 
-        # 2) Auto-repair buttons dispatch `enable` for agent_not_enabled and `repair` for drift
+        # 2) Auto-repair buttons dispatch `enable` (success) and `repair` (error -> no false-positive success toast)
+        toasts.clear()
         fix_btns = [b for b in panel.groups_wrap.findChildren(QPushButton) if b.text() == "修复"]
         assert len(fix_btns) == 2
         fix_btns[0].click()
@@ -292,6 +296,9 @@ def test_doctor_panel_four_groups_probe_summary_copy_and_auto_repair():
         app.processEvents()
         assert (Endpoint.AGENT_ACTION, None, "codex", "enable") in calls
         assert (Endpoint.AGENT_ACTION, None, "claude", "repair") in calls
+        assert any("已完成 codex 自动修复" in msg and tone == "good" for msg, tone in toasts)
+        assert not any("已完成 claude 自动修复" in msg for msg, _ in toasts)
+        assert any("claude 修复未完成" in msg and tone == "error" for msg, tone in toasts)
 
         # 3) Toggle "显示未安装项" sends verbose=True
         calls.clear()

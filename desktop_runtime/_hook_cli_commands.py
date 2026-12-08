@@ -183,12 +183,25 @@ def run_management_cli(
         if len(pos) > 1:
             return _cli_error(as_json, "invalid_arguments", f"Unexpected argument for doctor: {pos[1]}", extra_paths)
         from .doctor import run_doctor, run_synthetic_loopback_probe
-        report = run_doctor(data_dir, home_dir=home_dir, env=env, verbose=bool(opts["verbose"]))
-        if opts["probe"]:
-            probe = run_synthetic_loopback_probe(data_dir)
-            report["probe"] = probe
-            if probe.get("status") == "FAIL":
-                report["overall_status"] = "FAIL"
+        ipc_ep = discover_live_ipc_endpoint(data_dir)
+        report = None
+        if opts["probe"] and ipc_ep is not None:
+            ipc_res = call_local_ipc(ipc_ep[0], ipc_ep[1], "POST", "/ipc/v1/doctor/probe", {}, timeout=5.0)
+            if isinstance(ipc_res, dict) and isinstance(ipc_res.get("probe"), dict):
+                if not opts["verbose"] and isinstance(ipc_res.get("doctor"), dict):
+                    report = dict(ipc_res["doctor"])
+                else:
+                    report = run_doctor(data_dir, home_dir=home_dir, env=env, verbose=bool(opts["verbose"]))
+                report["probe"] = ipc_res["probe"]
+                if report["probe"].get("status") == "FAIL":
+                    report["overall_status"] = "FAIL"
+        if report is None:
+            report = run_doctor(data_dir, home_dir=home_dir, env=env, verbose=bool(opts["verbose"]))
+            if opts["probe"]:
+                probe = run_synthetic_loopback_probe(data_dir)
+                report["probe"] = probe
+                if probe.get("status") == "FAIL":
+                    report["overall_status"] = "FAIL"
         if as_json:
             _emit_json(report, extra_paths=extra_paths)
         else:

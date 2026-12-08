@@ -339,6 +339,15 @@ def test_route_json_proxy_bypass_codex_trust_preservation_antigravity_plugin_and
         assert global_hooks.is_symlink()
     cleaned_global = json.loads(real_dotfiles_hooks.read_text(encoding="utf-8") if os.name != "nt" else global_hooks.read_text(encoding="utf-8"))
     assert cleaned_global == {"user_keep": {"enabled": True}}
+    if os.name != "nt":
+        sym_cfg = tmp_path / "custom_gemini_cfg"
+        (sym_cfg / "plugins").mkdir(parents=True)
+        (sym_cfg / "plugins" / "agent-monitor").symlink_to(tmp_path)
+        sym_mgr = AgentManager(
+            tmp_path / "sym_data", helper, state_file, home_dir=home, platform="darwin",
+            env={"PATH": "", "GEMINI_CONFIG_DIR": str(sym_cfg), "AGENT_MONITOR_AGY_NATIVE_PLUGIN": "1"},
+        )
+        assert sym_mgr.enable("antigravity")["status"] == "error"
 
     # Daemon hub_<port>.json probe (0600 + O_NOFOLLOW + Go zero-time guard + live TCP)
     daemon_dir = home / ".gemini/antigravity/daemon"
@@ -425,9 +434,15 @@ def test_ipc_enable_all_opt_out_claude_defer_hint_hook_health_and_raw_ingest(tmp
             assert "claude" in batch["defer_hints"]
             assert batch["initial_onboarding_done"] is True
 
-            # Status board_summary & interfaces include tailscale_status + onboarding latch; agents/health works
+            # Status board_summary & GET /ipc/v1/agents expose `opted_out` + `probe_attempts` and exclude opted_out from enableable_agents
+            _, agents_resp = await call_ipc("GET", "agents")
+            by_id = {a["id"]: a for a in agents_resp["agents"]}
+            assert by_id["zcode"]["opted_out"] is True and isinstance(by_id["zcode"]["probe_attempts"], list)
+            assert by_id["claude"]["opted_out"] is False
             _, st = await call_ipc("GET", "status")
             assert "tailscale_status" in st["board_summary"] and st["board_summary"]["initial_onboarding_done"] is True
+            assert "zcode" not in st["board_summary"]["enableable_agents"]
+            assert st["board_summary"]["enableable_agents"] == []
             _, ifaces = await call_ipc("GET", "network/interfaces")
             assert "tailscale_status" in ifaces
             _, health = await call_ipc("GET", "agents/health")

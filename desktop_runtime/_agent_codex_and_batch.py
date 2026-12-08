@@ -10,8 +10,9 @@ import time
 from platform_adapters._shell_path import resolve_agent_binary
 from platform_adapters.atomic_fs import atomic_write
 
-from ._agent_antigravity_ops import is_agent_opted_out
+from ._agent_antigravity_ops import is_agent_opted_out, set_agent_opt_out
 from ._agent_hooks import HookConflict, NAMES, plain_file, read_raw_file
+from ._diag_redactor import redact_diagnostic_text
 from ._route_config import mirror_private_backup
 
 OPENCODE_SHIM_HEADER = "// @agent-monitor-managed-shim v1"
@@ -239,6 +240,33 @@ def enable_all_installed_agents(mgr, *, respect_opt_out: bool = True) -> dict[st
         "defer_hints": defer_hints,
         "agents": mgr.detect_all(),
     }
+
+
+def attach_agent_discovery_fields(mgr, agent: str, status_dict: dict[str, object]) -> dict[str, object]:
+    """Attach `opted_out` and sanitized `probe_attempts` to an AgentManager status payload."""
+    status_dict["opted_out"] = is_agent_opted_out(mgr.data_dir, agent)
+    res = resolve_agent_binary(agent, home=mgr.home, env=mgr.env, platform=mgr.platform)
+    extra = (mgr.data_dir, mgr.home)
+    status_dict["probe_attempts"] = [
+        {
+            "tier": att.tier,
+            "binary": redact_diagnostic_text(att.binary, extra_paths=extra),
+            "outcome": att.outcome,
+            "reason": redact_diagnostic_text(att.reason, extra_paths=extra),
+        }
+        for att in res.attempts[:8]
+    ]
+    return status_dict
+
+
+def sync_agent_opt_out(data_dir: Path, agent: str, action: str, result: dict[str, object]) -> dict[str, object]:
+    st = str(result.get("status") or "")
+    if action == "disable" and st in ("not_enabled", "not_installed"):
+        set_agent_opt_out(data_dir, agent, True)
+    elif action in ("enable", "repair") and (st.startswith("connected_") or st == "awaiting_trust"):
+        set_agent_opt_out(data_dir, agent, False)
+    result["opted_out"] = is_agent_opted_out(data_dir, agent)
+    return result
 
 
 def inspect_all_hook_health(mgr) -> dict[str, object]:

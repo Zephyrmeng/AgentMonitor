@@ -25,7 +25,7 @@ from ._core_status import inspect_activity
 from ._core_v12_ops import (
     _default_display_name, _packaged_commands, build_core_offer_uri, core_diagnostics_summary,
     core_enable_all_agents, core_hook_health, core_run_doctor, core_run_doctor_probe,
-    enrich_core_interfaces, enrich_core_status, make_guarded_remote_transport,
+    enrich_core_interfaces, enrich_core_status, make_guarded_remote_transport, snapshot_core_for_doctor,
 )
 from ._quota_settings import (
     build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings,
@@ -303,13 +303,14 @@ class DesktopCore:
         return core_hook_health(self)
 
     def doctor(self, *, verbose=False):
-        return core_run_doctor(self, verbose=verbose)
+        return core_run_doctor(snapshot_core_for_doctor(self), verbose=verbose)
 
     async def doctor_probe(self):
-        return core_run_doctor_probe(self)
+        ctx = snapshot_core_for_doctor(self)
+        return await asyncio.to_thread(core_run_doctor_probe, ctx)
 
     def diagnostics_summary(self):
-        return core_diagnostics_summary(self)
+        return core_diagnostics_summary(snapshot_core_for_doctor(self))
 
     def status(self):
         recent = self._activity()

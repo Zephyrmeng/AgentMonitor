@@ -9,6 +9,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from ._core_v12_ops import (
+    core_diagnostics_summary, core_run_doctor, core_run_doctor_probe, snapshot_core_for_doctor,
+)
 from ._hook_ipc_fallback import ingest_raw_hook_record, ingest_sandbox_hook_payload
 from .diagnostics import check_github_updates, export_sanitized_bundle
 from .pairing_uri import valid_name
@@ -201,15 +204,18 @@ def create_ipc_app(core, port, bearer):
 
     @app.get(path + "/doctor")
     async def doctor(verbose: bool = False):
-        return await locked(core.doctor, verbose=bool(verbose))
+        ctx = await locked(snapshot_core_for_doctor, core)
+        return await asyncio.to_thread(core_run_doctor, ctx, verbose=bool(verbose))
 
     @app.post(path + "/doctor/probe")
     async def doctor_probe():
-        return await locked(core.doctor_probe)
+        ctx = await locked(snapshot_core_for_doctor, core)
+        return await asyncio.to_thread(core_run_doctor_probe, ctx)
 
     @app.get(path + "/diagnostics/summary")
     async def diagnostics_summary():
-        return await locked(core.diagnostics_summary)
+        ctx = await locked(snapshot_core_for_doctor, core)
+        return await asyncio.to_thread(core_diagnostics_summary, ctx)
 
     @app.post(path + "/diagnostics/export")
     async def export():

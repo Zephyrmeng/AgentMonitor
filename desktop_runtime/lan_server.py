@@ -270,26 +270,31 @@ class LanServer:
         config.ssl = self.identity.ssl_context()
         server = _EmbeddedServer(config)
         listener = bind_listener(host, self.preferred_port)
-        port = listener.getsockname()[1]
         sockets = [listener]
         extra_hosts = []
-        is_loopback = False
         try:
-            is_loopback = ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
-        except ValueError:
-            is_loopback = host.lower() == "localhost"
-        if not is_loopback:
-            from ._tailscale import list_physical_rfc1918_ips, list_tailscale_interface_ips
-            cand_ips = list_tailscale_interface_ips() + (list_physical_rfc1918_ips() if self.host is None else [])
-            for extra_ip in cand_ips:
-                if extra_ip == host or extra_ip in extra_hosts:
-                    continue
-                try:
-                    extra_sock = bind_listener(extra_ip, port, allow_fallback=False)
-                    sockets.append(extra_sock)
-                    extra_hosts.append(extra_ip)
-                except OSError:
-                    continue
+            port = listener.getsockname()[1]
+            is_loopback = False
+            try:
+                is_loopback = ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+            except ValueError:
+                is_loopback = host.lower() == "localhost"
+            if not is_loopback:
+                from ._tailscale import list_physical_rfc1918_ips, list_tailscale_interface_ips
+                cand_ips = list_tailscale_interface_ips() + (list_physical_rfc1918_ips() if self.host is None else [])
+                for extra_ip in cand_ips:
+                    if extra_ip == host or extra_ip in extra_hosts:
+                        continue
+                    try:
+                        extra_sock = bind_listener(extra_ip, port, allow_fallback=False)
+                        sockets.append(extra_sock)
+                        extra_hosts.append(extra_ip)
+                    except OSError:
+                        continue
+        except BaseException:
+            for sock in sockets:
+                sock.close()
+            raise
 
         async def serve():
             try:

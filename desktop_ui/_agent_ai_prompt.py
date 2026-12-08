@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import sys
 
+from desktop_runtime._agent_hooks import NAMES as _AGENT_NAMES
 from desktop_runtime._diag_redactor import redact_diagnostic_text
 from desktop_ui._agent_error_texts import translate_agent_error
-from desktop_ui.brand_icons import agent_display_name
 
 __all__ = [
     "agent_ai_button_label",
@@ -26,6 +26,35 @@ _STATUS_NAMES = {
     "connected_active": "已接入（运行中）",
     "not_installed": "未检测到安装",
 }
+_DISPLAY_NAMES: dict[str, str] = {
+    **_AGENT_NAMES,
+    "codex": "Codex CLI / Desktop",
+    "codex_cli": "Codex CLI",
+    "codex_desktop": "Codex Desktop",
+    "claude_code": "Claude Code",
+    "codebuddy": "WorkBuddy",
+    "kimi": "Kimi Code",
+    "kimi_cli": "Kimi Code",
+    "kimi_code_cli": "Kimi Code CLI",
+    "kimi_code_desktop": "Kimi Code Desktop",
+    "z_code": "ZCode",
+    "qwen": "Qwen Code",
+    "qcode": "Qwen Code",
+    "qoder_cli": "Qoder",
+    "qoder-cn": "Qoder",
+    "qoder_cn": "Qoder",
+    "dsh": "DeepSeek Harness",
+    "deepseek": "DeepSeek Harness",
+    "deepseek-harness": "DeepSeek Harness",
+    "system_idle": "AgentMonitor",
+}
+
+
+def _agent_display_name(raw_id: str | None) -> str:
+    norm = (raw_id or "").strip().lower()
+    if not norm:
+        return "本地 Agent"
+    return _DISPLAY_NAMES.get(norm, raw_id or "本地 Agent")
 
 
 def _platform_label(platform: str | None) -> str:
@@ -117,7 +146,7 @@ def build_agent_ai_prompt(
     """Build a zero-secret, copy-ready prompt for the user's coding AI assistant to diagnose one agent."""
     info = agent if isinstance(agent, dict) else {}
     agent_id = _clean(info.get("id") or "unknown")
-    name = _clean(info.get("name") or agent_display_name(agent_id))
+    name = _clean(info.get("name") or _agent_display_name(agent_id))
     raw_status = str(info.get("status") or "unknown")
     status_desc = _STATUS_NAMES.get(raw_status, _clean(raw_status))
     plat = _platform_label(platform)

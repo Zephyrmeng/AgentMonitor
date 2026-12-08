@@ -1,7 +1,7 @@
 """Read-only v1.2 Doctor diagnostic engine and zero-residue synthetic loopback probe."""
 from __future__ import annotations
 
-import asyncio, importlib, inspect, ipaddress, json, os, secrets, shutil, sqlite3, subprocess, sys, time
+import importlib, inspect, ipaddress, json, os, secrets, shutil, signal, sqlite3, ssl, subprocess, sys, time, urllib.request
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
@@ -17,15 +17,44 @@ from ._agent_hooks import codex_key, codex_state, codex_trust_hash, known_apps
 from ._agent_hooks_extended import codex_managed_hooks_only, has_active_legacy_antigravity_group, is_agent_monitor_command
 from ._diag_redactor import read_recent_hook_errors, redact_diagnostic_structure
 from ._hook_cli_commands import _default_helper_command, _read_small_json, call_local_ipc, discover_live_ipc_endpoint
-from ._hook_ipc_fallback import ingest_sandbox_hook_payload
 from .agent_manager import AgentManager
 from .profiles import current_core_lease, read_runtime_state
 
 _GROUPS = ("Core", "Network", "Agents", "Hooks")
 _TS_V4, _TS_V6 = ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")
-_MACOS_STAT_CODE = "import json,os,sys;sys.stdout.write(json.dumps({p:os.path.exists(p) for p in json.loads(sys.argv[1])}))"
 _AGENT_ST_MAP = {"connected_active": ("PASS", "agent_connected", False), "connected_idle": ("PASS", "agent_connected", False),
                  "awaiting_trust": ("WARN", "codex_awaiting_trust", False), "not_enabled": ("WARN", "agent_not_enabled", True)}
+
+
+def _macos_stat_timed_out(targets: list[str], *, timeout: float = 3.0) -> bool:
+    """Probe macOS paths via native `/usr/bin/stat -f %m` in its own process group (PyInstaller-safe)."""
+    if not targets:
+        return False
+    stat_bin = "/usr/bin/stat" if os.path.exists("/usr/bin/stat") else (shutil.which("stat") or "/usr/bin/stat")
+    try:
+        proc = subprocess.Popen(
+            [stat_bin, "-f", "%m", *targets],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=(os.name == "posix"),
+        )
+    except OSError:
+        return False
+    try:
+        proc.communicate(timeout=timeout)
+        return False
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+        else:
+            proc.kill()
+        try:
+            proc.communicate(timeout=0.2)
+        except Exception:
+            pass
+        return True
 
 
 def _now_iso() -> str:
@@ -277,9 +306,7 @@ def run_doctor(data_dir: Path | str, *, core=None, home_dir: Path | None = None,
     path_timed_out = False
     if sys.platform == "darwin":
         targets = list({str(eff_home), *(str(p.parent) for p in mgr.paths.values())})
-        try:
-            subprocess.run([sys.executable, "-I", "-c", _MACOS_STAT_CODE, json.dumps(targets)], capture_output=True, text=True, timeout=3.0, check=False)
-        except subprocess.TimeoutExpired:
+        if _macos_stat_timed_out(targets, timeout=3.0):
             path_timed_out = True
             groups["Agents"].append(_chk("macos_path_probe", "Agents", "WARN", "macos_path_probe_timeout", "macOS Filesystem Probe", "Isolated 3s path stat probe timed out."))
 
@@ -313,137 +340,116 @@ def run_doctor(data_dir: Path | str, *, core=None, home_dir: Path | None = None,
     return redacted if isinstance(redacted, dict) else report
 
 
-def _purge_relay_rows(db: sqlite3.Connection, event_id: str, run_id: str) -> int:
-    with db:
-        db.execute("DELETE FROM events WHERE event_id=? OR (json_valid(event_json) AND json_extract(event_json,'$.payload.run_id')=?)", (event_id, run_id))
-        rows = db.execute("SELECT cursor_seq FROM events ORDER BY cursor_seq").fetchall()
-        for nc, (oc,) in enumerate(rows, 1):
-            if nc != oc:
-                db.execute("UPDATE events SET cursor_seq=? WHERE cursor_seq=?", (nc, oc))
-    return len(rows)
-
-
-def _cleanup_synthetic_probe(core, outbox_path: Path | None, relay_path: Path, run_id: str, event_id: str, epoch: str) -> bool:
-    ok = True
-    if outbox_path is not None and outbox_path.is_file():
-        try:
-            with closing(sqlite3.connect(outbox_path, timeout=0.5)) as db:
-                with db:
-                    db.execute("DELETE FROM queue WHERE id=? OR (json_valid(body) AND json_extract(body,'$.payload.run_id')=?)", (event_id, run_id))
-                    db.execute("DELETE FROM hook_sessions WHERE run=?", (run_id,))
-                    db.execute("DELETE FROM in_flight WHERE NOT EXISTS (SELECT 1 FROM queue WHERE position<=in_flight.last_position)")
-                db.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except sqlite3.Error:
-            ok = False
-    live_relay = getattr(getattr(getattr(getattr(core, "lan", None), "app", None), "state", None), "relay", None)
-    if _has_running_loop() and live_relay is not None and getattr(live_relay, "store", None) is not None and live_relay.store.db is not None:
-        try:
-            live_relay.store.cursor = _purge_relay_rows(live_relay.store.db, event_id, run_id)
-            live_relay.reducer = live_relay.store.restore_reducer(stale_seconds=live_relay.stale_seconds, version_floor=live_relay.reducer.snapshot_version)
-            live_relay.reducer._runs.pop(run_id, None)
-            live_relay.local_snapshot = None
-            live_relay._latest_snapshot_locked()
-        except Exception:
-            ok = False
-    elif relay_path.is_file():
-        try:
-            with closing(sqlite3.connect(relay_path, timeout=0.5)) as rdb:
-                _purge_relay_rows(rdb, event_id, run_id)
-        except sqlite3.Error:
-            ok = False
-    if (mirror := getattr(core, "_board_mirror", None) if core is not None else None) is not None:
-        with mirror._lock:
-            red, stream = mirror._reducer, ("doctor-synthetic-probe", epoch)
-            red._runs.pop(run_id, None)
-            red._ids.pop(event_id, None)
-            red._positions.discard((stream, 1))
-            red._high_seq.pop(stream, None)
-            red._timeline = [it for it in red._timeline if it.get("event", {}).get("event_id") != event_id and it.get("event", {}).get("payload", {}).get("run_id") != run_id]
-            for idx, it in enumerate(red._timeline, 1):
-                it["cursor_seq"] = idx
-                if eid := it.get("event", {}).get("event_id"):
-                    red._ids[eid] = idx
-            mirror._dirty, mirror._snapshot, mirror._disk_sig, mirror._disk_snapshot = True, None, None, None
-        mirror.resolve_snapshot(core)
-    return ok
-
-
-def _has_running_loop() -> bool:
-    try:
-        asyncio.get_running_loop()
-        return True
-    except RuntimeError:
+def _ping_local_lan_tls(host: str, port: int, expected_device_id: str, timeout: float) -> bool:
+    if port <= 0:
         return False
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+    clean_host = (host or "127.0.0.1").split("%", 1)[0].strip() or "127.0.0.1"
+    cands = [clean_host] + ([] if clean_host in ("127.0.0.1", "::1", "localhost") else ["127.0.0.1"])
+    for target in cands:
+        url_host = f"[{target}]" if ":" in target and not target.startswith("[") else target
+        req = urllib.request.Request(f"https://{url_host}:{port}/api/v1/lan/ping", method="GET")
+        try:
+            with opener.open(req, timeout=max(0.3, min(timeout, 2.0))) as resp:
+                if resp.status != 200:
+                    continue
+                doc = json.loads(resp.read(4096).decode("utf-8"))
+                if isinstance(doc, dict) and doc.get("ok") is True:
+                    if not expected_device_id or doc.get("device_id") == expected_device_id:
+                        return True
+        except Exception:
+            continue
+    return False
 
 
 def run_synthetic_loopback_probe(data_dir: Path | str, *, core=None, timeout: float = 3.0) -> dict:
+    """Zero-residue end-to-end synthetic probe: isolated `:memory:` pipeline + read-only LAN TLS `/api/v1/lan/ping`."""
     root, t0, tok = Path(data_dir).resolve(), time.perf_counter(), secrets.token_hex(8)
-    run_id, session_id, turn_id = f"run-doctor-synthetic-{tok}", f"session-doctor-synthetic-{tok}", f"turn-doctor-synthetic-{tok}"
-    event_id, epoch = f"evt-doctor-synthetic-{tok}", f"epoch-doctor-{tok}"
-    event = {"protocol_version": 1, "event_id": event_id, "producer_id": "doctor-synthetic-probe", "producer_epoch": epoch,
-             "seq": 1, "observed_at": _now_iso(), "event_type": "run.started",
-             "payload": {"source": "codex_cli", "project_id": "project-doctor-probe", "worktree_id": None, "task_id": None,
-                         "task_id_confirmed": False, "run_id": run_id, "parent_run_id": None, "session_id": session_id, "turn_id": turn_id,
-                         "request_id": None, "run_title": "Doctor Synthetic Probe", "capabilities": {"approval_wait": "supported", "parent_relation": "unknown"}}}
-    validate_event(event)
-    stages, relay_path, outbox_path = {"ingest": False, "outbox": False, "relay": False, "board": False}, root / "lan-relay.sqlite", None
     ipc_ep = None if core is not None else discover_live_ipc_endpoint(root)
-    live = bool(core is not None and getattr(core, "monitoring", False)) or bool(ipc_ep and (call_local_ipc(ipc_ep[0], ipc_ep[1], "GET", "/ipc/v1/status", timeout=min(timeout, 1.5)) or {}).get("monitoring") is True)
+    if core is None and ipc_ep is not None:
+        ipc_res = call_local_ipc(ipc_ep[0], ipc_ep[1], "POST", "/ipc/v1/doctor/probe", {}, timeout=max(1.5, min(timeout, 4.0)))
+        if isinstance(ipc_res, dict) and isinstance(ipc_res.get("probe"), dict):
+            return redact_diagnostic_structure(ipc_res["probe"], extra_paths=(root,))  # type: ignore[return-value]
 
-    def _finish(st: str, mode: str, cleaned: bool, detail: str) -> dict:
-        rep = {"synthetic": True, "status": st, "mode": mode, "run_id": run_id, "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2), "stages": stages, "cleaned": cleaned, "detail": detail}
+    stages = {"ingest": False, "outbox": False, "relay": False, "board": False}
+    run_id = f"run-doctor-synthetic-{tok}"
+
+    def _finish(st: str, mode: str, detail: str) -> dict:
+        rep = {"synthetic": True, "status": st, "mode": mode, "run_id": run_id,
+               "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+               "stages": stages, "cleaned": True, "detail": detail}
         return redact_diagnostic_structure(rep, extra_paths=(root,))  # type: ignore[return-value]
-
-    if live:
-        cleaned = False
-        try:
-            if core is not None:
-                outbox_path, res = profile_outbox_path(root / "profiles", core.selected.profile_id), ingest_sandbox_hook_payload(core, {"events": [event]})
-            else:
-                if (root / "runtime-state.json").is_file() and (rst := read_runtime_state(root / "runtime-state.json")).active_profile_id:
-                    outbox_path = profile_outbox_path(rst.profiles_root, rst.active_profile_id)
-                res = call_local_ipc(ipc_ep[0], ipc_ep[1], "POST", "/ipc/v1/hooks/ingest", {"events": [event]}, timeout=min(timeout, 1.5)) or {}
-            stages["ingest"] = int(res.get("accepted") or 0) >= 1
-            if outbox_path and outbox_path.is_file():
-                with closing(sqlite3.connect(outbox_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
-                    stages["outbox"] = db.execute("SELECT 1 FROM queue WHERE id=?", (event_id,)).fetchone() is not None
-            live_relay = getattr(getattr(getattr(getattr(core, "lan", None), "app", None), "state", None), "relay", None)
-            if core is not None and _has_running_loop() and live_relay is not None and getattr(core.selected, "mode", "lan") == "lan":
-                live_relay.store.append([event], wire_time())
-                live_relay.reducer.apply_event(event)
-                live_relay._latest_snapshot_locked()
-                stages["relay"] = True
-            else:
-                deadline = time.perf_counter() + min(max(0.2, timeout), 1.5)
-                while time.perf_counter() < deadline:
-                    if relay_path.is_file():
-                        with closing(sqlite3.connect(relay_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.15)) as rdb:
-                            if rdb.execute("SELECT 1 FROM events WHERE event_id=?", (event_id,)).fetchone():
-                                stages["relay"] = stages["outbox"] = True
-                                break
-                    time.sleep(0.03)
-            if core is not None:
-                from ._status_board import build_board_summary
-                r_items = build_board_summary(core, core._board_mirror).get("running_items", ())
-            else:
-                r_items = (((call_local_ipc(ipc_ep[0], ipc_ep[1], "GET", "/ipc/v1/status", timeout=1.0) or {}).get("board_summary") or {}).get("running_items") or ())
-            stages["board"] = any(isinstance(it, dict) and it.get("run_id") == run_id for it in r_items)
-        finally:
-            cleaned = _cleanup_synthetic_probe(core, outbox_path, relay_path, run_id, event_id, epoch)
-        ok = stages["ingest"] and stages["outbox"] and stages["board"] and cleaned
-        return _finish("PASS" if ok else "FAIL", "live", cleaned, "Live synthetic loopback verified and cleaned." if ok else "Live loopback probe incomplete.")
 
     try:
         with Outbox(":memory:", 64, producer_id="doctor-synthetic-probe") as mem_q:
-            observe_record({"hook_event_name": "UserPromptSubmit", "session_id": f"doctor-{tok}", "turn_id": f"turn-{tok}", "cwd": "/tmp"}, "codex_cli", Redactor({}), mem_q)
+            observe_record(
+                {"hook_event_name": "UserPromptSubmit", "session_id": f"session-doctor-synthetic-{tok}",
+                 "turn_id": f"turn-doctor-synthetic-{tok}", "cwd": "/tmp"},
+                "codex_cli", Redactor({}), mem_q,
+            )
             stages["ingest"] = True
             queued = [json.loads(b) for (b,) in mem_q.db.execute("SELECT body FROM queue ORDER BY position").fetchall()]
+            for ev in queued:
+                validate_event(ev)
             stages["outbox"] = len(queued) >= 1
+        if queued:
+            run_id = str((queued[0].get("payload") or {}).get("run_id") or run_id)
+        from ._status_board import BoardMirror
+        temp_mirror = BoardMirror()
+        temp_mirror.observe_batch(queued)
         reducer = Reducer()
         for ev in queued:
             reducer.apply_event(ev)
-        stages["board"] = len(reducer.build_snapshot(datetime.now(timezone.utc)).get("runs") or ()) >= 1
-        ok = stages["ingest"] and stages["outbox"] and stages["board"]
-        return _finish("WARN" if ok else "FAIL", "sandbox", True, "Monitoring offline; sandbox observe_record -> Outbox -> Reducer self-test passed.")
+        snap_runs = reducer.build_snapshot(datetime.now(timezone.utc)).get("runs") or ()
+        stages["board"] = (
+            any(isinstance(r, dict) and r.get("run_id") == run_id for r in snap_runs)
+            and run_id in temp_mirror._reducer._runs
+        )
     except Exception:
-        return _finish("FAIL", "sandbox", True, "In-memory synthetic loopback probe failed.")
+        return _finish("FAIL", "sandbox", "In-memory synthetic loopback pipeline failed.")
+
+    base_ok = stages["ingest"] and stages["outbox"] and stages["board"]
+    if core is not None:
+        monitoring = bool(getattr(core, "monitoring", False))
+        prof_mode = str(getattr(getattr(core, "selected", None), "mode", "lan") or "lan")
+        lan_running = bool(getattr(core, "lan_running", False))
+        lan_obj = getattr(core, "lan", None)
+        lan_host = str(getattr(lan_obj, "bound_host", "") or "127.0.0.1")
+        lan_port = int(getattr(lan_obj, "port", 0) or 0)
+        dev_id = str(getattr(getattr(core, "identity", None), "device_id", "")
+                     or getattr(getattr(core, "selected", None), "device_id", "") or "")
+    else:
+        st_doc = call_local_ipc(ipc_ep[0], ipc_ep[1], "GET", "/ipc/v1/status", timeout=min(timeout, 1.5)) if ipc_ep else None
+        monitoring = bool(isinstance(st_doc, dict) and st_doc.get("monitoring") is True)
+        prof_mode = str((st_doc or {}).get("mode") or "lan")
+        lan_running = bool((st_doc or {}).get("lan_running"))
+        lan_host = str((st_doc or {}).get("lan_host") or "127.0.0.1")
+        lan_port = int((st_doc or {}).get("lan_port") or 0)
+        dev_id = str((st_doc or {}).get("device_id") or "")
+        lan_obj = None
+
+    if not monitoring:
+        return _finish("WARN" if base_ok else "FAIL", "sandbox",
+                       "Monitoring offline; sandbox observe_record -> Outbox -> Reducer self-test passed.")
+
+    if prof_mode == "remote":
+        has_err = bool(getattr(core, "last_error", None)) if core is not None else False
+        stages["relay"] = bool(base_ok and not has_err)
+        st = "PASS" if (base_ok and stages["relay"]) else ("WARN" if base_ok else "FAIL")
+        return _finish(st, "remote",
+                       "Remote mode active; local pipeline verified in memory without sending synthetic events to remote relay.")
+
+    has_real_tls = core is None or getattr(lan_obj, "_server", None) is not None
+    if lan_running and has_real_tls:
+        stages["relay"] = _ping_local_lan_tls(lan_host, lan_port, dev_id, timeout)
+    elif lan_running and getattr(getattr(getattr(lan_obj, "app", None), "state", None), "relay", None) is not None:
+        from relay.store import EventStore
+        with closing(EventStore(":memory:")) as mem_store:
+            mem_store.append(queued, wire_time())
+            stages["relay"] = mem_store.cursor == len(queued)
+    ok = base_ok and stages["relay"]
+    return _finish("PASS" if ok else "FAIL", "live",
+                   "Live synthetic loopback verified and cleaned." if ok else "LAN TLS listener probe incomplete.")

@@ -4,8 +4,10 @@ from __future__ import annotations
 from pathlib import Path
 import socket
 import sys
+from types import SimpleNamespace
 import unicodedata
 
+from ._agent_antigravity_ops import is_agent_opted_out
 from ._agent_codex_and_batch import enable_all_installed_agents, inspect_all_hook_health
 from ._tailscale import collect_pairing_alt_endpoints, inspect_tailscale_status
 from .pairing_uri import build_uri, valid_name
@@ -89,12 +91,20 @@ def build_core_offer_uri(core, parameters: dict[str, object], secret: str) -> st
 
 
 def enrich_core_status(core, status_dict: dict[str, object], detected_agents: list[dict]) -> dict[str, object]:
+    def _opted_out(item: dict) -> bool:
+        if "opted_out" in item:
+            return item.get("opted_out") is True
+        return is_agent_opted_out(core.data_dir, str(item.get("id") or ""))
+
     installed_ids = [item["id"] for item in detected_agents if item.get("installed")]
     unenabled_installed = [
         item["id"] for item in detected_agents
-        if item.get("installed") and item.get("status") == "not_enabled"
+        if item.get("installed") and item.get("status") == "not_enabled" and not _opted_out(item)
     ]
-    needs_repair = [item["id"] for item in detected_agents if item.get("can_repair")]
+    needs_repair = [
+        item["id"] for item in detected_agents
+        if item.get("can_repair") and not _opted_out(item)
+    ]
     board = status_dict.get("board_summary")
     if isinstance(board, dict):
         board["tailscale_status"] = get_core_tailscale_status(core, use_cache=True)
@@ -124,14 +134,51 @@ def core_hook_health(core) -> dict[str, object]:
     return inspect_all_hook_health(core.agents)
 
 
+def snapshot_core_for_doctor(core):
+    """Capture a lightweight, thread-safe read-only snapshot inside `core.gate` before `asyncio.to_thread`."""
+    agents_mgr = getattr(core, "agents", None)
+    detected = [dict(a) for a in (core.list_agents() if hasattr(core, "list_agents") else (agents_mgr.detect_all() if agents_mgr else []))]
+    status_snap = dict(core.status()) if hasattr(core, "status") else {}
+    lan = getattr(core, "lan", None)
+    ident = getattr(core, "identity", None)
+    sel = getattr(core, "selected", None)
+    home = getattr(core, "home", None) or getattr(agents_mgr, "home", None)
+    env = dict(getattr(core, "env", None) or getattr(agents_mgr, "env", None) or {})
+    return SimpleNamespace(
+        data_dir=core.data_dir,
+        home=home,
+        env=env,
+        helper=getattr(core, "helper", None),
+        selected=sel,
+        monitoring=bool(getattr(core, "monitoring", False)),
+        lan_running=bool(getattr(core, "lan_running", False)),
+        last_error=getattr(core, "last_error", None),
+        identity=SimpleNamespace(
+            device_id=getattr(ident, "device_id", None) or getattr(sel, "device_id", None),
+            fp=getattr(ident, "fp", None) or status_snap.get("lan_fp"),
+        ),
+        lan=SimpleNamespace(
+            bound_host=getattr(lan, "bound_host", None),
+            port=int(getattr(lan, "port", 0) or 0),
+            discovery_error=getattr(lan, "discovery_error", None),
+            _advertiser=bool(getattr(lan, "_advertiser", False)),
+            _server=getattr(lan, "_server", None),
+            app=getattr(lan, "app", None),
+        ),
+        list_agents=lambda: list(detected),
+        status=lambda: dict(status_snap),
+    )
+
+
 def core_run_doctor(core, *, verbose: bool = False) -> dict[str, object]:
     from .doctor import run_doctor
-    core._activity()
+    if hasattr(core, "_activity"):
+        core._activity()
     return run_doctor(
         core.data_dir,
         core=core,
-        home_dir=core.home,
-        env=core.env,
+        home_dir=getattr(core, "home", None),
+        env=getattr(core, "env", None),
         verbose=verbose,
     )
 
@@ -142,8 +189,8 @@ def core_run_doctor_probe(core) -> dict[str, object]:
     report = run_doctor(
         core.data_dir,
         core=core,
-        home_dir=core.home,
-        env=core.env,
+        home_dir=getattr(core, "home", None),
+        env=getattr(core, "env", None),
         verbose=False,
     )
     return {"probe": probe, "doctor": report}

@@ -43,11 +43,13 @@ def set_agent_opt_out(data_dir: Path, agent: str, opted_out: bool) -> None:
         pass
 
 
+def antigravity_config_base(home: Path, env: dict[str, str] | None = None) -> Path:
+    cfg_root = ((env or {}).get("GEMINI_CONFIG_DIR") or "").strip()
+    return Path(cfg_root).expanduser() if cfg_root else (home / ".gemini" / "config")
+
+
 def antigravity_plugin_dir(home: Path, env: dict[str, str] | None = None) -> Path:
-    eff_env = env or {}
-    cfg_root = (eff_env.get("GEMINI_CONFIG_DIR") or "").strip()
-    base = Path(cfg_root).expanduser() if cfg_root else (home / ".gemini" / "config")
-    return base / "plugins" / AGY_PLUGIN_ID
+    return antigravity_config_base(home, env) / "plugins" / AGY_PLUGIN_ID
 
 
 def use_antigravity_native_plugin(home: Path, env: dict[str, str], platform: str, record: object) -> bool:
@@ -61,7 +63,11 @@ def use_antigravity_native_plugin(home: Path, env: dict[str, str], platform: str
         return True
     if platform == "test":
         return False
-    if isinstance(record, dict) and record.get("path") == str((home / ".gemini/config").resolve() / "hooks.json"):
+    legacy_paths = {
+        str(antigravity_config_base(home, env).resolve() / "hooks.json"),
+        str((home / ".gemini/config").resolve() / "hooks.json"),
+    }
+    if isinstance(record, dict) and record.get("path") in legacy_paths:
         # Existing v1.1 installation migrates to native plugin on enable/repair; check keeps reading current mode.
         return False
     return True
@@ -139,7 +145,8 @@ def apply_antigravity_native_plugin(
     plug_dir = antigravity_plugin_dir(mgr.home, mgr.env)
     plug_json = plug_dir / "plugin.json"
     hooks_json = plug_dir / "hooks.json"
-    global_hooks = (mgr.home / ".gemini" / "config").resolve() / "hooks.json"
+    global_hooks = antigravity_config_base(mgr.home, mgr.env).resolve() / "hooks.json"
+    legacy_default_hooks = (mgr.home / ".gemini" / "config").resolve() / "hooks.json"
 
     # Check global hooks.json only for duplicate manual `agent_monitor` group conflict (read-only)
     try:
@@ -169,7 +176,7 @@ def apply_antigravity_native_plugin(
     )
     if record is not None and not owned:
         # Either corrupt record or legacy global hooks.json record being upgraded on enable/repair
-        is_legacy_global = isinstance(record, dict) and record.get("path") == str(global_hooks)
+        is_legacy_global = isinstance(record, dict) and record.get("path") in {str(global_hooks), str(legacy_default_hooks)}
         if not is_legacy_global:
             if action in ("check", "enable"):
                 return mgr._status(
@@ -180,6 +187,8 @@ def apply_antigravity_native_plugin(
                 )
 
     if action == "disable":
+        if plug_dir.is_symlink():
+            raise HookConflict("Antigravity plugin directory cannot be a symbolic link.")
         for f in (hooks_json, plug_json):
             if f.exists() and plain_file(f):
                 mirror_private_backup(mgr.data_dir, agent, f, read_raw_file(f))
@@ -234,6 +243,8 @@ def apply_antigravity_native_plugin(
                 for k, v in existing_doc.items() if k != "enabled"
             ):
                 raise HookConflict("An unowned Antigravity plugin already exists at plugins/agent-monitor.")
+        if plug_dir.is_symlink() or plug_dir.parent.is_symlink():
+            raise HookConflict("Antigravity plugin directory cannot be a symbolic link.")
         plug_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if cur_hooks_raw is not None and digest(cur_hooks_raw) != digest(desired_hooks_bytes):
             mirror_private_backup(mgr.data_dir, agent, hooks_json, cur_hooks_raw)

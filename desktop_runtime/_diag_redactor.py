@@ -12,6 +12,12 @@ _MAX_LOG_READ_BYTES = 512 * 1024
 _SAFE_IDENT_RE = re.compile(r"[^A-Za-z0-9_.:-]+")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
+_CRED_KEY_PAT = (
+    r"[A-Za-z0-9_.-]*?(?:api[_-]?key|csrf[_-]?token|ipc[_-]?bearer|pairing[_-]?secret|"
+    r"access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|hub[_-]?token|"
+    r"write[_-]?token|viewer[_-]?token|secret|token|bearer|passwd|password)\b"
+)
+
 _SECRET_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|"
                 r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*"), "[REDACTED_PRIVATE_KEY]"),
@@ -22,12 +28,10 @@ _SECRET_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(Basic\s+)(?!\[REDACTED)(?![a-z]+\b)[A-Za-z0-9._~+/=-]{4,}"), r"\1[REDACTED]"),
     (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}(?:\.[A-Za-z0-9_-]{2,})?"), "[REDACTED_JWT]"),
     (re.compile(r"(?<![A-Za-z0-9])(?:am[cv]_[A-Za-z0-9._~+/=-]{3,}|am[cv]1-[A-Za-z0-9._~+/=-]{3,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{10,}|AIza[0-9A-Za-z_-]{16,}|AKIA[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|npm_[A-Za-z0-9]{8,}|hf_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,})"), "[REDACTED_TOKEN]"),
-    (re.compile(r"""(["']?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"""
-                r"""write_token|viewer_token|password|passwd|secret|token|bearer)\b["']?\s*[:=]\s*["'])"""
+    (re.compile(r"""(["']?\b""" + _CRED_KEY_PAT + r"""["']?\s*[:=]\s*["'])"""
                 r"""(?!\[REDACTED)([^"'\r\n]+)(["'])""", re.I), r"\1[REDACTED]\3"),
-    (re.compile(r"""(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"""
-                r"""write_token|viewer_token|password|passwd|secret|token)\b\s*[:=]\s*)"""
-                r"""(?!\[REDACTED|["'\[{]|(?:true|false|null|none)\b|\d+\b)([^\s"',;}\])]+)""", re.I),
+    (re.compile(r"""(["']?\b""" + _CRED_KEY_PAT + r"""["']?\s*[:=]\s*)"""
+                r"""(?!\[REDACTED|["'\[{]|(?:true|false|null|none)\b|\d+(?=[\s"',;}\])]|$))([^\s"',;}\])]+)""", re.I),
      r"\1[REDACTED]"),
     (re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b"), "[REDACTED_EMAIL]"),
 )

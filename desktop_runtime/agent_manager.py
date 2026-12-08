@@ -6,7 +6,10 @@ from pathlib import Path
 from platform_adapters.atomic_fs import atomic_write, timestamped_backup
 from platform_adapters.locks import RoutingLock
 from ._agent_antigravity_ops import antigravity_plugin_dir, apply_antigravity_native_plugin, set_agent_opt_out, use_antigravity_native_plugin
-from ._agent_codex_and_batch import enable_all_installed_agents, ensure_codex_hooks_feature_preserving_trust, inspect_all_hook_health
+from ._agent_codex_and_batch import (
+    attach_agent_discovery_fields, enable_all_installed_agents, ensure_codex_hooks_feature_preserving_trust,
+    inspect_all_hook_health, sync_agent_opt_out,
+)
 from ._agent_dsh_lifecycle import apply_dsh_agent
 from ._agent_hooks import (
     HookConflict, NAMES, SOURCES, config_dir, digest, expected_groups,
@@ -160,10 +163,11 @@ class AgentManager:
         atomic_write(self.manifest, json_bytes(clean_journal))
 
     def _status(self, agent, installed, status, detail, guidance="", *, owned=False, signal=None, repair=False):
-        return {"id": agent, "name": NAMES[agent], "installed": installed, "status": status,
+        base = {"id": agent, "name": NAMES[agent], "installed": installed, "status": status,
                 "detail": detail, "config_path": str(self.paths[agent]),
                 "can_enable": status == "not_enabled", "can_repair": repair,
                 "can_disable": owned, "last_signal_at": signal, "guidance": guidance}
+        return attach_agent_discovery_fields(self, agent, base)
 
     def _finish_connected_status(self, agent, path, doc, record, installed):
         if agent not in ("kimi_code", "deepseek_harness"):
@@ -325,8 +329,7 @@ class AgentManager:
                 if agent == "deepseek_harness":
                     owned = isinstance(record, dict)
                     res = apply_dsh_agent(self, action, journal, manifest_corrupt, record, installed)
-                    self._sync_opt_out(agent, action, res)
-                    return res
+                    return sync_agent_opt_out(self.data_dir, agent, action, res)
                 if agent == "antigravity" and (
                     use_antigravity_native_plugin(self.home, self.env, self.platform, record)
                     or (action in ("enable", "repair") and self.platform != "test"
@@ -339,8 +342,7 @@ class AgentManager:
                         set_agent_opt_out(self.data_dir, agent, True)
                         return self._inactive(agent, installed)
                     res = self._apply_kimi(action, journal, manifest_corrupt, record, installed)
-                    self._sync_opt_out(agent, action, res)
-                    return res
+                    return sync_agent_opt_out(self.data_dir, agent, action, res)
 
                 path = self.paths[agent]
                 rec_state = validate_ownership_record(agent, path, record)
@@ -354,10 +356,11 @@ class AgentManager:
                                        if agent == "zcode" and isinstance(doc.get("hooks"), dict) else None)
                 groups = hook_groups(doc, agent)
                 if rec_state == "corrupt":
-                    return self._handle_corrupt_json(
+                    res = self._handle_corrupt_json(
                         agent, action, journal, manifest_corrupt, record, path, raw, doc, groups,
                         installed, had_hooks_key, prior_zcode_enabled,
                     )
+                    return sync_agent_opt_out(self.data_dir, agent, action, res)
                 if not installed and not owned:
                     return self._inactive(agent, installed)
                 command, desired = self._command_and_desired(agent)
@@ -469,26 +472,11 @@ class AgentManager:
         return self._status(agent, installed, "error", detail,
                             "Restore the packaged helper if needed, then choose Repair.", owned=True, repair=True)
 
-    def _sync_opt_out(self, agent, action, result):
-        st = result.get("status", "")
-        if action == "disable" and st in ("not_enabled", "not_installed"):
-            set_agent_opt_out(self.data_dir, agent, True)
-        elif action in ("enable", "repair") and (st.startswith("connected_") or st == "awaiting_trust"):
-            set_agent_opt_out(self.data_dir, agent, False)
-
-    def detect_all(self):
-        return [self.check(agent) for agent in NAMES]
-    def enable_all(self):
-        return enable_all_installed_agents(self)
-    def hook_health(self):
-        return inspect_all_hook_health(self)
-    def enable(self, agent_id):
-        return self._apply(self._agent_id(agent_id), "enable")
-    def check(self, agent_id):
-        return self._apply(self._agent_id(agent_id), "check")
-    def repair(self, agent_id):
-        return self._apply(self._agent_id(agent_id), "repair")
-    def disable(self, agent_id):
-        return self._apply(self._agent_id(agent_id), "disable")
-    def cleanup_all(self):
-        return {agent: self.disable(agent) for agent in NAMES}
+    def detect_all(self): return [self.check(agent) for agent in NAMES]
+    def enable_all(self): return enable_all_installed_agents(self)
+    def hook_health(self): return inspect_all_hook_health(self)
+    def enable(self, agent_id): return self._apply(self._agent_id(agent_id), "enable")
+    def check(self, agent_id): return self._apply(self._agent_id(agent_id), "check")
+    def repair(self, agent_id): return self._apply(self._agent_id(agent_id), "repair")
+    def disable(self, agent_id): return self._apply(self._agent_id(agent_id), "disable")
+    def cleanup_all(self): return {agent: self.disable(agent) for agent in NAMES}
