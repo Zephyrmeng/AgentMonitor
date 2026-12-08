@@ -122,7 +122,7 @@ def test_single_instance_runtime_authorization_and_restart(tmp_path, monkeypatch
         core = _core(tmp_path)
         async with _running(core) as (ipc, runtime):
             assert runtime.keys() == {"port", "bearer", "pid", "launch_id", "version"}
-            assert (runtime["pid"], runtime["version"]) == (os.getpid(), "1.2.5")
+            assert (runtime["pid"], runtime["version"]) == (os.getpid(), "1.3.0")
             if os.name == "posix":
                 assert core.runtime_path.stat().st_mode & 0o777 == 0o600
             runtime_bytes = core.runtime_path.read_bytes()
@@ -432,8 +432,8 @@ def test_cli_sigterm_removes_runtime_and_disables_hooks(tmp_path):
 
 
 @pytest.mark.parametrize(("status", "payload", "latest", "available"), [
-    (200, {"tag_name": "v1.3.0", "html_url": diagnostics._RELEASES + "/tag/v1.3.0"}, "1.3.0", True),
-    (200, {"tag_name": "1.2.5-rc.1", "html_url": "https://example.test"}, "1.2.5-rc.1", False),
+    (200, {"tag_name": "v1.4.0", "html_url": diagnostics._RELEASES + "/tag/v1.4.0"}, "1.4.0", True),
+    (200, {"tag_name": "1.3.0-rc.1", "html_url": "https://example.test"}, "1.3.0-rc.1", False),
     (404, {}, None, False),
     (None, {}, None, False),
 ])
@@ -460,8 +460,8 @@ def test_release_check_is_read_only_and_handles_offline(monkeypatch, status, pay
 
     monkeypatch.setattr(diagnostics.http.client, "HTTPSConnection", GitHub)
     result = diagnostics.check_github_updates()
-    assert result == {"current_version": "1.2.5", "latest_version": latest, "update_available": available,
-                      "release_url": diagnostics._RELEASES + ("/tag/v1.3.0" if available else "")}
+    assert result == {"current_version": "1.3.0", "latest_version": latest, "update_available": available,
+                      "release_url": diagnostics._RELEASES + ("/tag/v1.4.0" if available else "")}
 
 
 def test_diagnostics_uses_only_safe_structured_values(tmp_path):

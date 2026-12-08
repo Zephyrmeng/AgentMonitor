@@ -2,6 +2,20 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.0] - 2026-12-09
+
+Opt-in LAN-only mobile approval and remote control release (default-off read-only baseline preserved) adding fail-closed approval gating, per-device authorization scopes, sanitized local audit logging, Claude Code / CodeBuddy CLI / DeepSeek Harness approval & question bridges, desktop control management UI, and Android mobile approval action sheets & notification quick actions.
+
+### Opt-In LAN Control Plane & Bridges (`shared/protocol/`, `desktop_runtime/`, `collector/`)
+- **Default-off fail-closed approval gate & control protocol (`shared/protocol/control.py`, `shared/protocol/telemetry.py`, `desktop_runtime/control_gate.py`, `desktop_runtime/control_dispatch.py`, `desktop_runtime/_control_lan_routes.py`, `desktop_runtime/_core_control_ops.py`)**: Added optional LAN-only mobile approval and question-response routes (`GET /v1/control/state`, `POST /v1/control/actions`) guarded by a default-off master toggle (`control_enabled: false`), per-device explicit `read_only` / `control` scopes (`desktop_runtime/pairing_store.py`), monotonic `control_epoch` and `state_version` fencing, idempotent `client_action_id` deduplication, strict bounded TTL expiration, automatic withdrawal on local terminal settlement, and fail-closed rejection (`403`/`409`/`503`) on disabled, remote-relay, or audit-unavailable states.
+- **Sanitized local audit log & adapter hook bridges (`desktop_runtime/control_audit.py`, `desktop_runtime/_control_hook_bridge.py`, `desktop_runtime/agent_manager.py`, `desktop_runtime/_agent_ownership.py`, `collector/dsh_plugin/index.mjs`)**: Persisted strictly redacted `0600` JSONL control audit records (never storing secrets or raw prompts), added opt-in `PermissionRequest` hold-and-reply bridges for Claude Code and CodeBuddy CLI (returning neutral `{}` immediately when control is off) alongside DeepSeek Harness plugin approval/question support, and kept Codex CLI / Desktop strictly read-only.
+
+### Desktop Control Settings & Audit Log (`desktop_ui/`)
+- **Master toggle, per-device authorization & audit drawer (`desktop_ui/control_settings_card.py`, `desktop_ui/control_audit_dialog.py`, `desktop_ui/_main_window_control.py`, `desktop_ui/pages_devices.py`, `desktop_ui/pages_settings.py`)**: Added a dedicated desktop control settings card with an explicit opt-in master switch, live pending/controllable device summaries, per-paired-phone read-only vs. controllable scope switches, and a local control audit history dialog.
+
+### Android Mobile Approval & Notification Quick Actions (`versionCode = 26`, `versionName = "1.3.0"`)
+- **Approval action sheet, idempotent journal & quick actions (`ControlModels.kt`, `ControlClient.kt`, `ControlJournalStore.kt`, `ControlRuntimeCoordinator.kt`, `ControlActionSheet.kt`, `ControlSheetHost.kt`, `ControlNotificationActions.kt`, `MonitorForegroundService.kt`, `MonitorNotificationManager.kt`, `SettingsSections.kt`)**: Added LAN-only mobile approval and choice/reply bottom sheets synced with server `control_state`, local idempotent action journaling across reconnects, explicit confirmation safeguards for destructive/high-risk tool prompts, and notification quick actions while keeping the app strictly read-only whenever desktop control is off, the device is scoped `read_only`, or connected via remote relay.
+
 ## [1.2.5] - 2026-12-08
 
 Feature and signal-accuracy release introducing standalone `CodeBuddy CLI` 10-source monitoring across protocol, collector, desktop, and Android, read-only failed-run dismissal with 24-hour historical auto-denoising on desktop, and a fix eliminating false `run.idle` transitions for Antigravity subagents waiting on background tasks.
