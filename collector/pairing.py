@@ -181,6 +181,14 @@ def build_lan_pairing_uri(device_id, name, host, port, fp, secret, exp, *, now=N
 
 
 def _read_private_file(path: Path, *, label: str) -> str:
+    posix_uid = os.name == "posix" and hasattr(os, "getuid")
+    if not posix_uid:
+        try:
+            lst = os.lstat(path)
+        except OSError as exc:
+            raise ValueError(f"Cannot safely open {label}") from exc
+        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+            raise ValueError(f"Unsafe {label} permissions, ownership, or size (require 0600 regular file)")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
@@ -189,8 +197,8 @@ def _read_private_file(path: Path, *, label: str) -> str:
     fh = None
     try:
         st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                or st.st_mode & 0o077 or st.st_size > _MAX_SECRET_FILE_BYTES):
+        bad_posix = posix_uid and (st.st_uid != os.getuid() or bool(st.st_mode & 0o077))
+        if not stat.S_ISREG(st.st_mode) or bad_posix or st.st_size > _MAX_SECRET_FILE_BYTES:
             raise ValueError(f"Unsafe {label} permissions, ownership, or size (require 0600 regular file)")
         fh = os.fdopen(fd, "rb")
         with fh:

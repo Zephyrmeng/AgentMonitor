@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import time
 
+from collector._win_proc_probe import probe_windows_live_cli_sources
 from collector.liveness import _TERMINAL_STATES, _TIMESTAMP_KEYS, _parse_timestamp, _unpack_runner_result
 from collector.local_titles import _antigravity_candidate_dirs, _safe_id
 from collector.local_titles_dsh import read_dsh_session_latest_mtime
@@ -272,7 +273,7 @@ def probe_live_cli_sources(*, timeout: float = 1.5, runner=None) -> set[str] | N
     cmd = list(PS_COMMAND)
     if runner is None:
         if os.name == "nt":
-            return None
+            return probe_windows_live_cli_sources(timeout=float(timeout))
         outcome = _run_ps_default(cmd, float(timeout))
     else:
         try:

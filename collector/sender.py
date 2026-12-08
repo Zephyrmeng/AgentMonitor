@@ -26,8 +26,20 @@ _MAX_ENDPOINT_OVERRIDE_BYTES = 1024
 _MAX_SECRET_FILE_BYTES = 4096
 
 
+def _is_posix_uid_capable() -> bool:
+    return os.name == "posix" and hasattr(os, "getuid")
+
+
 def read_private_secret_file(path: Path | str) -> str:
     """Read a 0600 regular non-symlink credential file on a single fd."""
+    posix_uid = _is_posix_uid_capable()
+    if not posix_uid:
+        try:
+            lst = os.lstat(path)
+        except OSError as exc:
+            raise ValueError("Cannot safely open write credential file") from exc
+        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+            raise ValueError("Unsafe write credential file permissions, ownership, or size (require 0600 regular file)")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
@@ -36,8 +48,8 @@ def read_private_secret_file(path: Path | str) -> str:
     fh = None
     try:
         st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                or st.st_mode & 0o077 or st.st_size > _MAX_SECRET_FILE_BYTES):
+        bad_posix = posix_uid and (st.st_uid != os.getuid() or bool(st.st_mode & 0o077))
+        if not stat.S_ISREG(st.st_mode) or bad_posix or st.st_size > _MAX_SECRET_FILE_BYTES:
             raise ValueError("Unsafe write credential file permissions, ownership, or size (require 0600 regular file)")
         fh = os.fdopen(fd, "rb")
         with fh:
@@ -85,32 +97,65 @@ def resolve_endpoint(cli_endpoint, db_path):
         return cli_endpoint
     override = Path(db_path).parent / "relay-endpoint"
     try:
-        os.lstat(override)
+        ov_lstat = os.lstat(override)
     except FileNotFoundError:
         return cli_endpoint
     except (OSError, ValueError) as exc:
         raise ValueError("Cannot inspect relay-endpoint override") from exc
 
-    uid = os.getuid()
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        dir_fd = os.open(override.parent, dir_flags)
-    except (OSError, ValueError) as exc:
-        raise ValueError("Unsafe relay-endpoint parent directory") from exc
-    try:
-        parent_st = os.fstat(dir_fd)
-        if not stat.S_ISDIR(parent_st.st_mode) or parent_st.st_uid != uid or parent_st.st_mode & 0o022:
-            raise ValueError("Unsafe relay-endpoint parent directory permissions")
-        file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if _is_posix_uid_capable():
+        uid = os.getuid()
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
-            fd = os.open(override.name, file_flags, dir_fd=dir_fd)
+            dir_fd = os.open(override.parent, dir_flags)
+        except (OSError, ValueError) as exc:
+            raise ValueError("Unsafe relay-endpoint parent directory") from exc
+        try:
+            parent_st = os.fstat(dir_fd)
+            if not stat.S_ISDIR(parent_st.st_mode) or parent_st.st_uid != uid or parent_st.st_mode & 0o022:
+                raise ValueError("Unsafe relay-endpoint parent directory permissions")
+            try:
+                fd = os.open(override.name, file_flags, dir_fd=dir_fd)
+            except OSError as exc:
+                raise ValueError("Unsafe relay-endpoint override") from exc
+            fh = None
+            try:
+                st = os.fstat(fd)
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != uid
+                        or st.st_mode & 0o077 or st.st_size > _MAX_ENDPOINT_OVERRIDE_BYTES):
+                    raise ValueError("Unsafe relay-endpoint override ownership, permissions, or size")
+                fh = os.fdopen(fd, "rb")
+                with fh:
+                    raw = fh.read(_MAX_ENDPOINT_OVERRIDE_BYTES + 1)
+            finally:
+                if fh is None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        finally:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+    else:
+        try:
+            parent_lst = os.lstat(override.parent)
+        except (OSError, ValueError) as exc:
+            raise ValueError("Unsafe relay-endpoint parent directory") from exc
+        if stat.S_ISLNK(parent_lst.st_mode) or not stat.S_ISDIR(parent_lst.st_mode):
+            raise ValueError("Unsafe relay-endpoint parent directory")
+        if stat.S_ISLNK(ov_lstat.st_mode) or not stat.S_ISREG(ov_lstat.st_mode):
+            raise ValueError("Unsafe relay-endpoint override")
+        try:
+            fd = os.open(override, file_flags)
         except OSError as exc:
             raise ValueError("Unsafe relay-endpoint override") from exc
         fh = None
         try:
             st = os.fstat(fd)
-            if (not stat.S_ISREG(st.st_mode) or st.st_uid != uid
-                    or st.st_mode & 0o077 or st.st_size > _MAX_ENDPOINT_OVERRIDE_BYTES):
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_ENDPOINT_OVERRIDE_BYTES:
                 raise ValueError("Unsafe relay-endpoint override ownership, permissions, or size")
             fh = os.fdopen(fd, "rb")
             with fh:
@@ -121,11 +166,6 @@ def resolve_endpoint(cli_endpoint, db_path):
                     os.close(fd)
                 except OSError:
                     pass
-    finally:
-        try:
-            os.close(dir_fd)
-        except OSError:
-            pass
 
     if len(raw) > _MAX_ENDPOINT_OVERRIDE_BYTES:
         raise ValueError("Oversized relay-endpoint override")

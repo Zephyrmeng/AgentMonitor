@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
+import threading
 import time
 
+from .dsh_projcache_poller import DshProjcachePoller
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
 from .reconciler import CLI_PROCESS_SOURCES, find_reconcilable_sessions, probe_live_cli_sources
 from .usage_online_probes import (
@@ -27,36 +29,21 @@ class TelemetryLoop:
     """Coordinate periodic read-only local probes without ever blocking the sender loop."""
 
     def __init__(
-        self,
-        *,
-        enable_default_probes: bool = False,
-        usage_probe=None,
-        usage_interval: float = 60.0,
-        liveness_probe=None,
-        liveness_interval: float = 30.0,
-        stale_grace_seconds: float = 45.0,
-        codex_dir=None,
-        antigravity_dir=None,
-        claude_dir=None,
-        kimi_dir=None,
-        workbuddy_dir=None,
-        zcode_dir=None,
-        qwen_dir=None,
-        qoder_dir=None,
-        dsh_dir=None,
-        state_dir=None,
-        online_quota_enabled: bool = False,
-        online_quota_sources: tuple[str, ...] | list[str] | set[str] = (),
-        online_quota_interval_s: float = MIN_ONLINE_QUOTA_INTERVAL_S,
-        kimi_api_key_provider=None,
-        online_quota_coordinator: OnlineQuotaCoordinator | None = None,
-        process_probe=None,
-        enable_reconciler: bool | None = None,
-        clock=time.time,
+        self, *, enable_default_probes: bool = False, usage_probe=None, usage_interval: float = 60.0,
+        liveness_probe=None, liveness_interval: float = 30.0, stale_grace_seconds: float = 45.0,
+        codex_dir=None, antigravity_dir=None, claude_dir=None, kimi_dir=None, workbuddy_dir=None,
+        zcode_dir=None, qwen_dir=None, qoder_dir=None, dsh_dir=None, state_dir=None,
+        online_quota_enabled: bool = False, online_quota_sources: tuple[str, ...] | list[str] | set[str] = (),
+        online_quota_interval_s: float = MIN_ONLINE_QUOTA_INTERVAL_S, kimi_api_key_provider=None,
+        online_quota_coordinator: OnlineQuotaCoordinator | None = None, process_probe=None,
+        enable_reconciler: bool | None = None, dsh_passive_enabled=None, dsh_passive_interval_s: float = 5.0,
+        on_passive_events=None, active_hook_sessions=None, mapping_path=None,
+        dsh_passive_poller: DshProjcachePoller | None = None, clock=time.time,
     ):
         self.usage_interval = _validate_positive_finite(usage_interval, "usage_interval")
         self.liveness_interval = _validate_positive_finite(liveness_interval, "liveness_interval")
         self.stale_grace_seconds = _validate_positive_finite(stale_grace_seconds, "stale_grace_seconds")
+        self.dsh_passive_interval_s = _validate_positive_finite(dsh_passive_interval_s, "dsh_passive_interval_s")
         self.codex_dir = codex_dir
         self.antigravity_dir = antigravity_dir
         self.claude_dir = claude_dir
@@ -73,16 +60,9 @@ class TelemetryLoop:
             self.usage_probe = usage_probe
         elif enable_default_probes:
             self.usage_probe = lambda: probe_all_local_usage(
-                codex_dir=self.codex_dir,
-                antigravity_dir=self.antigravity_dir,
-                claude_dir=self.claude_dir,
-                kimi_dir=self.kimi_dir,
-                workbuddy_dir=self.workbuddy_dir,
-                zcode_dir=self.zcode_dir,
-                qwen_dir=self.qwen_dir,
-                qoder_dir=self.qoder_dir,
-                dsh_dir=self.dsh_dir,
-                state_dir=self.state_dir,
+                codex_dir=self.codex_dir, antigravity_dir=self.antigravity_dir, claude_dir=self.claude_dir,
+                kimi_dir=self.kimi_dir, workbuddy_dir=self.workbuddy_dir, zcode_dir=self.zcode_dir,
+                qwen_dir=self.qwen_dir, qoder_dir=self.qoder_dir, dsh_dir=self.dsh_dir, state_dir=self.state_dir,
             )
         else:
             self.usage_probe = None
@@ -116,6 +96,22 @@ class TelemetryLoop:
         self._next_usage_at: float | None = None
         self._cached_usage: dict | None = None
         self._next_liveness_at: float | None = None
+        self._dsh_passive_enabled = dsh_passive_enabled
+        self.on_passive_events = on_passive_events
+        self._active_hook_sessions = active_hook_sessions
+        self.mapping_path = mapping_path
+        self._dsh_passive_was_enabled = False
+        self._next_dsh_passive_at: float | None = None
+        self._dsh_passive_lock = threading.RLock()
+        self._pending_passive_events: list[dict] = []
+        self.dsh_passive_poller = (
+            dsh_passive_poller
+            if dsh_passive_poller is not None
+            else DshProjcachePoller(
+                dsh_dir=self.dsh_dir, mapping_path=self.mapping_path,
+                state_dir=self.state_dir, clock=self.clock,
+            )
+        )
         self.online_quota = (
             online_quota_coordinator
             if online_quota_coordinator is not None
@@ -182,6 +178,109 @@ class TelemetryLoop:
         self._cached_usage = None
         self.online_quota.invalidate()
 
+    def _is_dsh_passive_enabled(self) -> bool:
+        if callable(self._dsh_passive_enabled):
+            try:
+                return bool(self._dsh_passive_enabled())
+            except Exception:
+                return False
+        return bool(self._dsh_passive_enabled)
+
+    def configure_dsh_passive(
+        self, *, enabled=_UNSET, interval_s: float | None = None,
+        on_passive_events=_UNSET, active_hook_sessions=_UNSET, mapping_path=_UNSET,
+    ) -> None:
+        if enabled is not _UNSET:
+            self._dsh_passive_enabled = enabled
+        if interval_s is not None:
+            self.dsh_passive_interval_s = _validate_positive_finite(interval_s, "dsh_passive_interval_s")
+        if on_passive_events is not _UNSET:
+            self.on_passive_events = on_passive_events
+        if active_hook_sessions is not _UNSET:
+            self._active_hook_sessions = active_hook_sessions
+        if mapping_path is not _UNSET:
+            self.mapping_path = mapping_path
+            self.dsh_passive_poller.mapping_path = mapping_path
+
+    def _collect_active_dsh_hook_sessions(self, outbox=None) -> set[str]:
+        active: set[str] = set()
+        raw_src = self._active_hook_sessions
+        try:
+            items = raw_src() if callable(raw_src) else raw_src
+            if items is not None:
+                for val in items:
+                    if isinstance(val, str) and val.strip():
+                        active.add(val.strip())
+        except Exception:
+            pass
+        if outbox is not None and hasattr(outbox, "open_hook_sessions"):
+            try:
+                open_dsh = outbox.open_hook_sessions(sources=("deepseek_harness",))
+                for info in open_dsh.values():
+                    for k in ("raw_session_id", "session_id"):
+                        v = info.get(k)
+                        if isinstance(v, str) and v.strip():
+                            active.add(v.strip())
+            except Exception:
+                pass
+        return active
+
+    def _flush_pending_passive(self, *, outbox=None) -> None:
+        if not self._pending_passive_events:
+            return
+        if callable(self.on_passive_events):
+            self.on_passive_events(list(self._pending_passive_events))
+            self._pending_passive_events.clear()
+        elif outbox is not None and hasattr(outbox, "enqueue"):
+            while self._pending_passive_events:
+                outbox.enqueue(self._pending_passive_events[0])
+                self._pending_passive_events.pop(0)
+        else:
+            self._pending_passive_events.clear()
+
+    def poll_dsh_passive(self, now_monotonic: float, *, outbox=None) -> list[dict]:
+        """Drive Track-A `session_projcache` polling on a 5s throttle without blocking the sender."""
+        try:
+            with self._dsh_passive_lock:
+                if not self._is_dsh_passive_enabled():
+                    if self._dsh_passive_was_enabled:
+                        self._dsh_passive_was_enabled = False
+                        self._next_dsh_passive_at = None
+                        self._pending_passive_events.clear()
+                        self.dsh_passive_poller.reset_baseline()
+                    return []
+                if not self._dsh_passive_was_enabled:
+                    self._dsh_passive_was_enabled = True
+                    self._next_dsh_passive_at = None
+                    self._pending_passive_events.clear()
+                    self.dsh_passive_poller.reset_baseline()
+                if self._pending_passive_events:
+                    try:
+                        self._flush_pending_passive(outbox=outbox)
+                    except Exception:
+                        pass
+                if self._next_dsh_passive_at is not None:
+                    if self._next_dsh_passive_at - now_monotonic > self.dsh_passive_interval_s:
+                        self._next_dsh_passive_at = now_monotonic + self.dsh_passive_interval_s
+                    if now_monotonic < self._next_dsh_passive_at:
+                        return []
+                self._next_dsh_passive_at = now_monotonic + self.dsh_passive_interval_s
+                now_ts = float(self.clock())
+                hook_sids = self._collect_active_dsh_hook_sessions(outbox=outbox)
+                events = self.dsh_passive_poller.poll(now=now_ts, active_hook_sessions=hook_sids)
+                if not events:
+                    return []
+                self._pending_passive_events.extend(events)
+                if len(self._pending_passive_events) > 256:
+                    del self._pending_passive_events[:-256]
+                try:
+                    self._flush_pending_passive(outbox=outbox)
+                except Exception:
+                    pass
+                return events
+        except Exception:
+            return []
+
     def heartbeat_payload(self, now_monotonic: float) -> dict:
         """Build a V1 HeartbeatPayload, refreshing local usage and optional low-frequency online quota."""
         has_online = self.online_quota.enabled and bool(self.online_quota.sources)
@@ -237,6 +336,7 @@ class TelemetryLoop:
 
     def sweep_stale_codex(self, outbox, now_monotonic: float) -> list[dict]:
         """Reconcile stale open Codex and multi-agent sessions on the throttled liveness cadence."""
+        self.poll_dsh_passive(now_monotonic, outbox=outbox)
         if self.liveness_probe is None and not self.enable_reconciler:
             return []
         if self._next_liveness_at is not None and now_monotonic < self._next_liveness_at:

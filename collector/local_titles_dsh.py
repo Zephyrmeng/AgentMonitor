@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -107,6 +108,25 @@ def _finite_epoch(value: object) -> int | float | None:
     return value
 
 
+def _epoch_or_iso_ms(value: object) -> int | float | None:
+    num = _finite_epoch(value)
+    if num is not None:
+        return num
+    if not isinstance(value, str) or not value.strip():
+        return None
+    s = value.strip()
+    iso = (s[:-1] + "+00:00") if s.endswith(("Z", "z")) else s
+    iso = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), iso)
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    ms = dt.timestamp() * 1000.0
+    return ms if math.isfinite(ms) else None
+
+
 def _extract_row_val(rows: dict, key: str) -> object:
     cell = rows.get(key)
     return cell.get("val") if isinstance(cell, dict) and "val" in cell else cell
@@ -121,24 +141,32 @@ def parse_dsh_projcache_doc(
     """Extract sanitized display title, cwd, timestamps, and token totals from a projcache JSON doc."""
     identity = doc.get("identity") if isinstance(doc.get("identity"), dict) else {}
     rows = doc.get("rows") if isinstance(doc.get("rows"), dict) else {}
+    list_meta = _extract_row_val(rows, "sessionListMetadata")
+    meta_dict = list_meta if isinstance(list_meta, dict) else {}
 
-    raw_cwd = identity.get("cwd")
-    cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
-    created_at_ms = _finite_epoch(identity.get("createdAt"))
-    is_seeded = identity.get("isSeeded") is True
+    cwd = None
+    for cand_cwd in (identity.get("cwd"), meta_dict.get("cwd"), doc.get("cwd")):
+        if isinstance(cand_cwd, str) and cand_cwd.strip():
+            cwd = cand_cwd.strip()
+            break
+    created_at_ms = _epoch_or_iso_ms(identity.get("createdAt"))
+    if created_at_ms is None:
+        created_at_ms = _epoch_or_iso_ms(doc.get("createdAt"))
+    is_seeded = identity.get("isSeeded") is True or doc.get("isSeeded") is True
 
     raw_title = _extract_row_val(rows, "title")
     if not isinstance(raw_title, str) or not raw_title.strip():
         raw_title = doc.get("title")
     title = sanitize_display_text(raw_title, max_len=80)
 
-    list_meta = _extract_row_val(rows, "sessionListMetadata")
     last_prompt_at_ms = None
-    if isinstance(list_meta, dict):
+    for src_map in (meta_dict, identity, doc):
         for ts_key in ("lastPromptAt", "updatedAt", "lastActiveAt"):
-            last_prompt_at_ms = _finite_epoch(list_meta.get(ts_key))
+            last_prompt_at_ms = _epoch_or_iso_ms(src_map.get(ts_key))
             if last_prompt_at_ms is not None:
                 break
+        if last_prompt_at_ms is not None:
+            break
 
     token_val = _extract_row_val(rows, "tokenUsage")
     totals_obj = token_val.get("totals") if isinstance(token_val, dict) else None

@@ -1,16 +1,11 @@
 """Declarative, atomic, backup-and-rollback hook installer for all 9 supported local agents."""
 from __future__ import annotations
 
-import argparse
+import argparse, json, os, shlex, stat, sys
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
-import os
 from pathlib import Path
-import shlex
-import stat
-import sys
 from tempfile import NamedTemporaryFile
 
 from desktop_runtime._agent_dsh_lifecycle import DSH_PATCH_PLAN, run_dsh_installer_action
@@ -293,10 +288,21 @@ def _read_regular_bytes(path: Path) -> tuple[bytes, os.stat_result]:
         return fh.read(), st
 
 
+def _fchmod_if_supported(fd: int, mode: int) -> None:
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, mode)
+
 def _sync_directory(directory: Path) -> None:
-    fd = os.open(directory, os.O_RDONLY)
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
     try:
         os.fsync(fd)
+    except OSError:
+        pass
     finally:
         os.close(fd)
 
@@ -311,12 +317,10 @@ def _create_timestamped_backup(target_path: Path, raw_bytes: bytes) -> Path:
             continue
         fh = None
         try:
-            os.fchmod(fd, 0o600)
+            _fchmod_if_supported(fd, 0o600)
             fh = os.fdopen(fd, "wb")
             with fh:
-                fh.write(raw_bytes)
-                fh.flush()
-                os.fsync(fh.fileno())
+                fh.write(raw_bytes); fh.flush(); os.fsync(fh.fileno())
             _sync_directory(target_path.parent)
             return candidate
         except BaseException:
@@ -326,7 +330,6 @@ def _create_timestamped_backup(target_path: Path, raw_bytes: bytes) -> Path:
             raise
     raise RuntimeError("Could not allocate a unique backup filename")
 
-
 def _atomic_write_bytes(target_path: Path, data: bytes, *, mode: int = 0o600) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     _reject_symlink_and_non_regular(target_path, allow_missing=True)
@@ -334,10 +337,8 @@ def _atomic_write_bytes(target_path: Path, data: bytes, *, mode: int = 0o600) ->
     try:
         with NamedTemporaryFile(mode="wb", dir=target_path.parent, prefix=".agentmonitor-tmp-", delete=False) as f:
             tmp_path = Path(f.name)
-            os.fchmod(f.fileno(), mode)
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+            _fchmod_if_supported(f.fileno(), mode)
+            f.write(data); f.flush(); os.fsync(f.fileno())
         _reject_symlink_and_non_regular(target_path, allow_missing=True)
         os.replace(tmp_path, target_path)
         tmp_path = None
@@ -425,7 +426,6 @@ def install_claude_hooks(target_path: Path | str, command: str, *, apply: bool =
     return install_agent_hooks("claude_code", target_path, command, apply=apply, plan=plan)
 def uninstall_claude_hooks(target_path: Path | str, *, command: str | None = None, apply: bool = False, plan: dict | None = None) -> InstallResult:
     return uninstall_agent_hooks("claude_code", target_path, command=command, apply=apply, plan=plan)
-
 def rollback(target_path: Path | str, backup_path: Path | str, *, apply: bool = True) -> InstallResult:
     target, backup = Path(target_path), Path(backup_path)
     target_st = _reject_symlink_and_non_regular(target, allow_missing=True)
