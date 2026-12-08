@@ -1,70 +1,116 @@
 // Zero-dependency Cordis native read-only observer plugin for DeepSeek Harness.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 
 export const name = "agent-monitor-observer";
 
 const MAX_ROUTE_BYTES = 16384, MAX_QUEUE = 256, HTTP_TIMEOUT_MS = 750, MAX_CONCURRENCY = 4;
+const SOURCE = "deepseek_harness", TTL_MS = 60000, ADMIT_TIMEOUT_MS = 1500, RESOLVE_TIMEOUT_MS = 500;
+const RENEW_TTL_SECONDS = 60, MAX_REMOTE_BYTES = 65536, MAX_OPTIONS = 16;
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/g;
+const CREDENTIAL_RE = /sk-[A-Za-z0-9_-]{12,}|Bearer\s+\S+|gh[pousr]_[A-Za-z0-9]{12,}|glpat-[A-Za-z0-9_-]{8,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*\S+/i;
+const ABS_PATH_RE = /(?:^|[\s"'`=:(])(?:\/|~[\\/])|[A-Za-z]:[\\/]|\\\\\S/;
 
+function clampNum(value, fallback, min, max) { const n = Number(value); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback; }
 function safeGet(ctx, key) { try { return ctx?.get?.(key) ?? null; } catch { return null; } }
 function strVal(v, maxLen = 160) { return typeof v === "string" && v.trim() ? v.trim().slice(0, maxLen) : ""; }
+function cleanText(value, maxLen) {
+  if (typeof value !== "string") return "";
+  const text = value.replace(CONTROL_RE, "").replace(/\s+/g, " ").trim();
+  return !text || CREDENTIAL_RE.test(text) || ABS_PATH_RE.test(text) ? "" : text.slice(0, maxLen);
+}
+function aliasId(kind, ...vals) { return `${kind}-${crypto.createHash("sha256").update(JSON.stringify([kind, ...vals])).digest("hex").slice(0, 32)}`; }
 function cellVal(obj, key) { const c = obj?.[key] ?? obj?.rows?.[key]; return c && typeof c === "object" && "val" in c ? c.val : c; }
 function sanitizeToolInput(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out = {};
-  for (const k of ["command", "cmd", "file_path", "path", "pattern", "query", "url", "description"]) {
-    const v = strVal(raw[k], 240);
-    if (v) out[k] = v;
-  }
+  for (const k of ["command", "cmd", "file_path", "path", "pattern", "query", "url", "description"]) { const v = strVal(raw[k], 240); if (v) out[k] = v; }
   return Object.keys(out).length ? out : undefined;
 }
 
 function readPrivateRoute(routePath, cache) {
   if (!routePath) return null;
+  const uidOk = (st) => typeof process.getuid !== "function" || (st.uid === process.getuid() && (st.mode & 0o077) === 0);
   let lst;
   try { lst = fs.lstatSync(routePath); } catch { return null; }
-  if (!lst.isFile() || lst.isSymbolicLink() || lst.size <= 0 || lst.size > MAX_ROUTE_BYTES) return null;
-  if (typeof process.getuid === "function" && (lst.uid !== process.getuid() || (lst.mode & 0o077) !== 0)) return null;
+  if (!lst.isFile() || lst.isSymbolicLink() || lst.size <= 0 || lst.size > MAX_ROUTE_BYTES || !uidOk(lst)) return null;
   if (cache.route && cache.path === routePath && cache.mtimeMs === lst.mtimeMs && cache.size === lst.size) return cache.route;
   let fd = -1;
   try {
     fd = fs.openSync(routePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size <= 0 || st.size > MAX_ROUTE_BYTES) return null;
-    if (typeof process.getuid === "function" && (st.uid !== process.getuid() || (st.mode & 0o077) !== 0)) return null;
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_ROUTE_BYTES || !uidOk(st)) return null;
     const buf = Buffer.alloc(st.size);
     const n = fs.readSync(fd, buf, 0, st.size, 0);
     const doc = JSON.parse(buf.subarray(0, n).toString("utf8").replace(/^\uFEFF/, ""));
-    const port = doc?.ipc_port, bearer = doc?.ipc_bearer;
-    if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof bearer !== "string" || !bearer) {
-      cache.route = null;
-      return null;
-    }
-    return Object.assign(cache, { path: routePath, mtimeMs: st.mtimeMs, size: st.size, route: { port, bearer } }).route;
+    const port = doc?.ipc_port, bearer = doc?.ipc_bearer, controlEnabled = doc?.control_enabled === true;
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof bearer !== "string" || !bearer) { cache.route = null; return null; }
+    return Object.assign(cache, { path: routePath, mtimeMs: st.mtimeMs, size: st.size, route: { port, bearer, controlEnabled } }).route;
   } catch { return null; } finally { if (fd >= 0) { try { fs.closeSync(fd); } catch {} } }
 }
 
+function buildPendingAction(kind, job) {
+  try {
+    if (!job?.sid) return null;
+    const now = Date.now(), ridRaw = strVal(job.rid, 128);
+    const label = kind === "approval" ? (job.tName || "approval") : (job.intentKind || "question");
+    const requestId = ID_RE.test(ridRaw) ? ridRaw : aliasId("req", SOURCE, job.sid, ridRaw || label);
+    const action = {
+      action_id: aliasId("act", SOURCE, job.sid, requestId), run_id: aliasId("run", SOURCE, job.sid), source: SOURCE,
+      action_kind: kind, title: "", created_at: new Date(now).toISOString(), expires_at: new Date(now + TTL_MS).toISOString(),
+      request_id: requestId, allowed_kinds: kind === "approval" ? ["approve", "deny"] : ["reply"], can_fallback_local: true,
+    };
+    if (kind === "approval") {
+      action.tool_name = cleanText(job.tName, 128) || "Tool";
+      action.title = cleanText(`Permission: ${action.tool_name}`, 256) || "Permission request";
+      const summary = cleanText(job.req?.description ?? job.req?.summary, 200);
+      if (summary) action.summary = summary;
+      return action;
+    }
+    action.title = cleanText(job.title, 256) || (job.intentKind === "plan-review" ? "Plan review" : "Question");
+    const summary = cleanText(job.req?.question ?? job.req?.prompt ?? job.req?.text, 400);
+    if (summary) action.summary = summary;
+    const options = (Array.isArray(job.req?.options) ? job.req.options : []).slice(0, MAX_OPTIONS)
+      .map((o) => cleanText(typeof o === "string" ? o : (o?.label ?? o?.text ?? o?.value), 256)).filter(Boolean);
+    if (options.length) action.options = options;
+    return action;
+  } catch { return null; }
+}
+
+function remoteDecision(kind, body, intentKind) {
+  if (kind === "approval") {
+    if (body?.kind === "approve") return { approved: true, decision: "allow", source: "remote" };
+    if (body?.kind === "deny") return { approved: false, decision: "deny", reason: strVal(body.reason, 256) || "已在移动端拒绝此操作", source: "remote" };
+    return null;
+  }
+  if (body?.kind !== "reply") return null;
+  const ans = typeof body.answer_text === "string" ? body.answer_text : "";
+  return { answered: true, intentKind, answer: ans, answers: { answer: ans }, text: ans, source: "remote" };
+}
+
 export function apply(ctx, config = {}) {
-  const disposers = [], waterfallOffs = [], queue = [];
+  const disposers = [], waterfallOffs = [], queue = [], activeRaces = new Set();
   const routeCache = { path: "", mtimeMs: -1, size: -1, route: null };
   let inflight = 0, disposed = false;
   const getRoutePath = () => strVal(config?.routePath, 1024) || strVal(process.env.AGENT_MONITOR_ROUTE_PATH, 1024);
+  const waitSegmentSeconds = clampNum(config?.waitSegmentSeconds, 20, 0.05, 300);
+  const renewIntervalSeconds = clampNum(config?.renewIntervalSeconds, 25, 0.05, 3600);
 
   function drain() {
     while (!disposed && inflight < MAX_CONCURRENCY && queue.length > 0) {
       const record = queue.shift(), route = readPrivateRoute(getRoutePath(), routeCache);
       if (!route) continue;
       let body;
-      try { body = Buffer.from(JSON.stringify({ source: "deepseek_harness", record }), "utf8"); } catch { continue; }
+      try { body = Buffer.from(JSON.stringify({ source: SOURCE, record }), "utf8"); } catch { continue; }
       if (body.length > 60000) continue;
       inflight += 1;
       let settled = false, timer = null;
       const done = () => {
         if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        inflight = Math.max(0, inflight - 1);
-        drain();
+        settled = true; if (timer) clearTimeout(timer);
+        inflight = Math.max(0, inflight - 1); drain();
       };
       try {
         const req = http.request({
@@ -79,6 +125,38 @@ export function apply(ctx, config = {}) {
       } catch { done(); }
     }
   }
+
+  function postJson(route, path, payload, { signal = null, timeoutMs = ADMIT_TIMEOUT_MS } = {}) {
+    return new Promise((resolve) => {
+      let body, finished = false, timer = null, req = null;
+      const finish = (result) => {
+        if (finished) return;
+        finished = true; if (timer) clearTimeout(timer);
+        try { signal?.removeEventListener?.("abort", onAbort); } catch {}
+        resolve(result);
+      };
+      const onAbort = () => { try { req?.destroy(); } catch {} finish({ status: 0, body: null, aborted: true }); };
+      if (signal?.aborted) return finish({ status: 0, body: null, aborted: true });
+      try { body = Buffer.from(JSON.stringify(payload), "utf8"); } catch { return finish({ status: 0, body: null }); }
+      const headers = { Host: `127.0.0.1:${route.port}`, Authorization: `Bearer ${route.bearer}`, "Content-Type": "application/json", "Content-Length": body.length };
+      try {
+        req = http.request({ host: "127.0.0.1", hostname: "127.0.0.1", port: route.port, path, method: "POST", agent: false, headers }, (res) => {
+          let raw = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => { if (raw.length < MAX_REMOTE_BYTES) raw += chunk; });
+          res.on("end", () => { let doc = null; try { doc = JSON.parse(raw); } catch {} finish({ status: res.statusCode || 0, body: doc ?? null }); });
+          res.on("error", () => finish({ status: 0, body: null }));
+          res.on("aborted", () => finish({ status: 0, body: null }));
+        });
+      } catch { return finish({ status: 0, body: null }); }
+      timer = setTimeout(() => { try { req.destroy(); } catch {} finish({ status: 0, body: null, timedOut: true }); }, timeoutMs);
+      timer.unref?.();
+      try { signal?.addEventListener?.("abort", onAbort, { once: true }); } catch {}
+      req.on("error", () => finish({ status: 0, body: null }));
+      req.end(body);
+    });
+  }
+
   function resolveSession(args) {
     for (const a of args) {
       if (typeof a === "string" && a.trim()) return a.trim();
@@ -86,10 +164,7 @@ export function apply(ctx, config = {}) {
         const sid = strVal(a.sessionId ?? a.session_id ?? a.session?.id ?? a.agent?.sessionId, 128);
         if (sid) return sid;
         const aid = strVal(a.agentId ?? a.agent_id ?? a.agent?.id, 128);
-        if (aid) {
-          const agSvc = safeGet(ctx, "agents"), mapped = strVal(agSvc?.get?.(aid)?.sessionId ?? agSvc?.[aid]?.sessionId, 128);
-          if (mapped) return mapped;
-        }
+        if (aid) { const agSvc = safeGet(ctx, "agents"), mapped = strVal(agSvc?.get?.(aid)?.sessionId ?? agSvc?.[aid]?.sessionId, 128); if (mapped) return mapped; }
       }
     }
     return "";
@@ -120,6 +195,107 @@ export function apply(ctx, config = {}) {
   }
   const safeWrap = (fn) => (...args) => { try { fn(...args); } catch {} };
 
+  function legacyApproval(next, dArgs, req, sid, tName, cid, rid) {
+    let settleWait = null;
+    try {
+      const sig = req.signal ?? dArgs.find((a) => a && typeof a === "object" && typeof a.addEventListener === "function" && "aborted" in a);
+      if (sig && sid) {
+        let closed = false;
+        const finish = () => {
+          if (closed) return;
+          closed = true;
+          try { sig.removeEventListener?.("abort", finish); } catch {}
+          try { emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) }); } catch {}
+        };
+        settleWait = finish;
+        if (sig.aborted) finish(); else sig.addEventListener("abort", finish, { once: true });
+      }
+    } catch {}
+    const out = next();
+    if (settleWait) { if (out && typeof out.then === "function") out.then(settleWait, settleWait); else settleWait(); }
+    return out;
+  }
+
+  function raceBoth(job) {
+    const { route, dArgs, next, req, sid, cid, rid, tName, kind, intentKind, action } = job;
+    const origSig = (req && typeof req === "object" ? req.signal : null)
+      ?? dArgs.find((a) => a && typeof a === "object" && typeof a.addEventListener === "function" && "aborted" in a) ?? null;
+    return new Promise((resolve, reject) => {
+      let settled = false, cleaned = false, hostAborted = false;
+      const localAc = new AbortController(), remoteAc = new AbortController();
+      const ids = { action_id: action.action_id, run_id: action.run_id, request_id: action.request_id };
+      const resolvedRecord = () => kind === "approval"
+        ? { hook_event_name: "ApprovalResolved", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) }
+        : { hook_event_name: "ElicitationResult", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}) };
+      const cleanup = () => { if (cleaned) return; cleaned = true; activeRaces.delete(race); try { origSig?.removeEventListener?.("abort", onHostAbort); } catch {} };
+      const race = { cancel: () => { cleanup(); try { localAc.abort("disposed"); } catch {} try { remoteAc.abort("disposed"); } catch {} } };
+      activeRaces.add(race);
+      const notifyResolve = (reason) => { if (!disposed) void postJson(route, "/ipc/v2/hook-gate/resolve", { ...ids, reason }, { timeoutMs: RESOLVE_TIMEOUT_MS }); };
+      const settleRemote = (decision) => {
+        if (settled || hostAborted) return;
+        settled = true;
+        try { localAc.abort("remote-decided"); } catch {}
+        try { emitRecord(sid, resolvedRecord()); } catch {}
+        cleanup(); resolve(decision);
+      };
+      const settleLocal = (value) => {
+        if (settled || hostAborted) return;
+        settled = true;
+        try { remoteAc.abort("local-decided"); } catch {}
+        notifyResolve("local_settled");
+        try {
+          if (kind === "approval") emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) });
+          emitRecord(sid, resolvedRecord());
+        } catch {}
+        cleanup(); resolve(value);
+      };
+      const settleError = (err) => {
+        if (settled) return;
+        settled = true; if (!hostAborted) { try { remoteAc.abort("local-rejected"); } catch {} }
+        cleanup(); reject(err);
+      };
+      function onHostAbort() {
+        if (settled || hostAborted) return;
+        hostAborted = true;
+        try { localAc.abort(origSig?.reason); } catch {}
+        try { remoteAc.abort("host-aborted"); } catch {}
+        notifyResolve("host_aborted");
+      }
+      let derivedSig = localAc.signal;
+      if (origSig) {
+        try { derivedSig = typeof AbortSignal.any === "function" ? AbortSignal.any([origSig, localAc.signal]) : localAc.signal; } catch { derivedSig = localAc.signal; }
+      }
+      try { if (origSig?.aborted) onHostAbort(); else origSig?.addEventListener?.("abort", onHostAbort, { once: true }); } catch {}
+      let patched = false;
+      const patchedArgs = dArgs.map((a) => {
+        if (a === origSig) return derivedSig;
+        if (!patched && a === req && req && typeof req === "object") { patched = true; return { ...req, signal: derivedSig }; }
+        return a;
+      });
+      (async () => {
+        const admitted = await postJson(route, "/ipc/v2/hook-gate/admit", { action }, { signal: remoteAc.signal, timeoutMs: ADMIT_TIMEOUT_MS });
+        if (settled || hostAborted || remoteAc.signal.aborted || admitted.status !== 200 || admitted.body?.admitted !== true) return;
+        let renewedAt = Date.now();
+        while (!settled && !hostAborted && !disposed && !remoteAc.signal.aborted) {
+          if ((Date.now() - renewedAt) / 1000 >= renewIntervalSeconds) {
+            const renewed = await postJson(route, "/ipc/v2/hook-gate/renew", { action_id: action.action_id, ttl_seconds: RENEW_TTL_SECONDS }, { signal: remoteAc.signal, timeoutMs: ADMIT_TIMEOUT_MS });
+            if (settled || hostAborted || remoteAc.signal.aborted || renewed.status !== 200 || renewed.body?.renewed !== true) return;
+            renewedAt = Date.now();
+          }
+          const waited = await postJson(route, "/ipc/v2/hook-gate/wait", { action_id: action.action_id, timeout_seconds: waitSegmentSeconds }, { signal: remoteAc.signal, timeoutMs: (waitSegmentSeconds + 2) * 1000 });
+          if (settled || hostAborted || disposed || remoteAc.signal.aborted || waited.status !== 200 || !waited.body) return;
+          if (waited.body.outcome === "decided") { const decision = remoteDecision(kind, waited.body, intentKind); if (decision) settleRemote(decision); return; }
+          if (waited.body.outcome !== "handback" || waited.body.reason !== "timeout") return;
+        }
+      })().catch(() => {});
+      let localOut;
+      try { localOut = next(...patchedArgs); } catch (err) { localOut = Promise.reject(err); }
+      const localP = Promise.resolve(localOut);
+      localP.catch(() => {});
+      localP.then((value) => settleLocal(value), (err) => settleError(err));
+    });
+  }
+
   regOn(disposers, "session/event", safeWrap((...args) => {
     const sid = resolveSession(args), raw = (typeof args[0] === "string" ? args[1] : (args[0]?.event ?? args[0])) || {};
     const kind = strVal(raw.type ?? raw.kind ?? raw.event, 64), tid = raw.turnId ?? raw.turn_id ?? raw.turnSeq;
@@ -140,12 +316,9 @@ export function apply(ctx, config = {}) {
       const cid = strVal(raw.callId ?? raw.call_id ?? raw.toolCallId ?? raw.tool_use_id ?? raw.id, 128);
       const err = Boolean(raw.isError || raw.is_error || raw.error || kind.endsWith("error"));
       emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: strVal(raw.toolName ?? raw.tool_name ?? raw.name ?? raw.tool, 80) || "Tool", ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(err ? { is_error: true, error: strVal(raw.error?.message ?? raw.error, 160) || "tool_error" } : {}), ...extra });
-    } else if (/^(?:subagent|child)[/.:_]start$/i.test(kind)) {
+    } else if (/^(?:subagent|child)[/.:_](?:start|end|stop)$/i.test(kind)) {
       const aid = strVal(raw.agentId ?? raw.agent_id ?? raw.subagentId ?? raw.subagent_id ?? raw.childSessionId, 128);
-      if (aid) emitRecord(sid, { hook_event_name: "SubagentStart", agent_id: aid, agent_type: strVal(raw.agentType ?? raw.role, 80) });
-    } else if (/^(?:subagent|child)[/.:_](?:end|stop)$/i.test(kind)) {
-      const aid = strVal(raw.agentId ?? raw.agent_id ?? raw.subagentId ?? raw.subagent_id ?? raw.childSessionId, 128);
-      if (aid) emitRecord(sid, { hook_event_name: "SubagentStop", agent_id: aid, agent_type: strVal(raw.agentType ?? raw.role, 80) });
+      if (aid) emitRecord(sid, { hook_event_name: /start$/i.test(kind) ? "SubagentStart" : "SubagentStop", agent_id: aid, agent_type: strVal(raw.agentType ?? raw.role, 80) });
     }
   }), [{ global: true }, undefined]);
 
@@ -156,14 +329,11 @@ export function apply(ctx, config = {}) {
     else if ((ph === "complete" || ph === "completed") && readProjMeta(sid)?.turnOpen === false) emitRecord(sid, { hook_event_name: "Stop", goal_phase: ph });
     else if (ph) emitRecord(sid, { hook_event_name: "SessionStart", goal_phase: ph });
   }), [{ global: true }, undefined]);
-
   regOn(disposers, "agent/error", safeWrap((...args) => {
     const p = (typeof args[0] === "string" ? args[1] : args[0]) || {};
     emitRecord(resolveSession(args), { hook_event_name: "StopFailure", reason: "error", error: strVal(p.error?.message ?? p.message ?? p.reason, 160) || "error" });
   }), [{ global: true }, undefined]);
-
   regOn(disposers, "agent/aborted", safeWrap((...args) => emitRecord(resolveSession(args), { hook_event_name: "Interrupt", reason: "aborted", is_interrupt: true })), [{ global: true }, undefined]);
-
   for (const [evName, hookName] of [["job/registered", "PreToolUse"], ["job/settled", "PostToolUse"]]) {
     regOn(disposers, evName, safeWrap((...args) => {
       const p = (typeof args[0] === "string" ? args[1] : args[0]) || {}, jid = strVal(p.jobId ?? p.id ?? p.job?.id, 128);
@@ -178,41 +348,41 @@ export function apply(ctx, config = {}) {
     const wfOpts = [{ global: true, prepend: true }, { prepend: true }, undefined];
     regOn(waterfallOffs, "approval/request", (...args) => {
       const next = typeof args[args.length - 1] === "function" ? args[args.length - 1] : null;
-      let settleWait = null;
+      const dArgs = next ? args.slice(0, -1) : args;
+      let sid = "", req = {}, cid = "", rid = "", tName = "Approval", route = null, action = null;
       try {
-        const dArgs = next ? args.slice(0, -1) : args, sid = resolveSession(dArgs), req = (typeof dArgs[0] === "string" ? dArgs[1] : dArgs[0]) || {};
-        const cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128), rid = strVal(req.requestId ?? req.request_id ?? cid, 128);
-        const tName = strVal(req.toolName ?? req.tool_name ?? req.tool, 80) || "Approval";
-        emitRecord(sid, { hook_event_name: "PermissionRequest", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}), supports_remote_control: false });
-        const sig = req.signal ?? dArgs.find((a) => a && typeof a === "object" && typeof a.addEventListener === "function" && "aborted" in a);
-        if (sig && sid) {
-          let closed = false;
-          const finish = () => {
-            if (closed) return;
-            closed = true;
-            try { sig.removeEventListener?.("abort", finish); } catch {}
-            try { emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) }); } catch {}
-          };
-          settleWait = finish;
-          if (sig.aborted) finish(); else sig.addEventListener("abort", finish, { once: true });
-        }
+        sid = resolveSession(dArgs);
+        req = (typeof dArgs[0] === "string" ? dArgs[1] : dArgs[0]) || {};
+        cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
+        rid = strVal(req.requestId ?? req.request_id ?? cid, 128);
+        tName = strVal(req.toolName ?? req.tool_name ?? req.tool, 80) || "Approval";
+        route = readPrivateRoute(getRoutePath(), routeCache);
+        if (route?.controlEnabled === true && route.bearer && next && sid) action = buildPendingAction("approval", { sid, rid, tName, req });
+        emitRecord(sid, { hook_event_name: "PermissionRequest", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}), supports_remote_control: Boolean(action) });
       } catch {}
       if (!next) return undefined;
-      const out = next();
-      if (settleWait) { if (out && typeof out.then === "function") out.then(settleWait, settleWait); else settleWait(); }
-      return out;
+      if (!action) return legacyApproval(next, dArgs, req, sid, tName, cid, rid);
+      return raceBoth({ route, dArgs, next, req, sid, cid, rid, tName, kind: "approval", intentKind: "", action });
     }, wfOpts);
-
     regOn(waterfallOffs, "user-questions/request", (...args) => {
       const next = typeof args[args.length - 1] === "function" ? args[args.length - 1] : null;
+      const dArgs = next ? args.slice(0, -1) : args;
+      let sid = "", req = {}, cid = "", rid = "", title = "", intentKind = "question", route = null, action = null;
       try {
-        const dArgs = next ? args.slice(0, -1) : args, sid = resolveSession(dArgs), req = (typeof dArgs[0] === "string" ? dArgs[1] : dArgs[0]) || {};
+        sid = resolveSession(dArgs);
+        req = (typeof dArgs[0] === "string" ? dArgs[1] : dArgs[0]) || {};
         const rk = strVal(req.intent?.kind ?? req.intentKind ?? req.kind, 32).toLowerCase();
-        const intentKind = rk === "plan-review" || rk === "plan_review" ? "plan-review" : "question";
-        const cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128), rid = strVal(req.requestId ?? req.request_id ?? req.questionId ?? cid, 128);
-        emitRecord(sid, { hook_event_name: "Elicitation", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}), supports_remote_control: false });
+        intentKind = rk === "plan-review" || rk === "plan_review" ? "plan-review" : "question";
+        cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
+        rid = strVal(req.requestId ?? req.request_id ?? req.questionId ?? cid, 128);
+        title = strVal(req.title ?? req.question ?? req.prompt ?? req.text, 120);
+        route = readPrivateRoute(getRoutePath(), routeCache);
+        if (route?.controlEnabled === true && route.bearer && next && sid) action = buildPendingAction("question", { sid, rid, title, intentKind, req });
+        emitRecord(sid, { hook_event_name: "Elicitation", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}), supports_remote_control: Boolean(action) });
       } catch {}
-      return next ? next() : undefined;
+      if (!next) return undefined;
+      if (!action) return next();
+      return raceBoth({ route, dArgs, next, req, sid, cid, rid, tName: "", kind: "question", intentKind, action });
     }, wfOpts);
   }
 
@@ -221,6 +391,8 @@ export function apply(ctx, config = {}) {
   try {
     ctx?.on?.("dispose", () => {
       disposed = true; queue.length = 0;
+      for (const race of [...activeRaces]) { try { race.cancel("disposed"); } catch {} }
+      activeRaces.clear();
       while (waterfallOffs.length) { try { waterfallOffs.pop()?.(); } catch {} }
       while (disposers.length) { try { disposers.pop()?.(); } catch {} }
     });

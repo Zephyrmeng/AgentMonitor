@@ -444,3 +444,563 @@ def test_agent_manager_dsh_observer_pointer_discovery_and_lifecycle(tmp_path: Pa
     # Disable removes patch cleanly
     dis = mgr.disable("dsh")
     assert dis["status"] == "not_enabled" and not patch_file.exists()
+
+
+# ---------------------------------------------------------------------------
+# V1.3 control-v2: real-Node hook-gate races for the native DSH plugin
+# ---------------------------------------------------------------------------
+
+
+def _is_alias(value: object, kind: str) -> bool:
+    if not isinstance(value, str) or not value.startswith(kind + "-"):
+        return False
+    suffix = value[len(kind) + 1:]
+    return len(suffix) == 32 and all(ch in "0123456789abcdef" for ch in suffix)
+
+
+class _GateServer:
+    """Threaded loopback IPC server with a per-path responder and request journal."""
+
+    def __init__(self, responder):
+        self.requests: list[dict] = []
+        self.auth: list[str] = []
+        self.closed: list[str] = []
+        self._counts: dict[str, int] = {}
+        self._lock = threading.Lock()
+        self._responder = responder
+        gate = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(length)
+                try:
+                    doc = json.loads(raw.decode("utf-8")) if raw else {}
+                except ValueError:
+                    doc = {}
+                with gate._lock:
+                    gate.auth.append(self.headers.get("Authorization", ""))
+                    gate.requests.append({"path": self.path, "body": doc})
+                    index = gate._counts.get(self.path, 0)
+                    gate._counts[self.path] = index + 1
+                result = gate._responder(self.path, doc, index)
+                if result == "block":
+                    self._block()
+                    return
+                status, payload = result
+                data = b"" if payload is None else json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except OSError:
+                    pass
+
+            def _block(self):
+                import socket, time
+                self.connection.settimeout(0.05)
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline:
+                    try:
+                        if self.connection.recv(1, socket.MSG_PEEK) == b"":
+                            break
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                with gate._lock:
+                    gate.closed.append(self.path)
+                self.close_connection = True
+
+            def log_message(self, *args):
+                return
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def bodies(self, path: str) -> list[dict]:
+        with self._lock:
+            return [item["body"] for item in self.requests if item["path"] == path]
+
+    def gate_paths(self) -> list[str]:
+        with self._lock:
+            return [item["path"] for item in self.requests if item["path"].startswith("/ipc/v2/hook-gate/")]
+
+    def records(self) -> list[dict]:
+        with self._lock:
+            return [
+                item["body"]["record"] for item in self.requests
+                if item["path"] == "/ipc/v1/hooks/raw" and isinstance(item["body"], dict) and "record" in item["body"]
+            ]
+
+
+_DRIVER_PRELUDE = """
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+
+const [pluginDir, routePath, missingRoutePath] = process.argv.slice(2);
+const mod = await import(pathToFileURL(createRequire(import.meta.url).resolve(pluginDir)).href);
+const unhandled = [];
+process.on("unhandledRejection", (reason) => unhandled.push(String((reason && reason.message) || reason)));
+
+function makeCtx() {
+  const listeners = new Map();
+  const ctx = {
+    get() { throw new Error("service unavailable"); },
+    on(event, fn, opts) {
+      const arr = listeners.get(event) || [];
+      if (opts && opts.prepend) arr.unshift(fn); else arr.push(fn);
+      listeners.set(event, arr);
+      return () => { const cur = listeners.get(event) || [], i = cur.indexOf(fn); if (i >= 0) cur.splice(i, 1); };
+    },
+  };
+  const emit = (event, ...args) => { for (const fn of [...(listeners.get(event) || [])]) fn(...args); };
+  return { ctx, emit, listeners };
+}
+function trackedNext(holder) {
+  return (...args) => {
+    const req = args.find((a) => a && typeof a === "object" && a.signal);
+    holder.signal = req ? req.signal : null;
+    return new Promise((_resolve, reject) => {
+      const sig = holder.signal;
+      if (sig && sig.aborted) return reject(new Error("aborted"));
+      sig?.addEventListener?.("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  };
+}
+function delayedNext(holder, value, ms) {
+  return (...args) => {
+    const req = args.find((a) => a && typeof a === "object" && a.signal);
+    holder.signal = req ? req.signal : null;
+    return new Promise((resolve) => setTimeout(() => resolve(value), ms));
+  };
+}
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const flush = () => wait(250);
+const out = (data) => { console.log(JSON.stringify(data)); };
+"""
+
+_REMOTE_SCENARIO = """
+const { ctx, listeners } = makeCtx();
+mod.apply(ctx, { routePath, waitSegmentSeconds: 0.1, renewIntervalSeconds: 3600 });
+const approval = listeners.get("approval/request")[0];
+const allowHolder = {};
+const allow = await approval(
+  { sessionId: "s-remote", callId: "call-allow-1", toolName: "Bash", description: "Run unit tests", signal: new AbortController().signal },
+  trackedNext(allowHolder),
+);
+const denyHolder = {};
+const deny = await approval(
+  { sessionId: "s-remote", callId: "call-deny-1", toolName: "Write", description: "Edit readme", signal: new AbortController().signal },
+  trackedNext(denyHolder),
+);
+await flush();
+out({
+  allow, deny, unhandled,
+  allowSigAborted: allowHolder.signal?.aborted === true,
+  allowSigReason: allowHolder.signal?.reason,
+  denySigAborted: denyHolder.signal?.aborted === true,
+  denySigReason: denyHolder.signal?.reason,
+});
+"""
+
+_LOCAL_SCENARIO = """
+const { ctx, listeners } = makeCtx();
+mod.apply(ctx, { routePath, waitSegmentSeconds: 5, renewIntervalSeconds: 3600 });
+const approval = listeners.get("approval/request")[0];
+const holder = {};
+const result = await approval(
+  { sessionId: "s-local", callId: "call-local-1", toolName: "Bash", signal: new AbortController().signal },
+  delayedNext(holder, { approved: true, via: "local" }, 150),
+);
+await flush();
+out({ result, localSigAborted: holder.signal?.aborted === true, unhandled });
+"""
+
+_BYPASS_SCENARIO = """
+const { ctx, listeners } = makeCtx();
+mod.apply(ctx, { routePath, waitSegmentSeconds: 5, renewIntervalSeconds: 3600 });
+const approval = listeners.get("approval/request")[0];
+const holders = [];
+const results = [];
+for (let i = 0; i < 3; i += 1) {
+  const holder = {};
+  holders.push(holder);
+  results.push(await approval(
+    { sessionId: `s-bypass-${i}`, callId: `call-bypass-${i}`, toolName: "Bash", signal: new AbortController().signal },
+    delayedNext(holder, { approved: false, via: `local-${i}` }, 120),
+  ));
+}
+await flush();
+out({ results, aborted: holders.map((h) => h.signal?.aborted === true), unhandled });
+"""
+
+_HOST_ABORT_SCENARIO = """
+const { ctx, emit, listeners } = makeCtx();
+mod.apply(ctx, { routePath, waitSegmentSeconds: 5, renewIntervalSeconds: 3600 });
+const approval = listeners.get("approval/request")[0];
+const hostAc = new AbortController();
+const abortHolder = {};
+const abortPromise = approval(
+  { sessionId: "s-host", callId: "call-host-1", toolName: "Bash", signal: hostAc.signal },
+  trackedNext(abortHolder),
+);
+await wait(120);
+hostAc.abort("user-cancel");
+let abortError = null;
+try { await abortPromise; } catch (err) { abortError = String((err && err.message) || err); }
+await wait(200);
+const disposeHolder = {};
+const disposePromise = approval(
+  { sessionId: "s-dispose", callId: "call-dispose-1", toolName: "Bash", signal: new AbortController().signal },
+  trackedNext(disposeHolder),
+);
+await wait(120);
+emit("dispose");
+let disposeError = null;
+try { await disposePromise; } catch (err) { disposeError = String((err && err.message) || err); }
+await flush();
+out({
+  abortError, disposeError, unhandled,
+  abortSigAborted: abortHolder.signal?.aborted === true,
+  abortSigReason: abortHolder.signal?.reason,
+  disposeSigAborted: disposeHolder.signal?.aborted === true,
+});
+"""
+
+_QUESTIONS_SCENARIO = """
+const { ctx, listeners } = makeCtx();
+mod.apply(ctx, { routePath, waitSegmentSeconds: 0.1, renewIntervalSeconds: 3600 });
+const ask = listeners.get("user-questions/request")[0];
+const qHolder = {};
+const answer = await ask(
+  { sessionId: "s-q", callId: "call-q-1", intent: { kind: "question" }, signal: new AbortController().signal },
+  trackedNext(qHolder),
+);
+const pHolder = {};
+const plan = await ask(
+  { sessionId: "s-q", callId: "call-q-2", intent: { kind: "plan-review" }, signal: new AbortController().signal },
+  trackedNext(pHolder),
+);
+const localHolder = {};
+const localAnswer = await ask(
+  { sessionId: "s-q", callId: "call-q-3", intent: { kind: "question" }, signal: new AbortController().signal },
+  delayedNext(localHolder, "local-answer", 120),
+);
+await flush();
+out({
+  answer, plan, localAnswer, unhandled,
+  qAborted: qHolder.signal?.aborted === true,
+  qReason: qHolder.signal?.reason,
+  pAborted: pHolder.signal?.aborted === true,
+  localAborted: localHolder.signal?.aborted === true,
+});
+"""
+
+_PASSIVE_SCENARIO = """
+const passive = makeCtx();
+mod.apply(passive.ctx, { routePath, waitSegmentSeconds: 0.1, renewIntervalSeconds: 3600 });
+const approval = passive.listeners.get("approval/request")[0];
+const ask = passive.listeners.get("user-questions/request")[0];
+const localPromise = Promise.resolve({ approved: true, token: "local" });
+const ret = approval({ sessionId: "s-passive", callId: "call-passive-1", toolName: "Bash", signal: new AbortController().signal }, () => localPromise);
+const sameReference = ret === localPromise;
+const value = await ret;
+const questionAnswer = ask({ sessionId: "s-passive", callId: "call-passive-2", intent: { kind: "question" } }, () => "plain-answer");
+let syncThrow = null;
+try { approval({ sessionId: "s-passive", callId: "call-passive-3" }, () => { throw new TypeError("sync-passive"); }); } catch (err) { syncThrow = String((err && err.message) || err); }
+
+const missing = makeCtx();
+mod.apply(missing.ctx, { routePath: missingRoutePath, waitSegmentSeconds: 0.1, renewIntervalSeconds: 3600 });
+const missingApproval = missing.listeners.get("approval/request")[0];
+const missingAsk = missing.listeners.get("user-questions/request")[0];
+const missingPromise = Promise.resolve("missing-local");
+const missingRet = missingApproval({ sessionId: "s-missing", callId: "call-missing-1", toolName: "Bash" }, () => missingPromise);
+const missingSame = missingRet === missingPromise;
+const missingValue = await missingRet;
+const missingAnswer = missingAsk({ sessionId: "s-missing", callId: "call-missing-2" }, () => "missing-answer");
+await flush();
+out({ sameReference, value, questionAnswer, syncThrow, missingSame, missingValue, missingAnswer, unhandled });
+"""
+
+
+def _write_route(path: Path, port: int, *, control_enabled: bool, bearer: str = "hook-bearer-test") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"ipc_port": port, "ipc_bearer": bearer, "control_enabled": control_enabled}),
+        encoding="utf-8",
+    )
+    if os.name == "posix":
+        os.chmod(path, 0o600)
+    return path
+
+
+def _run_driver(tmp_path: Path, scenario: str, route_file: Path, missing_route: Path) -> dict:
+    plugin_dir = stage_dsh_observer_plugin(tmp_path / "am_data")
+    driver = tmp_path / "driver.mjs"
+    driver.write_text(_DRIVER_PRELUDE.strip() + "\n" + scenario.strip() + "\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "HTTP_PROXY": "http://127.0.0.1:1",
+        "HTTPS_PROXY": "http://127.0.0.1:1",
+        "ALL_PROXY": "http://127.0.0.1:1",
+    }
+    proc = subprocess.run(
+        ["node", str(driver), str(plugin_dir), str(route_file), str(missing_route)],
+        capture_output=True, text=True, timeout=30, env=env,
+    )
+    assert proc.returncode == 0, f"node failed: {proc.stderr}\n{proc.stdout}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime unavailable")
+def test_dsh_plugin_remote_allow_deny_aborts_local_and_reports_progress(tmp_path: Path):
+    def responder(path, doc, index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        if path == "/ipc/v2/hook-gate/admit":
+            return 200, {"admitted": True, "action_id": doc.get("action", {}).get("action_id")}
+        if path == "/ipc/v2/hook-gate/renew":
+            return 200, {"renewed": True}
+        if path == "/ipc/v2/hook-gate/wait":
+            if index == 0:
+                return 200, {"outcome": "decided", "action_id": doc.get("action_id"), "kind": "approve"}
+            return 200, {"outcome": "decided", "action_id": doc.get("action_id"), "kind": "deny", "reason": "policy: not allowed here"}
+        if path == "/ipc/v2/hook-gate/resolve":
+            return 200, {"resolved": 1}
+        return 404, {"error": "unknown"}
+
+    server = _GateServer(responder)
+    try:
+        route_file = _write_route(tmp_path / "am_data" / "route.json", server.port, control_enabled=True)
+        result = _run_driver(tmp_path, _REMOTE_SCENARIO, route_file, tmp_path / "missing_route.json")
+    finally:
+        server.close()
+
+    assert result["allow"] == {"approved": True, "decision": "allow", "source": "remote"}
+    assert result["deny"] == {
+        "approved": False, "decision": "deny", "reason": "policy: not allowed here", "source": "remote",
+    }
+    assert result["allowSigAborted"] is True and result["allowSigReason"] == "remote-decided"
+    assert result["denySigAborted"] is True and result["denySigReason"] == "remote-decided"
+    assert result["unhandled"] == []
+    assert server.auth and all(value == "Bearer hook-bearer-test" for value in server.auth)
+
+    actions = [body["action"] for body in server.bodies("/ipc/v2/hook-gate/admit")]
+    assert len(actions) == 2
+    allowed_fields = {
+        "action_id", "run_id", "source", "action_kind", "title", "created_at", "expires_at",
+        "request_id", "tool_name", "summary", "detail", "options", "allowed_kinds",
+        "risk_level", "project_name", "can_fallback_local",
+    }
+    for action in actions:
+        assert set(action) <= allowed_fields
+        assert action["source"] == "deepseek_harness" and action["action_kind"] == "approval"
+        assert action["allowed_kinds"] == ["approve", "deny"] and action["can_fallback_local"] is True
+        assert action["request_id"] in ("call-allow-1", "call-deny-1")
+        assert action["title"] == f"Permission: {action['tool_name']}"
+        assert _is_alias(action["action_id"], "act") and _is_alias(action["run_id"], "run")
+        assert action["created_at"].endswith("Z") and action["expires_at"].endswith("Z")
+        assert action["created_at"] <= action["expires_at"]
+    assert actions[0]["run_id"] == actions[1]["run_id"]
+    assert actions[0]["action_id"] != actions[1]["action_id"]
+    for action in actions:
+        assert "/" not in action.get("summary", "") and "\\" not in action.get("summary", "")
+
+    recs = server.records()
+    permission = [r for r in recs if r["hook_event_name"] == "PermissionRequest"]
+    assert sorted(r["call_id"] for r in permission) == ["call-allow-1", "call-deny-1"]
+    assert all(r["supports_remote_control"] is True for r in permission)
+    resolved = [r for r in recs if r["hook_event_name"] == "ApprovalResolved"]
+    assert sorted(r["call_id"] for r in resolved) == ["call-allow-1", "call-deny-1"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime unavailable")
+def test_dsh_plugin_local_decision_cancels_remote_wait_and_resolves_gate(tmp_path: Path):
+    def responder(path, doc, index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        if path == "/ipc/v2/hook-gate/admit":
+            return 200, {"admitted": True}
+        if path == "/ipc/v2/hook-gate/wait":
+            return "block"
+        if path == "/ipc/v2/hook-gate/resolve":
+            return 200, {"resolved": 1}
+        return 404, {"error": "unknown"}
+
+    server = _GateServer(responder)
+    try:
+        route_file = _write_route(tmp_path / "am_data" / "route.json", server.port, control_enabled=True)
+        result = _run_driver(tmp_path, _LOCAL_SCENARIO, route_file, tmp_path / "missing_route.json")
+    finally:
+        server.close()
+
+    assert result["result"] == {"approved": True, "via": "local"}
+    assert result["localSigAborted"] is False
+    assert result["unhandled"] == []
+    assert server.closed.count("/ipc/v2/hook-gate/wait") == 1
+    resolves = server.bodies("/ipc/v2/hook-gate/resolve")
+    assert len(resolves) == 1 and resolves[0]["reason"] == "local_settled"
+    action = server.bodies("/ipc/v2/hook-gate/admit")[0]["action"]
+    assert resolves[0]["action_id"] == action["action_id"]
+    assert resolves[0]["run_id"] == action["run_id"]
+    assert resolves[0]["request_id"] == "call-local-1"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime unavailable")
+def test_dsh_plugin_handback_admit_refusal_and_ipc_503_fall_back_locally(tmp_path: Path):
+    def responder(path, doc, index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        if path == "/ipc/v2/hook-gate/admit":
+            if index == 1:
+                return 200, {"admitted": False, "decision": "handback", "reason": "control_disabled"}
+            return 200, {"admitted": True}
+        if path == "/ipc/v2/hook-gate/wait":
+            if index == 0:
+                return 200, {"outcome": "handback", "reason": "no_online_client"}
+            return 503, {"code": "shutting_down"}
+        if path == "/ipc/v2/hook-gate/resolve":
+            return 200, {"resolved": 1}
+        return 404, {"error": "unknown"}
+
+    server = _GateServer(responder)
+    try:
+        route_file = _write_route(tmp_path / "am_data" / "route.json", server.port, control_enabled=True)
+        result = _run_driver(tmp_path, _BYPASS_SCENARIO, route_file, tmp_path / "missing_route.json")
+    finally:
+        server.close()
+
+    assert result["results"] == [
+        {"approved": False, "via": "local-0"},
+        {"approved": False, "via": "local-1"},
+        {"approved": False, "via": "local-2"},
+    ]
+    assert result["aborted"] == [False, False, False]
+    assert result["unhandled"] == []
+    assert len(server.bodies("/ipc/v2/hook-gate/admit")) == 3
+    assert len(server.bodies("/ipc/v2/hook-gate/wait")) == 2
+    permission = [r for r in server.records() if r["hook_event_name"] == "PermissionRequest"]
+    assert len(permission) == 3 and all(r["supports_remote_control"] is True for r in permission)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime unavailable")
+def test_dsh_plugin_host_abort_and_dispose_tear_down_both_sides(tmp_path: Path):
+    def responder(path, doc, index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        if path == "/ipc/v2/hook-gate/admit":
+            return 200, {"admitted": True}
+        if path == "/ipc/v2/hook-gate/wait":
+            return "block"
+        if path == "/ipc/v2/hook-gate/resolve":
+            return 200, {"resolved": 1}
+        return 404, {"error": "unknown"}
+
+    server = _GateServer(responder)
+    try:
+        route_file = _write_route(tmp_path / "am_data" / "route.json", server.port, control_enabled=True)
+        result = _run_driver(tmp_path, _HOST_ABORT_SCENARIO, route_file, tmp_path / "missing_route.json")
+    finally:
+        server.close()
+
+    assert result["abortSigAborted"] is True and result["abortSigReason"] == "user-cancel"
+    assert result["abortError"] == "aborted"
+    assert result["disposeSigAborted"] is True and result["disposeError"] == "aborted"
+    assert result["unhandled"] == []
+    assert server.closed.count("/ipc/v2/hook-gate/wait") == 2
+    resolves = server.bodies("/ipc/v2/hook-gate/resolve")
+    assert any(item["reason"] == "host_aborted" for item in resolves)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime unavailable")
+def test_dsh_plugin_user_questions_remote_reply_and_handback_for_question_and_plan_review(tmp_path: Path):
+    def responder(path, doc, index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        if path == "/ipc/v2/hook-gate/admit":
+            return 200, {"admitted": True}
+        if path == "/ipc/v2/hook-gate/wait":
+            if index == 0:
+                return 200, {"outcome": "decided", "action_id": doc.get("action_id"), "kind": "reply", "answer_text": "Use option B"}
+            if index == 1:
+                return 200, {"outcome": "decided", "action_id": doc.get("action_id"), "kind": "reply", "answer_text": "Approve plan"}
+            return 200, {"outcome": "handback", "reason": "local_settled"}
+        if path == "/ipc/v2/hook-gate/resolve":
+            return 200, {"resolved": 1}
+        return 404, {"error": "unknown"}
+
+    server = _GateServer(responder)
+    try:
+        route_file = _write_route(tmp_path / "am_data" / "route.json", server.port, control_enabled=True)
+        result = _run_driver(tmp_path, _QUESTIONS_SCENARIO, route_file, tmp_path / "missing_route.json")
+    finally:
+        server.close()
+
+    assert result["answer"] == {
+        "answered": True, "intentKind": "question", "answer": "Use option B",
+        "answers": {"answer": "Use option B"}, "text": "Use option B", "source": "remote",
+    }
+    assert result["plan"]["intentKind"] == "plan-review" and result["plan"]["answer"] == "Approve plan"
+    assert result["qAborted"] is True and result["qReason"] == "remote-decided"
+    assert result["pAborted"] is True
+    assert result["localAnswer"] == "local-answer" and result["localAborted"] is False
+    assert result["unhandled"] == []
+
+    actions = [body["action"] for body in server.bodies("/ipc/v2/hook-gate/admit")]
+    assert [item["action_kind"] for item in actions] == ["question", "question", "question"]
+    assert [item["allowed_kinds"] for item in actions] == [["reply"], ["reply"], ["reply"]]
+    assert actions[0]["title"] == "Question" and actions[1]["title"] == "Plan review"
+    recs = server.records()
+    elicitations = [r for r in recs if r["hook_event_name"] == "Elicitation"]
+    assert sorted((r["call_id"], r["intent"]["kind"]) for r in elicitations) == [
+        ("call-q-1", "question"), ("call-q-2", "plan-review"), ("call-q-3", "question"),
+    ]
+    assert all(r["supports_remote_control"] is True for r in elicitations)
+    results = [r for r in recs if r["hook_event_name"] == "ElicitationResult"]
+    assert sorted((r["call_id"], r["intent_kind"]) for r in results) == [
+        ("call-q-1", "question"), ("call-q-2", "plan-review"), ("call-q-3", "question"),
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime unavailable")
+def test_dsh_plugin_control_disabled_and_missing_route_pass_through_synchronously(tmp_path: Path):
+    def responder(path, doc, index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        if path == "/ipc/v2/hook-gate/admit":
+            return 200, {"admitted": True}
+        if path == "/ipc/v2/hook-gate/wait":
+            return 200, {"outcome": "decided", "kind": "approve"}
+        if path == "/ipc/v2/hook-gate/resolve":
+            return 200, {"resolved": 1}
+        return 404, {"error": "unknown"}
+
+    server = _GateServer(responder)
+    try:
+        route_file = _write_route(tmp_path / "am_data" / "route.json", server.port, control_enabled=False)
+        result = _run_driver(tmp_path, _PASSIVE_SCENARIO, route_file, tmp_path / "missing_route.json")
+    finally:
+        server.close()
+
+    assert result["sameReference"] is True
+    assert result["value"] == {"approved": True, "token": "local"}
+    assert result["questionAnswer"] == "plain-answer" and result["syncThrow"] == "sync-passive"
+    assert result["missingSame"] is True and result["missingValue"] == "missing-local"
+    assert result["missingAnswer"] == "missing-answer"
+    assert result["unhandled"] == []
+    assert server.gate_paths() == []
+    recs = server.records()
+    assert recs and all(r["supports_remote_control"] is False for r in recs if "supports_remote_control" in r)
+    assert len([r for r in recs if r["hook_event_name"] == "PermissionRequest"]) == 2
+    assert len([r for r in recs if r["hook_event_name"] == "Elicitation"]) == 1
