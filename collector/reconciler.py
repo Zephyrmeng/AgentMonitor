@@ -293,31 +293,29 @@ def probe_live_cli_sources(*, timeout: float = 1.5, runner=None) -> set[str] | N
     return parse_ps_live_cli_sources(stdout)
 
 
-def _read_antigravity_summary_index(antigravity_dir=None) -> tuple[dict[str, tuple[str | None, bool]], dict[str, str]]:
-    """Read (status, killed) indexed by raw conversation_id and aliased session_id."""
-    by_cid: dict[str, tuple[str | None, bool]] = {}
+def _read_antigravity_summary_index(antigravity_dir=None) -> tuple[dict[str, tuple[str | None, bool, bool, int]], dict[str, str]]:
+    """Read (status, killed, not_fully_idle, nesting_depth) indexed by raw conversation_id and alias."""
+    by_cid: dict[str, tuple[str | None, bool, bool, int]] = {}
     by_alias: dict[str, str] = {}
     for base in _antigravity_candidate_dirs(antigravity_dir, None, None):
-        db_file = _safe_child(base, "conversation_summaries.db")
-        con = _open_ro_sqlite_file(db_file, timeout=_SQLITE_TIMEOUT)
+        con = _open_ro_sqlite_file(_safe_child(base, "conversation_summaries.db"), timeout=_SQLITE_TIMEOUT)
         if con is None:
             continue
         try:
             cols = {row[1] for row in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
             if "conversation_id" not in cols:
                 continue
-            select_status = "status" if "status" in cols else "NULL"
-            select_killed = "killed" if "killed" in cols else "0"
-            rows = con.execute(
-                f"SELECT conversation_id, {select_status}, {select_killed} FROM conversation_summaries"
-            ).fetchall()
-            for cid, status, killed in rows:
+            s_st = "status" if "status" in cols else "NULL"
+            s_kill = "killed" if "killed" in cols else "0"
+            s_nfi = "not_fully_idle" if "not_fully_idle" in cols else "0"
+            s_depth = "nesting_depth" if "nesting_depth" in cols else "0"
+            rows = con.execute(f"SELECT conversation_id, {s_st}, {s_kill}, {s_nfi}, {s_depth} FROM conversation_summaries").fetchall()
+            for cid, status, killed, nfi, depth in rows:
                 if not isinstance(cid, str) or not cid.strip() or cid in by_cid:
                     continue
                 clean_cid = cid.strip()
                 norm_status = status.strip() if isinstance(status, str) and status.strip() else None
-                is_killed = killed in (1, True)
-                by_cid[clean_cid] = (norm_status, is_killed)
+                by_cid[clean_cid] = (norm_status, killed in (1, True), nfi in (1, True), depth if type(depth) is int else 0)
                 by_alias[alias("session", clean_cid)] = clean_cid
         except (OSError, sqlite3.Error):
             continue
@@ -326,29 +324,23 @@ def _read_antigravity_summary_index(antigravity_dir=None) -> tuple[dict[str, tup
     return by_cid, by_alias
 
 
-def _reconcile_antigravity_entry(
-    info: dict,
-    by_cid: dict[str, tuple[str | None, bool]],
-    by_alias: dict[str, str],
-) -> str | None:
+def _reconcile_antigravity_entry(info: dict, by_cid: dict[str, tuple[str | None, bool, bool, int]], by_alias: dict[str, str]) -> str | None:
     if not by_cid:
         return None
     raw_sid = info.get("raw_session_id")
     cid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() in by_cid else None
     if cid is None:
-        sid = info.get("session_id") or (
-            info.get("identity", {}).get("session_id") if isinstance(info.get("identity"), dict) else None
-        )
-        if isinstance(sid, str) and sid in by_alias:
-            cid = by_alias[sid]
-        elif isinstance(sid, str) and sid in by_cid:
-            cid = sid
+        sid = info.get("session_id") or (info.get("identity", {}).get("session_id") if isinstance(info.get("identity"), dict) else None)
+        cid = by_alias[sid] if isinstance(sid, str) and sid in by_alias else (sid if isinstance(sid, str) and sid in by_cid else None)
     if cid is None or cid not in by_cid:
         return None
-    status, is_killed = by_cid[cid]
+    status, is_killed, not_fully_idle, nesting_depth = by_cid[cid]
     if is_killed:
         return "run.cancelled"
     if status == "CASCADE_RUN_STATUS_IDLE" and info.get("work_state", "running") == "running":
+        has_parent = bool(info.get("parent_run_id") or (isinstance(info.get("identity"), dict) and info["identity"].get("parent_run_id")))
+        if not_fully_idle and (nesting_depth > 0 or has_parent):
+            return None
         return "run.idle"
     return None
 

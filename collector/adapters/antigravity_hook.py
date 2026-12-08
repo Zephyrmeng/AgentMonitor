@@ -107,7 +107,7 @@ def _has_stop_error(raw_error: object) -> bool:
     return True
 
 
-def _resolve_stop_outcome(record: dict) -> tuple[str, str | None]:
+def _resolve_stop_outcome(record: dict, *, is_subagent: bool = False) -> tuple[str, str | None]:
     raw_reason = record.get("terminationReason")
     reason = ""
     if isinstance(raw_reason, str) and raw_reason.strip():
@@ -128,7 +128,7 @@ def _resolve_stop_outcome(record: dict) -> tuple[str, str | None]:
     fully_idle = record.get("fullyIdle")
     continuation_active = record.get("continuationActive") is True
     if fully_idle is False:
-        return ("run.observed", None) if continuation_active else ("run.idle", None)
+        return ("run.observed", None) if (continuation_active or is_subagent) else ("run.idle", None)
     if fully_idle is None and continuation_active:
         return "run.observed", None
     return "turn.ended", None
@@ -149,7 +149,13 @@ def _accepted_hook_kwargs(queue) -> tuple[bool, bool]:
     return (has_var or "raw_session_id" in params), (has_var or "failure_reason" in params)
 
 
-def _apply_activity(identity: dict, record: dict, name: str, kind: str, activity_classifier) -> None:
+def _apply_activity(
+    identity: dict, record: dict, name: str, kind: str, activity_classifier, *, is_subagent: bool = False,
+) -> None:
+    if name == "Stop" and kind == "run.observed" and is_subagent and record.get("fullyIdle") is False:
+        identity["activity"] = "executing"
+        identity["activity_detail"] = "等待后台任务完成"
+        return
     if activity_classifier is None:
         return
     if name in ("PreToolUse", "PostToolUse") and kind in ("tool.started", "tool.finished"):
@@ -190,10 +196,6 @@ def observe(
     if not kind:
         return None
 
-    failure_reason = None
-    if name == "Stop":
-        kind, failure_reason = _resolve_stop_outcome(record)
-
     meta_loaded = False
     cached_meta = AntigravityLocalMetadata()
 
@@ -225,6 +227,14 @@ def observe(
             identity["parent_run_id"] = alias("run", "antigravity", meta_parent.strip())
             identity["capabilities"]["parent_relation"] = "supported"
 
+    is_subagent = bool(identity.get("parent_run_id"))
+    if not is_subagent and name == "Stop":
+        depth = local_meta().nesting_depth
+        is_subagent = isinstance(depth, int) and depth > 0
+    failure_reason = None
+    if name == "Stop":
+        kind, failure_reason = _resolve_stop_outcome(record, is_subagent=is_subagent)
+
     for key in ("runTitle", "conversationTitle", "taskTitle", "title"):
         title = sanitize_display_text(record.get(key), max_len=80)
         if title:
@@ -244,7 +254,7 @@ def observe(
         kind = "tool.failed"
         failure_reason = None
 
-    _apply_activity(identity, record, name, kind, activity_classifier)
+    _apply_activity(identity, record, name, kind, activity_classifier, is_subagent=is_subagent)
     # A tool named ask_question is evidence of a tool call only.
     turn = record.get("turnId")
     turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None

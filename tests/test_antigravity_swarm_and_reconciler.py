@@ -486,3 +486,77 @@ def test_antigravity_transient_parent_lookup_preserves_failure_reason_activity_a
         assert ev_conflict["payload"]["parent_run_id"] == "run-parent-1"
         assert "run_title" not in ev_conflict["payload"]
         assert "failure_reason" not in ev_conflict["payload"]
+
+
+def test_antigravity_subagent_background_wait_keeps_running_and_reconciler_not_fully_idle(tmp_path):
+    from collector.local_titles import AntigravityLocalMetadata
+
+    redactor = Redactor()
+    reducer = Reducer()
+    with Outbox(":memory:") as q:
+        # 1) Subagent (via parentConversationId) with fullyIdle=False, continuationActive=False stays running/executing
+        ev_start = antigravity_hook.observe(
+            {"hookEventName": "PreInvocation", "conversationId": "sub-bg", "parentConversationId": "coord-1", "turnId": "t1"},
+            redactor, q,
+        )
+        ev_wait = antigravity_hook.observe(
+            {"hookEventName": "Stop", "conversationId": "sub-bg", "turnId": "t1", "fullyIdle": False, "continuationActive": False},
+            redactor, q,
+        )
+        # 2) Subagent (via local_meta().nesting_depth=1 only) with fullyIdle=False stays running/executing
+        ev_depth = antigravity_hook.observe(
+            {"hookEventName": "Stop", "conversationId": "sub-depth", "turnId": "t1", "fullyIdle": False, "continuationActive": False},
+            redactor, q, metadata_lookup=lambda _cid: AntigravityLocalMetadata(nesting_depth=1),
+        )
+        # 3) Subagent TERMINAL_CUSTOM_HOOK still transitions to run.idle
+        ev_term = antigravity_hook.observe(
+            {"hookEventName": "Stop", "conversationId": "sub-bg", "turnId": "t1",
+             "terminationReason": "TERMINAL_CUSTOM_HOOK", "fullyIdle": False, "continuationActive": False},
+            redactor, q,
+        )
+        # 4) Coordinator (is_subagent=False) with fullyIdle=False, continuationActive=False still transitions to run.idle
+        ev_coord = antigravity_hook.observe(
+            {"hookEventName": "Stop", "conversationId": "coord-1", "turnId": "t1", "fullyIdle": False, "continuationActive": False},
+            redactor, q, metadata_lookup=lambda _cid: AntigravityLocalMetadata(nesting_depth=0),
+        )
+        for ev in (ev_start, ev_wait, ev_depth, ev_term, ev_coord):
+            validate_event(ev)
+        reducer.apply_event(ev_start)
+        reducer.apply_event(ev_wait)
+        snap = reducer.build_snapshot("2026-12-08T12:00:00Z")
+        sub_run = next(r for r in snap["runs"] if r["run_id"] == ev_start["payload"]["run_id"])
+        assert ev_wait["event_type"] == "run.observed"
+        assert ev_wait["payload"]["activity"] == "executing"
+        assert ev_wait["payload"]["activity_detail"] == "等待后台任务完成"
+        assert sub_run["work_state"] == "running"
+        assert ev_depth["event_type"] == "run.observed" and ev_depth["payload"]["activity"] == "executing"
+        assert ev_term["event_type"] == "run.idle"
+        assert ev_coord["event_type"] == "run.idle"
+
+    # 5) Reconciler: nesting_depth=1 + IDLE + not_fully_idle=1 -> no run.idle; not_fully_idle=0 -> run.idle; coordinator -> run.idle
+    ag_dir = tmp_path / "ag"
+    ag_dir.mkdir()
+    con = sqlite3.connect(ag_dir / "conversation_summaries.db")
+    con.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, killed INTEGER, not_fully_idle INTEGER, nesting_depth INTEGER)")
+    con.executemany(
+        "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+        [
+            ("sub-bg-db", "CASCADE_RUN_STATUS_IDLE", 0, 1, 1),
+            ("sub-sleep-db", "CASCADE_RUN_STATUS_IDLE", 0, 0, 1),
+            ("sub-parent-db", "CASCADE_RUN_STATUS_IDLE", 0, 1, 0),
+            ("coord-idle-db", "CASCADE_RUN_STATUS_IDLE", 0, 1, 0),
+        ],
+    )
+    con.commit()
+    con.close()
+    open_sessions = {
+        "r-sub-bg": {"source": "antigravity", "raw_session_id": "sub-bg-db", "work_state": "running", "last_seen_at": 100.0},
+        "r-sub-sleep": {"source": "antigravity", "raw_session_id": "sub-sleep-db", "work_state": "running", "last_seen_at": 100.0},
+        "r-sub-parent": {"source": "antigravity", "raw_session_id": "sub-parent-db", "parent_run_id": "run-coord", "work_state": "running", "last_seen_at": 100.0},
+        "r-coord": {"source": "antigravity", "raw_session_id": "coord-idle-db", "work_state": "running", "last_seen_at": 100.0},
+    }
+    actions = dict(find_reconcilable_sessions(open_sessions, now=200.0, grace_seconds=45.0, antigravity_dir=ag_dir))
+    assert "r-sub-bg" not in actions
+    assert "r-sub-parent" not in actions
+    assert actions["r-sub-sleep"] == "run.idle"
+    assert actions["r-coord"] == "run.idle"
