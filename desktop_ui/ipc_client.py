@@ -229,6 +229,14 @@ class IpcClient(QObject):
         self._callbacks[self._ticket] = callback
         self._pool.start(_Request(self, self._ticket, self.runtime, endpoint, body, item, action))
 
+    def dismiss_failed(
+        self,
+        run_ids: Sequence[str] | None = None,
+        callback: Callback | None = None,
+    ) -> None:
+        body: dict[str, Any] = {"run_ids": list(run_ids)} if run_ids is not None else {}
+        self.submit(Endpoint.DISMISS_FAILED, callback or (lambda _: None), body=body)
+
     def drain(self) -> None:
         self._closing = True
         if not self._callbacks:

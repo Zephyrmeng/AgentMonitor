@@ -279,8 +279,8 @@ def test_nav_dual_sliders_tabs_reduced_motion_fade_and_collapsible_inert(app, ma
 
 
 def test_seven_agent_brand_icons_keyed_reuse_optimistic_toggle_and_window_pause(app, manual_clock):
-    # 1. All 9 brands + unknown fallback render cleanly in both light and dark themes
-    assert len(BRAND_ORDER) == 9
+    # 1. All 10 brands + unknown fallback render cleanly in both light and dark themes
+    assert len(BRAND_ORDER) == 10
     for theme_name in ("light", "dark"):
         apply_theme(app, theme_name)
         for bid in (*BRAND_ORDER, "custom_unknown_agent"):
@@ -289,6 +289,13 @@ def test_seven_agent_brand_icons_keyed_reuse_optimistic_toggle_and_window_pause(
             assert not pix.isNull() and pix.width() >= 36
             badge.deleteLater()
     assert agent_display_name("workbuddy") == "WorkBuddy"
+    assert agent_display_name("codebuddy") == "CodeBuddy CLI"
+    assert resolve_brand("codebuddy").brand_id == "codebuddy"
+    assert resolve_brand("codebuddy_cli").brand_id == "codebuddy"
+    assert resolve_brand("cbc").brand_id == "codebuddy"
+    assert resolve_brand("codebuddy").accent_light == "#7C3AED"
+    assert resolve_brand("codebuddy").accent_dark == "#A78BFA"
+    assert resolve_brand("codebuddy").accent_light != resolve_brand("workbuddy").accent_light
     assert agent_display_name("kimi_code") == "Kimi Code"
     assert agent_display_name("zcode") == "ZCode"
     assert agent_display_name("qwen_code") == "Qwen Code"
@@ -371,6 +378,7 @@ def test_agent_policy_conflict_error_details_map_to_chinese(app):
     cases = [
         ("claude", {"disableAllHooks": True}),
         ("workbuddy", {"disableAllHooks": True}),
+        ("codebuddy", {"disableAllHooks": True}),
         ("qwen_code", {"disableAllHooks": True}),
         ("qoder", {"disableAllHooks": True}),
         ("qoder", {"allowManagedHooksOnly": True}),
@@ -403,8 +411,8 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
     assert AgentBrandBadge is AgentBadgeWidget
     expected_scales = {
         "antigravity": 1.02, "codex": 0.96, "claude": 0.98, "workbuddy": 1.04,
-        "kimi_code": 1.02, "zcode": 0.90, "qwen_code": 0.98, "qoder": 0.98,
-        "deepseek_harness": 0.98, "system_idle": 1.00,
+        "codebuddy": 0.98, "kimi_code": 1.02, "zcode": 0.90, "qwen_code": 0.98,
+        "qoder": 0.98, "deepseek_harness": 0.98, "system_idle": 1.00,
     }
     for bid, scale in expected_scales.items():
         meta = resolve_brand(bid)
@@ -414,6 +422,8 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
     assert resolve_brand("antigravity").halo_light == (66, 133, 244, 0.24)
     assert resolve_brand("claude").halo_light == (217, 119, 87, 0.26)
     assert resolve_brand("workbuddy").halo_light == (14, 199, 168, 0.25)
+    assert resolve_brand("codebuddy").halo_light == (124, 58, 237, 0.25)
+    assert resolve_brand("codebuddy").halo_dark == (167, 139, 250, 0.30)
     assert resolve_brand("kimi_code").halo_light == (35, 137, 255, 0.25)
     assert resolve_brand("qwen_code").halo_light == (8, 45, 255, 0.22)
     assert resolve_brand("qoder").halo_light == (42, 219, 92, 0.24)
@@ -462,6 +472,14 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
         render_agent_halo_pixmap("dsh", size=slot30, glyph_size=30, dark=False, dpr=2.0)
         is render_agent_halo_pixmap("deepseek_harness", size=slot30, glyph_size=30, dark=False, dpr=2.0)
     )
+    assert (
+        render_agent_halo_pixmap("cbc", size=slot30, glyph_size=30, dark=False, dpr=2.0)
+        is render_agent_halo_pixmap("codebuddy", size=slot30, glyph_size=30, dark=False, dpr=2.0)
+    )
+    assert (
+        render_agent_halo_pixmap("codebuddy", size=slot30, glyph_size=30, dark=False, dpr=2.0)
+        is not render_agent_halo_pixmap("workbuddy", size=slot30, glyph_size=30, dark=False, dpr=2.0)
+    )
 
     # AgentsPage & StatusPage icon proportions (30px card bare icon, 20px status tile & feed icons)
     agents_page = AgentsPage(lambda *a, **k: None)
@@ -480,7 +498,7 @@ def test_v14_tinted_halo_bare_vectors_cache_optical_scale_and_no_clipping(app):
             "paired_phone_count": 1,
             "recent_events": [{"source": "qoder_cli", "kind": "run.started", "observed_at": 1700000000}],
         })
-        assert len(status_page._agent_badges) == 9
+        assert len(status_page._agent_badges) == 10
         assert all(b.glyph_size == 20 and b.slot_size >= 32 for b in status_page._agent_badges)
         feed_badge = status_page.events._rows[0][1]
         assert feed_badge.glyph_size == 20 and feed_badge.slot_size >= 32

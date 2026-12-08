@@ -1,4 +1,4 @@
-"""Read-only status board cards: top attention, compact running list, 9-source quota strip, and activity feed."""
+"""Read-only status board cards: top attention, compact running list, 10-source quota strip, and activity feed."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -121,8 +121,9 @@ class _RunBoardRow(QFrame):
 class AttentionBoardSection:
     """Top-pinned pending approvals / replies / failures card; collapses cleanly to 0px when empty."""
 
-    def __init__(self, parent_widget: QWidget):
+    def __init__(self, parent_widget: QWidget, on_dismiss_failed=None):
         inner, box = card(spacing=8, margins=(16, 13, 16, 13))
+        self._on_dismiss_failed = on_dismiss_failed
         head = QHBoxLayout()
         head.setSpacing(8)
         self.title_lbl = label("待处理与异常", style="section")
@@ -130,6 +131,10 @@ class AttentionBoardSection:
         head.addWidget(self.title_lbl)
         head.addStretch()
         head.addWidget(self.count_pill)
+        self.dismiss_failed_btn = button("清除失败", self._trigger_dismiss_failed)
+        self.dismiss_failed_btn.setStyleSheet("min-height: 24px; padding: 2px 10px; font-size: 12px;")
+        self.dismiss_failed_btn.hide()
+        head.addWidget(self.dismiss_failed_btn)
         box.addLayout(head)
 
         self._rows_box = QVBoxLayout()
@@ -144,13 +149,19 @@ class AttentionBoardSection:
             self._rows_box.addWidget(r)
         self.banner = AnimatedBanner(inner, parent=parent_widget)
 
+    def _trigger_dismiss_failed(self) -> None:
+        if self._on_dismiss_failed is not None:
+            self._on_dismiss_failed()
+
     def render(self, items: list[dict], pending_count: int, failed_count: int) -> None:
         has_any = bool(items) or (pending_count + failed_count) > 0
         if not has_any:
             for r in self.rows:
                 r.hide()
             self.banner.set_shown(False)
+            self.dismiss_failed_btn.hide()
             return
+        self.dismiss_failed_btn.setVisible(failed_count > 0)
         parts = []
         if pending_count > 0:
             parts.append(f"{pending_count} 待处理")
@@ -275,14 +286,14 @@ class _ResponsiveQuotaCard(SoftGlassCard):
 
 
 class QuotaOverviewStrip:
-    """9-source quota overview strip (3 cols wide, auto 2 cols at <650px narrow width); clicks open quota settings."""
+    """10-source quota overview strip (3 cols wide, auto 2 cols at <650px narrow width); clicks open quota settings."""
 
     def __init__(self, on_open_quota_settings):
         self._on_open = on_open_quota_settings or (lambda: None)
         self._cols = 3
         self.header = QHBoxLayout()
         self.header.setContentsMargins(2, 4, 2, 0)
-        self.header.addWidget(label("配额概览（9 源）", style="section"))
+        self.header.addWidget(label("配额概览（10 源）", style="section"))
         self.header.addStretch()
         self.open_btn = button("配额设置 →", self._on_open)
         self.open_btn.setStyleSheet("min-height: 26px; padding: 3px 11px; font-size: 12px;")
@@ -297,7 +308,7 @@ class QuotaOverviewStrip:
         self._grid.setHorizontalSpacing(8)
         self._grid.setVerticalSpacing(8)
         self.tiles: list[_QuotaTile] = [
-            _QuotaTile(self._on_open) for _ in range(9)
+            _QuotaTile(self._on_open) for _ in range(10)
         ]
         self._place_grid(3)
         box.addLayout(self._grid)

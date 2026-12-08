@@ -25,6 +25,7 @@ ERROR_DETAILS: dict[str, str] = {
     "Claude Code settings disable user hooks. Check the agent's hook policy.": "Claude Code 配置禁用了用户级 Hook",
     "Claude Code managed policy disables user hooks. Check managed-settings.json.": "Claude Code 系统托管策略禁用了用户级 Hook，请核对 managed-settings.json",
     "WorkBuddy settings disable user hooks. Check ~/.workbuddy/settings.json.": "WorkBuddy 配置禁用了用户级 Hook，请核对 ~/.workbuddy/settings.json",
+    "CodeBuddy settings disable user hooks. Check ~/.codebuddy/settings.json.": "CodeBuddy CLI 配置禁用了用户级 Hook，请核对 ~/.codebuddy/settings.json",
     "Qwen Code settings disable user hooks (disableAllHooks=true).": "Qwen Code 配置禁用了用户级 Hook（disableAllHooks=true）",
     "Qoder settings disable user hooks. Check ~/.qoder/settings.json.": "Qoder 配置禁用了用户级 Hook，请核对 ~/.qoder/settings.json（或 ~/.qoder-cn/settings.json）",
     "ZCode settings disable hooks (hooks.enabled=false). Enable hooks in ~/.zcode/cli/config.json.": "ZCode 未启用 Hooks（hooks.enabled=false），请在 ~/.zcode/cli/config.json 开启",

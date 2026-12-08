@@ -446,7 +446,7 @@ def test_ipc_enable_all_opt_out_claude_defer_hint_hook_health_and_raw_ingest(tmp
             _, ifaces = await call_ipc("GET", "network/interfaces")
             assert "tailscale_status" in ifaces
             _, health = await call_ipc("GET", "agents/health")
-            assert health["checked_count"] == 9
+            assert health["checked_count"] == 10
 
             # Start monitoring & test /ipc/v1/hooks/raw (used by `@agent-monitor/dsh-observer`)
             await call_ipc("POST", "monitoring/start")

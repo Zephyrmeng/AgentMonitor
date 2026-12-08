@@ -263,7 +263,8 @@ def test_status_page_board_onboarding_collapse_and_quota_jump():
                 {"brand_id": b, "source": b, "label": b, "min_remaining_pct": None, "min_pool_label": "",
                  "display_value": "暂无记录", "quota_state": "fresh", "state_badge": "",
                  "today_total_tokens": 0, "is_low": False, "is_alert": False}
-                for b in ("codex", "claude", "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder", "deepseek_harness")
+                for b in ("codex", "claude", "workbuddy", "codebuddy", "kimi_code", "zcode", "qwen_code",
+                          "qoder", "deepseek_harness")
             ],
         }
         status_doc = {
@@ -276,6 +277,8 @@ def test_status_page_board_onboarding_collapse_and_quota_jump():
         app.processEvents()
 
         assert "en0 · 192.168.31.70:8765" in win.status.endpoint_label.text()
+        assert len(win.status.quota_strip.tiles) == 10
+        assert all(not t.isHidden() for t in win.status.quota_strip.tiles)
         assert win.status.attention_section.banner._expanded is True
         assert win.status.running_section.banner._expanded is True
         assert "确认只读配置" in win.status.events.text()
@@ -306,6 +309,103 @@ def test_status_page_board_onboarding_collapse_and_quota_jump():
         empty_doc = {**status_doc, "board_summary": {**board_payload, "pending_count": 0, "failed_count": 0, "running_count": 0, "attention_items": [], "running_items": []}}
         win._render_status(empty_doc)
         assert win.status.attention_section.banner._expanded is False and win.status.running_section.banner._expanded is False
+    finally:
+        win.tray_popover.close(); win.tray.hide(); win.timer.stop(); win.close()
+
+
+def test_attention_dismiss_failed_button_ipc_and_mainwindow_wiring(monkeypatch):
+    app = _require_qt()
+    from PySide6.QtWidgets import QWidget
+
+    from desktop_ui.ipc_client import IpcClient
+    from desktop_ui.ipc_transport import Endpoint, IpcResult, Runtime
+    from desktop_ui.main_window import MainWindow
+    from desktop_ui.status_board_cards import AttentionBoardSection
+
+    failed_item = {
+        "run_id": "r-1", "source": "codebuddy", "agent_name": "CodeBuddy CLI", "title": "夜间构建",
+        "project_name": "AgentMonitor", "work_state": "failed", "state_label": "失败",
+        "summary": "退出码 2", "observed_at": "2026-12-08T03:30:00Z",
+    }
+    pending_item = {**failed_item, "run_id": "r-2", "work_state": "approval_requested", "state_label": "待审批"}
+
+    # 1. AttentionBoardSection「清除失败」: visible only when failed_count > 0, click forwards callback
+    host = QWidget()
+    clicks: list[int] = []
+    section = AttentionBoardSection(host, on_dismiss_failed=lambda: clicks.append(1))
+    try:
+        section.render([failed_item], pending_count=0, failed_count=1)
+        assert not section.dismiss_failed_btn.isHidden()
+        section.dismiss_failed_btn.click()
+        assert clicks == [1]
+
+        section.render([pending_item], pending_count=1, failed_count=0)
+        assert section.dismiss_failed_btn.isHidden()
+
+        section.render([], pending_count=0, failed_count=0)
+        assert section.dismiss_failed_btn.isHidden() and section.banner._expanded is False
+    finally:
+        host.deleteLater()
+
+    # 2. IpcClient.dismiss_failed always POSTs Endpoint.DISMISS_FAILED, with run_ids only when given
+    client = IpcClient()
+    sent: list[tuple] = []
+    client.submit = lambda endpoint, callback, body=None, **kw: sent.append((endpoint, body, callback))
+    try:
+        client.dismiss_failed()
+        assert sent[-1][0] is Endpoint.DISMISS_FAILED and sent[-1][1] == {}
+
+        results: list[IpcResult] = []
+        client.dismiss_failed(["r-1", "r-2"], results.append)
+        assert sent[-1][0] is Endpoint.DISMISS_FAILED
+        assert sent[-1][1] == {"run_ids": ["r-1", "r-2"]}
+        payload = IpcResult(data={"dismissed": 2})
+        sent[-1][2](payload)
+        assert results == [payload]
+    finally:
+        client.deleteLater()
+
+    # 3. MainWindow end-to-end: click clears failed rows on board and in the visible tray quick-look
+    win = MainWindow()
+    try:
+        win.show()
+        win.client.runtime = Runtime(12345, "tok", 1, "launch-1")
+        board = {
+            "listen_endpoint": "en0 · 192.168.31.70:8765",
+            "pending_count": 0, "failed_count": 1, "running_count": 0,
+            "attention_items": [failed_item], "running_items": [], "quota_items": [],
+        }
+        win._render_status({
+            "monitoring": True, "mode": "lan", "agents_connected": [], "paired_phone_count": 0,
+            "board_summary": board, "recent_events": [],
+        })
+        app.processEvents()
+        assert not win.status.attention_section.dismiss_failed_btn.isHidden()
+        assert "1 失败" in win.tray.toolTip()
+
+        win.tray_popover.update_snapshot(win._status, can_toggle=True, can_pair=True)
+        win.tray_popover.show()
+        app.processEvents()
+        assert win.tray_popover.isVisible() and not win.tray_popover.rows[0].isHidden()
+
+        cleared_board = {**board, "failed_count": 0, "attention_items": []}
+        dismiss_calls: list[dict] = []
+
+        def fake_dismiss(run_ids=None, callback=None):
+            dismiss_calls.append({"run_ids": run_ids})
+            callback(IpcResult(data={"dismissed": 1, "board": cleared_board}))
+
+        monkeypatch.setattr(win.client, "dismiss_failed", fake_dismiss)
+        monkeypatch.setattr(win, "refresh", lambda: None)
+        win.status.attention_section.dismiss_failed_btn.click()
+        app.processEvents()
+
+        assert dismiss_calls == [{"run_ids": None}]
+        assert win._status["board_summary"]["failed_count"] == 0
+        assert win.status.attention_section.dismiss_failed_btn.isHidden()
+        assert win.status.attention_section.banner._expanded is False
+        assert win.tray_popover.rows[0].isHidden() and not win.tray_popover.empty_lbl.isHidden()
+        assert "全部正常" in win.tray.toolTip()
     finally:
         win.tray_popover.close(); win.tray.hide(); win.timer.stop(); win.close()
 

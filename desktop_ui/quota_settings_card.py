@@ -69,7 +69,7 @@ class QuotaSettingsSection:
         self.card, box = card(spacing=10)
         self.card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         box.addWidget(label(
-            "默认已纯本地离线统计全部 9 个 Agent 的今日 Token / Credits 消耗（Codex 天然包含 5h / 7d 剩余额度），无需开启联网。",
+            "默认已纯本地离线统计全部 10 个 Agent 的今日 Token / Credits 消耗（Codex 天然包含 5h / 7d 剩余额度），无需开启联网。",
             style="muted",
         ))
 

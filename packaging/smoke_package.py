@@ -95,6 +95,9 @@ def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str],
         _run_hook(helper, cwd, env, state_path, {
             "hook_event_name": "SessionStart", "session_id": "smoke-dsh-1", "cwd": str(cwd / "demo"),
         }, source="deepseek_harness")
+        _run_hook(helper, cwd, env, state_path, {
+            "hook_event_name": "SessionStart", "session_id": "smoke-cb-1", "cwd": str(cwd / "demo"),
+        }, source="codebuddy")
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and _relay_event_count(data_dir) == 0 and _queue_count(data_dir) == 0:
             time.sleep(0.1)
@@ -142,7 +145,7 @@ def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str],
 def smoke_hook_no_qt(helper, cwd, env, state):
     # Verify frozen helper exits cleanly with neutral {} even when PySide6 directory is temporarily absent.
     state.parent.mkdir(parents=True, exist_ok=True)
-    for src in ("codex_cli", "deepseek_harness"):
+    for src in ("codex_cli", "codebuddy", "deepseek_harness"):
         result = subprocess.run([helper, "--source", src, "--state", state],
                                 cwd=cwd, env=env, input=b"{}", capture_output=True, timeout=12)
         assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"{}\n", (

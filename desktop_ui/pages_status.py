@@ -1,4 +1,4 @@
-"""Status overview page with read-only attention/running board, 9-source quota strip, and collapsible onboarding."""
+"""Status overview page with read-only attention/running board, 10-source quota strip, and collapsible onboarding."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout
 
@@ -67,6 +67,7 @@ class StatusPage:
         open_quota_settings=None,
         on_onboarding_collapsed_changed=None,
         on_enable_all=None,
+        on_dismiss_failed=None,
     ):
         self._open_agents = open_agents or (lambda: None)
         self._open_devices = open_devices or (lambda: None)
@@ -196,7 +197,7 @@ class StatusPage:
         self.banner = AnimatedBanner(banner_inner, parent=self.widget)
         layout.addWidget(self.banner)
 
-        self.attention_section = AttentionBoardSection(self.widget)
+        self.attention_section = AttentionBoardSection(self.widget, on_dismiss_failed=on_dismiss_failed)
         layout.addWidget(self.attention_section.banner)
 
         self.running_section = RunningBoardSection(self.widget)

@@ -13,6 +13,7 @@ from desktop_runtime.diagnostics import VERSION
 
 class Endpoint(Enum):
     STATUS = ("GET", "status")
+    DISMISS_FAILED = ("POST", "board/dismiss-failed")
     START = ("POST", "monitoring/start")
     STOP = ("POST", "monitoring/stop")
     SHUTDOWN = ("POST", "shutdown")
@@ -69,6 +70,7 @@ ACTION_ERRORS = {
     Endpoint.DOCTOR: "无法运行端到端健康体检",
     Endpoint.DOCTOR_PROBE: "无法完成端到端信号自测",
     Endpoint.DIAGNOSTICS_SUMMARY: "无法生成脱敏诊断摘要",
+    Endpoint.DISMISS_FAILED: "未能清除失败记录",
 }
 
 
