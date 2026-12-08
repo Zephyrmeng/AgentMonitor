@@ -202,7 +202,8 @@ def test_ipc_lan_hook_snapshot_stop_revoke_and_diagnostics(tmp_path):
             assert (await ipc.post("pair/cancel")).json() == {"cancelled": True}
             assert (await ipc.get("phones")).json()["active_offer"] is None
             offer = (await ipc.post("pair/start")).json()
-            assert offer.keys() == {"uri", "exp", "host", "port", "name", "fp", "device_id"}
+            assert offer.keys() == {"uri", "exp", "host", "port", "name", "fp", "device_id", "initial_scope"}
+            assert offer["initial_scope"] == "read_only"
             assert (await ipc.get("phones")).json()["active_offer"] == offer
             from urllib.parse import parse_qs, urlsplit
             context = await _pin(core, offer)
