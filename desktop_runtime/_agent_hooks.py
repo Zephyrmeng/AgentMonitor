@@ -45,6 +45,10 @@ _EVENTS = {
         "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
         "PermissionRequest", "Stop", "StopFailure", "SubagentStart", "SubagentStop",
     ),
+    "codebuddy": (
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "Stop", "StopFailure", "SubagentStart", "SubagentStop",
+    ),
     "kimi_code": KIMI_EVENTS,
     "zcode": (
         "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest",
@@ -67,6 +71,7 @@ NAMES = {
     "codex": "Codex CLI / Desktop",
     "antigravity": "Antigravity",
     "workbuddy": "WorkBuddy",
+    "codebuddy": "CodeBuddy CLI",
     "kimi_code": "Kimi Code",
     "zcode": "ZCode",
     "qwen_code": "Qwen Code",
@@ -78,6 +83,7 @@ SOURCES = {
     "codex": "codex",
     "antigravity": "antigravity",
     "workbuddy": "workbuddy",
+    "codebuddy": "codebuddy",
     "kimi_code": "kimi_code",
     "zcode": "zcode",
     "qwen_code": "qwen_code",
@@ -149,6 +155,8 @@ def known_apps(agent, home, env, platform, *, app_roots=None):
             return any((p / "Antigravity.exe").is_file() for p in (root / "Programs/Antigravity", prog / "Antigravity"))
         if agent == "workbuddy":
             return (root / "Programs/WorkBuddy/WorkBuddy.exe").is_file()
+        if agent == "codebuddy":
+            return (home / ".local/bin/codebuddy.exe").is_file()
         if agent == "kimi_code":
             return (root / "Programs/Kimi Code/Kimi Code.exe").is_file() or (home / ".local/bin/kimi.exe").is_file()
         if agent == "zcode":
@@ -260,6 +268,7 @@ def expected_groups(agent, command, *, helper=None, state_file=None):
     matcher_set = {
         "claude": _CLAUDE_MATCHERS,
         "workbuddy": _WORKBUDDY_MATCHERS,
+        "codebuddy": _WORKBUDDY_MATCHERS,
         "qwen_code": _QWEN_MATCHERS,
         "qoder": _QODER_MATCHERS,
         "deepseek_harness": DSH_MATCHERS,

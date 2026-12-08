@@ -1,6 +1,7 @@
 """v1.2 DesktopCore operations: multi-endpoint pairing, Tailscale status, enable-all, Doctor & Diagnostics v2."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 import socket
 import sys
@@ -132,6 +133,58 @@ def core_enable_all_agents(core) -> dict[str, object]:
 def core_hook_health(core) -> dict[str, object]:
     core._activity()
     return inspect_all_hook_health(core.agents)
+
+
+def _newer_watermark(candidate: str, previous: str | None) -> bool:
+    if not previous:
+        return True
+    from ._status_board import _parse_utc
+
+    cand_dt, prev_dt = _parse_utc(candidate), _parse_utc(previous)
+    if cand_dt is not None and prev_dt is not None:
+        return cand_dt > prev_dt
+    return candidate > previous
+
+
+def dismiss_board_failed_runs(core, run_ids: list[str] | None = None, *, now: datetime | None = None) -> dict:
+    """Dismiss failed runs from the read-only board by persisting per-run watermarks."""
+    from ._status_board import build_board_summary
+
+    now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    now_iso = now_utc.isoformat().replace("+00:00", "Z")
+    snapshot = core._board_mirror.resolve_snapshot(core)
+    runs = snapshot.get("runs", []) if isinstance(snapshot, dict) else []
+    failed = [r for r in runs if isinstance(r, dict) and r.get("work_state") == "failed"]
+    raw_dismissed = core.settings.get("dismissed_failed_runs") if isinstance(core.settings, dict) else None
+    dismissed = {
+        str(key): value for key, value in raw_dismissed.items()
+        if isinstance(key, str) and isinstance(value, str)
+    } if isinstance(raw_dismissed, dict) else {}
+
+    updated = 0
+    targets = {rid for rid in (run_ids or []) if isinstance(rid, str) and rid.strip()}
+    if targets:
+        for rid in targets:
+            run = next((r for r in failed if str(r.get("run_id") or "") == rid), None)
+            observed = str((run or {}).get("state_observed_at") or "").strip() or now_iso
+            if _newer_watermark(observed, dismissed.get(rid)):
+                dismissed[rid] = observed
+            updated += 1
+    else:
+        for run in failed:
+            rid = str(run.get("run_id") or "")
+            if not rid:
+                continue
+            observed = str(run.get("state_observed_at") or "").strip() or now_iso
+            if _newer_watermark(observed, dismissed.get(rid)):
+                dismissed[rid] = observed
+            updated += 1
+
+    if len(dismissed) > 500:
+        dismissed = dict(sorted(dismissed.items(), key=lambda item: item[1], reverse=True)[:500])
+    core._save_settings(dismissed_failed_runs=dismissed)
+    board = build_board_summary(core, core._board_mirror, now=now)
+    return {"dismissed": updated, "failed_count": board["failed_count"], "board": board}
 
 
 def snapshot_core_for_doctor(core):

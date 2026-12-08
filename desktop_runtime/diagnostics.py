@@ -28,7 +28,7 @@ _VERSION_PATTERN = re.compile(
 _BOOL_FIELDS = ("monitoring", "lan_running", "mdns_active")
 _COUNT_FIELDS = ("paired_phone_count", "restart_count")
 _AGENT_IDS = {
-    "claude", "codex", "antigravity", "workbuddy", "kimi_code",
+    "claude", "codex", "antigravity", "workbuddy", "codebuddy", "kimi_code",
     "zcode", "qwen_code", "qoder", "deepseek_harness",
 }
 _AGENT_STATUS_ENUM = {

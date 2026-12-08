@@ -165,7 +165,7 @@ def test_board_summary_projection_and_lowest_subpool_quota_sorting(tmp_path):
         },
     }
     quotas = project_quota_items(usage)
-    assert len(quotas) == 9
+    assert len(quotas) == 10
     # Antigravity (Claude pool 18% remaining) and Kimi (auth_expired) surface at the very top!
     top_brands = [q["brand_id"] for q in quotas[:2]]
     assert set(top_brands) == {"antigravity", "kimi_code"}
@@ -472,7 +472,7 @@ def test_board_mirror_multithreaded_concurrency_and_bool_bucket_guard():
             while not stop_flag.is_set():
                 summary = build_board_summary(dummy_core, mirror)
                 assert isinstance(summary["running_count"], int)
-                assert len(summary["quota_items"]) == 9
+                assert len(summary["quota_items"]) == 10
         except BaseException as exc:
             errors.append(exc)
 

@@ -25,7 +25,8 @@ from ._core_status import inspect_activity
 from ._core_v12_ops import (
     _default_display_name, _packaged_commands, build_core_offer_uri, core_diagnostics_summary,
     core_enable_all_agents, core_hook_health, core_run_doctor, core_run_doctor_probe,
-    enrich_core_interfaces, enrich_core_status, make_guarded_remote_transport, snapshot_core_for_doctor,
+    dismiss_board_failed_runs, enrich_core_interfaces, enrich_core_status,
+    make_guarded_remote_transport, snapshot_core_for_doctor,
 )
 from ._quota_settings import (
     build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings,
@@ -298,6 +299,9 @@ class DesktopCore:
 
     def enable_all_agents(self):
         return core_enable_all_agents(self)
+
+    def dismiss_failed_runs(self, run_ids=None):
+        return dismiss_board_failed_runs(self, run_ids=run_ids)
 
     def hook_health(self):
         return core_hook_health(self)

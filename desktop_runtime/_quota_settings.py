@@ -12,6 +12,7 @@ from collector.usage_probe_common import find_cli_binary
 
 from ._agent_hooks import HookConflict, config_dir
 from ._agent_hooks_dsh import resolve_dsh_home
+from ._agent_hooks_extended import resolve_multi_env_dir
 from ._claude_bridge_ops import apply_claude_statusline_bridge, is_claude_statusline_bridge_active
 
 ONLINE_QUOTA_SOURCES = (
@@ -277,12 +278,21 @@ def configure_sender_telemetry(
         dsh_resolved = resolve_dsh_home(base, active_env, config_dir)
         if home_dir is not None:
             qoder_primary = (base / ".qoder-cn") if (base / ".qoder-cn").is_dir() and not (base / ".qoder").is_dir() else (base / ".qoder")
+            workbuddy_dir = (
+                resolve_multi_env_dir(base, active_env, ("WORKBUDDY_CONFIG_DIR",), ".workbuddy", config_dir)
+                if env is not None else base / ".workbuddy"
+            )
+            codebuddy_dir = (
+                resolve_multi_env_dir(base, active_env, ("CODEBUDDY_CONFIG_DIR",), ".codebuddy", config_dir)
+                if env is not None else base / ".codebuddy"
+            )
             dir_kwargs = {
                 "codex_dir": kwargs.get("codex_dir") or (base / ".codex"),
                 "antigravity_dir": base / ".gemini/antigravity",
                 "claude_dir": base / ".claude",
                 "kimi_dir": base / ".kimi-code",
-                "workbuddy_dir": base / ".workbuddy",
+                "workbuddy_dir": workbuddy_dir,
+                "codebuddy_dir": codebuddy_dir,
                 "zcode_dir": base / ".zcode",
                 "qwen_dir": base / ".qwen",
                 "qoder_dir": qoder_primary,

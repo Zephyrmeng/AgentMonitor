@@ -263,7 +263,7 @@ def test_doctor_groups_collapse_binary_checks_and_hook_conflicts(tmp_path: Path,
     rep = run_doctor(data_dir, home_dir=home_dir, env=env, verbose=False)
     assert rep["schema_version"] == 1 and set(rep["groups"].keys()) == {"Core", "Network", "Agents", "Hooks"}
     expanded_agents = [c for c in rep["groups"]["Agents"] if c["id"].startswith("agent_")]
-    assert rep["collapsed_uninstalled_count"] >= 1 and len(expanded_agents) + rep["collapsed_uninstalled_count"] == 9
+    assert rep["collapsed_uninstalled_count"] >= 1 and len(expanded_agents) + rep["collapsed_uninstalled_count"] == 10
     _assert_no_private_leak(json.dumps(rep), tmp_path)
 
     cats = {c["id"]: c["category"] for c in rep["checks"]}

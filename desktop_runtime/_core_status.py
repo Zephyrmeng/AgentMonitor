@@ -11,6 +11,7 @@ _SOURCES = {
     "codex_desktop": "codex",
     "antigravity": "antigravity",
     "workbuddy": "workbuddy",
+    "codebuddy": "codebuddy",
     "kimi_code": "kimi_code",
     "zcode": "zcode",
     "qwen_code": "qwen_code",

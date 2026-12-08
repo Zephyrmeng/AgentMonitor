@@ -113,6 +113,14 @@ def create_ipc_app(core, port, bearer):
     async def status():
         return await locked(core.status)
 
+    @app.post(path + "/board/dismiss-failed")
+    async def dismiss_failed(request: Request):
+        data = await _body(request, optional={"run_ids": list})
+        run_ids = data.get("run_ids")
+        if run_ids is not None and any(type(item) is not str or not item.strip() for item in run_ids):
+            raise ValueError("Invalid run_ids.")
+        return await locked(core.dismiss_failed_runs, run_ids)
+
     @app.post(path + "/monitoring/start")
     async def start():
         return await locked(core.monitor_start)

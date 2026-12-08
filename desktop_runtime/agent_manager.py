@@ -59,7 +59,10 @@ class AgentManager:
             "codex": config_dir(self.home, self.env.get("CODEX_HOME"), ".codex", self.env) / "hooks.json",
             "antigravity": (self.home / ".gemini" / "config").resolve() / "hooks.json",
             "workbuddy": resolve_multi_env_dir(
-                self.home, self.env, ("WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"), ".workbuddy", config_dir,
+                self.home, self.env, ("WORKBUDDY_CONFIG_DIR",), ".workbuddy", config_dir,
+            ) / "settings.json",
+            "codebuddy": resolve_multi_env_dir(
+                self.home, self.env, ("CODEBUDDY_CONFIG_DIR",), ".codebuddy", config_dir,
             ) / "settings.json",
             "kimi_code": config_dir(self.home, self.env.get("KIMI_CODE_HOME"), ".kimi-code", self.env) / "config.toml",
             "zcode": config_dir(self.home, self.env.get("ZCODE_CONFIG_DIR"), ".zcode/cli", self.env) / "config.json",

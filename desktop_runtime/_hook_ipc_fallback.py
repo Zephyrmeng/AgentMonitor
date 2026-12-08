@@ -235,7 +235,7 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
 
 _RAW_ALLOWED_SOURCES = frozenset({
     "codex", "codex_cli", "codex_desktop", "claude", "claude_code", "antigravity",
-    "workbuddy", "kimi", "kimi_code", "zcode", "qwen", "qwen_code", "qcode",
+    "workbuddy", "codebuddy", "cbc", "kimi", "kimi_code", "zcode", "qwen", "qwen_code", "qcode",
     "qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn",
     "dsh", "deepseek", "deepseek_harness", "deepseek-harness",
 })

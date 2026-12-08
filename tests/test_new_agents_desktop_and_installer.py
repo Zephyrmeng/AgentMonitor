@@ -205,7 +205,7 @@ def test_workbuddy_zcode_qwen_code_lifecycle_and_policies(tmp_path, isolated_env
     )
     all_agents = mgr.detect_all()
     assert [a["id"] for a in all_agents] == [
-        "claude", "codex", "antigravity", "workbuddy", "kimi_code",
+        "claude", "codex", "antigravity", "workbuddy", "codebuddy", "kimi_code",
         "zcode", "qwen_code", "qoder", "deepseek_harness",
     ]
 

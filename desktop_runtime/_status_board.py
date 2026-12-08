@@ -22,6 +22,7 @@ ALL_QUOTA_BRANDS: tuple[tuple[str, str, str], ...] = (
     ("codex", "codex_cli", "Codex"),
     ("claude", "claude_code", "Claude Code"),
     ("workbuddy", "workbuddy", "WorkBuddy"),
+    ("codebuddy", "codebuddy", "CodeBuddy CLI"),
     ("kimi_code", "kimi_code", "Kimi Code"),
     ("zcode", "zcode", "ZCode"),
     ("qwen_code", "qwen_code", "Qwen Code"),
@@ -31,7 +32,7 @@ ALL_QUOTA_BRANDS: tuple[tuple[str, str, str], ...] = (
 _SOURCE_LABELS = {
     "antigravity": "Antigravity", "codex": "Codex", "codex_cli": "Codex CLI",
     "codex_desktop": "Codex Desktop", "claude": "Claude Code", "claude_code": "Claude Code",
-    "workbuddy": "WorkBuddy", "kimi_code": "Kimi Code", "zcode": "ZCode",
+    "workbuddy": "WorkBuddy", "codebuddy": "CodeBuddy CLI", "kimi_code": "Kimi Code", "zcode": "ZCode",
     "qwen_code": "Qwen Code", "qoder": "Qoder", "deepseek_harness": "DeepSeek Harness",
 }
 _STATE_LABELS = {
@@ -52,6 +53,38 @@ _FAILURE_ZH = {
     "max_turns": "达到轮次上限", "api_error": "上游接口异常", "context_overflow": "上下文超出上限",
     "interrupted": "执行已中断", "unknown": "运行发生异常",
 }
+FAILED_RETENTION_SECONDS = 86400
+
+
+def _parse_utc(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _is_active_failed_run(run: dict, now_utc: datetime, dismissed: dict[str, str]) -> bool:
+    obs_raw = str(run.get("state_observed_at") or "").strip()
+    obs_dt = _parse_utc(obs_raw)
+    if obs_dt is not None and (now_utc - obs_dt).total_seconds() > FAILED_RETENTION_SECONDS:
+        return False
+    rid = str(run.get("run_id") or "")
+    wm_raw = dismissed.get(rid)
+    if isinstance(wm_raw, str) and wm_raw:
+        wm_dt = _parse_utc(wm_raw)
+        if obs_dt is not None and wm_dt is not None:
+            return obs_dt > wm_dt
+        if wm_raw >= obs_raw:
+            return False
+    return True
 
 
 def _fmt_tokens(count: int) -> str:
@@ -380,8 +413,16 @@ def project_quota_items(usage_summary: dict | None) -> list[dict]:
     return [item for _, item in ranked]
 
 
-def build_board_summary(core, mirror: BoardMirror) -> dict:
+def build_board_summary(core, mirror: BoardMirror, *, now: datetime | None = None) -> dict:
+    now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    settings = getattr(core, "settings", None)
+    raw_dismissed = settings.get("dismissed_failed_runs") if isinstance(settings, dict) else None
+    dismissed = {
+        str(key): value for key, value in raw_dismissed.items()
+        if isinstance(key, str) and isinstance(value, str)
+    } if isinstance(raw_dismissed, dict) else {}
     snapshot = mirror.resolve_snapshot(core)
+
     usage = mirror.resolve_usage_summary(core, snapshot)
     listen_endpoint = mirror.resolve_listen_endpoint(core)
 
@@ -400,7 +441,11 @@ def build_board_summary(core, mirror: BoardMirror) -> dict:
                 task_titles[(pid, str(t["task_id"]))] = _clean_text(t["task_title"], 72)
 
     pending_runs = [r for r in runs if isinstance(r, dict) and r.get("work_state") in ("approval_requested", "awaiting_reply")]
-    failed_runs = [r for r in runs if isinstance(r, dict) and r.get("work_state") == "failed"]
+    failed_runs = [
+        r for r in runs
+        if isinstance(r, dict) and r.get("work_state") == "failed"
+        and _is_active_failed_run(r, now_utc, dismissed)
+    ]
     running_runs = [r for r in runs if isinstance(r, dict) and r.get("work_state") == "running"]
 
     ordered_pending = sorted(

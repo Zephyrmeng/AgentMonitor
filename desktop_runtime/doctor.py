@@ -235,7 +235,7 @@ def _check_hooks_group(root: Path, mgr: AgentManager) -> list[dict]:
     log_chk = (_chk("hooks_delivery_log", "Hooks", "WARN", "hooks_delivery_errors", "Hook Delivery Log (24h)", f"{len(errs)} error(s) in last 24h ({top}).")
                if errs else _chk("hooks_delivery_log", "Hooks", "PASS", "hooks_delivery_clean", "Hook Delivery Log (24h)", "Zero hook delivery errors in last 24h."))
     ext_perm, dup_agents = [], []
-    for aid in ("claude", "workbuddy", "qwen_code", "qoder"):
+    for aid in ("claude", "workbuddy", "codebuddy", "qwen_code", "qoder"):
         hooks = (_read_small_json(mgr.paths[aid]) or {}).get("hooks")
         for ev_name, gl in (hooks.items() if isinstance(hooks, dict) else ()):
             am_n = 0

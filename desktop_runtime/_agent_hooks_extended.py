@@ -215,6 +215,24 @@ def detect_cli_or_data_dir(
         return bool(path.with_name("config.toml").exists() or shutil.which("codex", path=search_path))
     if agent == "workbuddy":
         return path.parent.is_dir()
+    if agent == "codebuddy":
+        if path.parent.is_dir():
+            return True
+        candidates = [
+            *(Path(p) for p in (shutil.which("codebuddy", path=search_path), shutil.which("cbc", path=search_path)) if p),
+            home / ".local/bin/codebuddy",
+        ]
+        for cand in candidates:
+            try:
+                if (
+                    cand.is_file()
+                    and "WorkBuddy.app" not in str(cand)
+                    and "WorkBuddy.app" not in str(cand.resolve())
+                ):
+                    return True
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return False
     if agent == "kimi_code":
         return bool(path.parent.is_dir() or shutil.which("kimi", path=search_path))
     if agent == "zcode":

@@ -23,7 +23,8 @@ AGENT_BINARY_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "claude": (("AGENT_MONITOR_CLAUDE_BIN", "CLAUDE_BIN"), ("claude",)),
     "codex": (("AGENT_MONITOR_CODEX_BIN", "CODEX_BIN"), ("codex",)),
     "antigravity": (("AGENT_MONITOR_AGY_BIN", "AGY_BIN"), ("agy", "antigravity")),
-    "workbuddy": (("AGENT_MONITOR_WORKBUDDY_BIN",), ("workbuddy", "codebuddy")),
+    "workbuddy": (("AGENT_MONITOR_WORKBUDDY_BIN",), ("workbuddy",)),
+    "codebuddy": (("AGENT_MONITOR_CODEBUDDY_BIN", "CODEBUDDY_BIN"), ("codebuddy", "cbc")),
     "kimi_code": (("AGENT_MONITOR_KIMI_BIN", "KIMI_BIN"), ("kimi", "kimi-code")),
     "zcode": (("AGENT_MONITOR_ZCODE_BIN",), ("zcode", "zcode-cli")),
     "qwen_code": (("AGENT_MONITOR_QWEN_BIN",), ("qwen", "qwen-code")),
@@ -173,7 +174,17 @@ def unwrap_windows_shim(shim_path: Path) -> tuple[Path, bool]:
     return Path(node_matches[0]), False
 
 
-def _is_healthy_candidate(cand: Path, platform: str) -> bool:
+def _is_forbidden_codebuddy_path(cand: Path) -> bool:
+    """Reject CodeBuddy candidates that live inside a WorkBuddy.app bundle (separate products)."""
+    try:
+        return "WorkBuddy.app" in str(cand) or "WorkBuddy.app" in str(cand.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _is_healthy_candidate(cand: Path, platform: str, *, agent: str = "") -> bool:
+    if agent == "codebuddy" and _is_forbidden_codebuddy_path(cand):
+        return False
     try:
         if not cand.is_file():
             return False
@@ -187,7 +198,9 @@ def _is_healthy_candidate(cand: Path, platform: str) -> bool:
         return False
 
 
-def _search_in_path_str(binaries: tuple[str, ...], path_str: str, platform: str) -> tuple[str | None, str | None, bool]:
+def _search_in_path_str(
+    binaries: tuple[str, ...], path_str: str, platform: str, *, agent: str = "",
+) -> tuple[str | None, str | None, bool]:
     if not path_str:
         return None, None, False
     saw_broken_shim = False
@@ -202,7 +215,7 @@ def _search_in_path_str(binaries: tuple[str, ...], path_str: str, platform: str)
                 cand = base / (name if name.lower().endswith(ext) and ext else name + ext)
                 if not cand.exists():
                     continue
-                if _is_healthy_candidate(cand, platform):
+                if _is_healthy_candidate(cand, platform, agent=agent):
                     return str(cand), name, saw_broken_shim
                 if cand.suffix.lower() in (".cmd", ".bat"):
                     saw_broken_shim = True
@@ -287,14 +300,14 @@ def resolve_agent_binary(
         if not val:
             continue
         cand = Path(val).expanduser()
-        if _is_healthy_candidate(cand, plat):
+        if _is_healthy_candidate(cand, plat, agent=agent):
             attempts.append(ProbeAttempt("env_override", binaries[0], "succeeded", key))
             return BinaryResolution(agent, str(cand), "env_override", tuple(attempts))
         attempts.append(ProbeAttempt("env_override", binaries[0], "failed", f"{key}_invalid"))
 
     explicit_path = eff_env.get("PATH")
     if explicit_path is not None:
-        found, bin_name, broken = _search_in_path_str(binaries, explicit_path, plat)
+        found, bin_name, broken = _search_in_path_str(binaries, explicit_path, plat, agent=agent)
         if found and bin_name:
             attempts.append(ProbeAttempt("process_path", bin_name, "succeeded", "broken_shim_skipped" if broken else "ok"))
             return BinaryResolution(agent, found, "process_path", tuple(attempts))
@@ -308,7 +321,7 @@ def resolve_agent_binary(
     if use_login:
         login_path, err = capture_login_shell_path(env=eff_env)
         if login_path:
-            found, bin_name, broken = _search_in_path_str(binaries, login_path, plat)
+            found, bin_name, broken = _search_in_path_str(binaries, login_path, plat, agent=agent)
             if found and bin_name:
                 attempts.append(ProbeAttempt("login_shell_path", bin_name, "succeeded", "ok"))
                 return BinaryResolution(agent, found, "login_shell_path", tuple(attempts))
@@ -319,7 +332,7 @@ def resolve_agent_binary(
     # Tier 3: Process os.environ PATH (if caller passed custom env without PATH)
     if explicit_path is None:
         proc_path = os.environ.get("PATH", "")
-        found, bin_name, broken = _search_in_path_str(binaries, proc_path, plat)
+        found, bin_name, broken = _search_in_path_str(binaries, proc_path, plat, agent=agent)
         if found and bin_name:
             attempts.append(ProbeAttempt("process_path", bin_name, "succeeded", "ok"))
             return BinaryResolution(agent, found, "process_path", tuple(attempts))
@@ -327,7 +340,7 @@ def resolve_agent_binary(
 
     # Tier 4: Well-known paths & App Bundles
     wk_path = os.pathsep.join(str(p) for p in _well_known_dirs(agent, base_home, eff_env, plat))
-    found, bin_name, broken = _search_in_path_str(binaries, wk_path, plat)
+    found, bin_name, broken = _search_in_path_str(binaries, wk_path, plat, agent=agent)
     if found and bin_name:
         attempts.append(ProbeAttempt("well_known", bin_name, "succeeded", "ok"))
         return BinaryResolution(agent, found, "well_known", tuple(attempts))
@@ -335,7 +348,7 @@ def resolve_agent_binary(
 
     # Tier 5: System default path
     sys_def = os.defpath or ("/usr/bin:/bin" if plat != "win32" else r"C:\Windows\System32")
-    found, bin_name, _ = _search_in_path_str(binaries, sys_def, plat)
+    found, bin_name, _ = _search_in_path_str(binaries, sys_def, plat, agent=agent)
     if found and bin_name:
         attempts.append(ProbeAttempt("system_default", bin_name, "succeeded", "ok"))
         return BinaryResolution(agent, found, "system_default", tuple(attempts))
