@@ -8,34 +8,34 @@ import json, math, os, stat, time
 from pathlib import Path
 from uuid import uuid4
 
-from collector.local_titles_dsh import (
-    DshProjectedSession, is_safe_dsh_session_id, parse_dsh_projcache_doc,
-    read_dsh_projcache_file, resolve_dsh_dir,
+from collector._dsh_projcache_signals import (
+    _ProjSignals,
+    classify_status_text as _classify_status_text,
+    extract_proj_signals as _extract_proj_signals,
+    load_archived_session_ids,
 )
-from collector.redactor import Redactor, alias, sanitize_display_text
-from collector.usage_probe_common import no_symlink_between, nonneg_int
+from collector.local_titles_dsh import (
+    is_safe_dsh_session_id,
+    read_dsh_projcache_file,
+    resolve_dsh_dir,
+)
+from collector.redactor import Redactor, alias
+from collector.usage_probe_common import no_symlink_between
 from shared.protocol import DISPLAY_FIELDS, validate_event
 
 DSH_SOURCE = "deepseek_harness"
-_ENDED_STATUSES = frozenset({"completed", "turn_ended", "ended", "finished", "done", "stopped"})
-_IDLE_STATUSES = frozenset({"idle", "waiting", "ready", "disposed"})
 _PRIME_CONTENT_LIMIT = 64
 _MAX_MAPPING_BYTES = 1048576
 _CORE_ID_KEYS = (
     "source", "project_id", "worktree_id", "task_id", "task_id_confirmed",
     "run_id", "parent_run_id", "session_id", "capabilities",
 )
-
-
-@dataclass
-class _ProjSignals:
-    projected: DshProjectedSession
-    seq: int | None
-    parent_sid: str | None
-    subagent_id: str | None
-    subagent_label: str | None
-    is_subagent: bool
-    explicit_terminal: str | None
+_TERMINAL_PHASE_MAP = {
+    "turn.ended": "ended",
+    "turn.failed": "failed",
+    "run.cancelled": "cancelled",
+    "run.idle": "idle",
+}
 
 
 @dataclass
@@ -52,6 +52,8 @@ class _TrackedSession:
     turn_seq: int = 0
     last_progress_at: float = 0.0
     identity_base: dict | None = None
+    open_turn_start_seq: int | None = None
+    pending_reply_req_id: str | None = None
 
 
 def _load_mapping_redactor(path: Path) -> Redactor | None:
@@ -88,53 +90,6 @@ def _load_mapping_redactor(path: Path) -> Redactor | None:
     except (UnicodeDecodeError, ValueError):
         return None
     return Redactor(cfg) if isinstance(cfg, dict) else None
-def _classify_status_text(raw: object) -> str | None:
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    low = raw.strip().lower()
-    return "turn.ended" if low in _ENDED_STATUSES else ("run.idle" if low in _IDLE_STATUSES else None)
-
-
-def _extract_proj_signals(sid: str, doc: dict, mtime: float) -> _ProjSignals:
-    proj = parse_dsh_projcache_doc(sid, doc, mtime=mtime)
-    identity = doc.get("identity") if isinstance(doc.get("identity"), dict) else {}
-    rows = doc.get("rows") if isinstance(doc.get("rows"), dict) else {}
-    m_cell = rows.get("sessionListMetadata")
-    meta = m_cell.get("val") if isinstance(m_cell, dict) and isinstance(m_cell.get("val"), dict) else {}
-
-    seqs = [
-        v for r in (doc.get("seq"), doc.get("lastSeq"), doc.get("watermark"), doc.get("eventCount"), identity.get("seq"))
-        if (v := nonneg_int(r)) is not None
-    ]
-    seqs.extend(v for c in rows.values() if isinstance(c, dict) and (v := nonneg_int(c.get("seq"))) is not None)
-    seq = max(seqs) if seqs else None
-
-    parent_sid = sub_id = sub_label = None
-    for src_d in (identity, meta, doc):
-        if parent_sid is None:
-            for k in ("parentSessionId", "parent_session_id", "parentId"):
-                cand = src_d.get(k)
-                if isinstance(cand, str) and is_safe_dsh_session_id(cand.strip()) and cand.strip() != sid:
-                    parent_sid = cand.strip()
-                    break
-        for k in ("agentId", "agent_id", "subagentId", "subagent_id"):
-            v = src_d.get(k)
-            if isinstance(v, str) and v.strip():
-                sub_id = sub_id or v.strip()
-        for k in ("agentType", "agent_type", "agentRole", "role"):
-            v = src_d.get(k)
-            if isinstance(v, str) and v.strip():
-                sub_label = sub_label or sanitize_display_text(v, max_len=80)
-    is_sub = bool(parent_sid or sub_id or identity.get("isSubagent") is True or doc.get("isSubagent") is True)
-
-    explicit_term = None
-    for rk in ("status", "turnState", "runState", "agentState", "lifecycle"):
-        cell = rows.get(rk)
-        if (explicit_term := _classify_status_text(cell.get("val") if isinstance(cell, dict) and "val" in cell else cell)):
-            break
-    if explicit_term is None:
-        explicit_term = _classify_status_text(meta.get("status")) or _classify_status_text(doc.get("status"))
-    return _ProjSignals(proj, seq, parent_sid, sub_id, sub_label, is_sub, explicit_term)
 
 
 class DshProjcachePoller:
@@ -146,15 +101,21 @@ class DshProjcachePoller:
     ):
         self.dsh_dir, self._explicit_redactor = dsh_dir, redactor
         self.mapping_path, self.state_dir = mapping_path, state_dir
-        self.idle_seconds = max(5.0, float(idle_seconds)) if isinstance(idle_seconds, (int, float)) and math.isfinite(idle_seconds) else 25.0
+        self.idle_seconds = (
+            max(5.0, float(idle_seconds))
+            if isinstance(idle_seconds, (int, float)) and math.isfinite(idle_seconds)
+            else 25.0
+        )
         self.producer_id, self.producer_epoch, self.clock = producer_id, uuid4().hex, clock
         self._seq, self._primed = 0, False
         self._tracked: dict[str, _TrackedSession] = {}
         self._cached_redactor: tuple[int | None, Redactor] | None = None
+        self._cached_archived: tuple[int, int, frozenset[str]] | None = None
 
     def reset_baseline(self) -> None:
         self._primed = False
         self._tracked.clear()
+        self._cached_archived = None
 
     def _resolve_redactor(self) -> Redactor:
         if self._explicit_redactor is not None:
@@ -207,7 +168,7 @@ class DshProjcachePoller:
     def _build_identity(self, sid: str, sig: _ProjSignals, redactor: Redactor) -> tuple[dict, str | None]:
         ident, proj_name = redactor.independent_with_project_name(DSH_SOURCE, sid, sig.projected.cwd)
         ident["capabilities"] = {"approval_wait": "unsupported", "parent_relation": "supported"}
-        if sig.parent_sid:
+        if sig.is_subagent and sig.parent_sid:
             ident["parent_run_id"] = redactor.independent(DSH_SOURCE, sig.parent_sid, sig.projected.cwd)["run_id"]
             if sig.subagent_id:
                 ident["run_id"] = alias("child", DSH_SOURCE, sig.parent_sid, sig.subagent_id)
@@ -220,15 +181,28 @@ class DshProjcachePoller:
             ident["run_title"] = eff_title
         return ident, eff_title
 
-    def _emit_to(self, out: list[dict], kind: str, ident_base: dict, turn_id: str, observed_iso: str, *, active: bool) -> None:
+    def _emit_to(
+        self,
+        out: list[dict],
+        kind: str,
+        ident_base: dict,
+        turn_id: str,
+        observed_iso: str,
+        *,
+        active: bool,
+        request_id: str | None = None,
+        failure_reason: str | None = None,
+    ) -> None:
         self._seq += 1
         payload = {k: ident_base[k] for k in _CORE_ID_KEYS}
-        payload.update(turn_id=turn_id, request_id=None)
+        payload.update(turn_id=turn_id, request_id=request_id)
         for dk in DISPLAY_FIELDS:
             if ident_base.get(dk) is not None:
                 payload[dk] = ident_base[dk]
         if active:
             payload["activity"] = "thinking"
+        if failure_reason is not None and kind in ("turn.failed", "run.failed", "stop_failure"):
+            payload["failure_reason"] = failure_reason
         ev = {
             "protocol_version": 1, "event_id": uuid4().hex, "producer_id": self.producer_id,
             "producer_epoch": self.producer_epoch, "seq": self._seq, "observed_at": observed_iso,
@@ -240,6 +214,28 @@ class DshProjcachePoller:
         except Exception:
             return
 
+    def _sync_reply_wait(
+        self, events: list[dict], tr: _TrackedSession, sig: _ProjSignals, ident: dict, tid: str, obs_iso: str,
+    ) -> bool:
+        """Emit reply.requested / reply.received edges within an open turn; return True if emitted."""
+        emitted = False
+        if sig.awaiting_reply:
+            req_id = sig.reply_request_id or alias("request", tid, "uq")
+            if tr.phase == "awaiting_reply" and tr.pending_reply_req_id == req_id:
+                return False
+            if tr.pending_reply_req_id is not None and tr.pending_reply_req_id != req_id:
+                self._emit_to(events, "reply.received", ident, tid, obs_iso, active=True, request_id=tr.pending_reply_req_id)
+            self._emit_to(events, "reply.requested", ident, tid, obs_iso, active=False, request_id=req_id)
+            tr.pending_reply_req_id = req_id
+            tr.phase = "awaiting_reply"
+            emitted = True
+        elif tr.phase == "awaiting_reply" or tr.pending_reply_req_id is not None:
+            self._emit_to(events, "reply.received", ident, tid, obs_iso, active=True, request_id=tr.pending_reply_req_id)
+            tr.pending_reply_req_id = None
+            tr.phase = "running"
+            emitted = True
+        return emitted
+
     def poll(self, *, now: float | None = None, active_hook_sessions: Iterable[str] = ()) -> list[dict]:
         """Scan `session_projcache` incrementally and emit redacted V1 events without touching disk."""
         try:
@@ -247,17 +243,26 @@ class DshProjcachePoller:
             obs_iso = datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
             hook_set = {s.strip() for s in (active_hook_sessions or ()) if isinstance(s, str) and s.strip()}
             scanned = self._scan_session_entries()
+            archived_sids: frozenset[str] = frozenset()
+            if scanned is not None:
+                archived_sids, self._cached_archived = load_archived_session_ids(scanned[0], self._cached_archived)
 
             if not self._primed:
                 self._primed = True
                 if scanned is not None:
                     base_res, entries = scanned
-                    for idx, (mt_ns, fsize, sid, fpath) in enumerate(entries):
+                    primed_reads = 0
+                    for mt_ns, fsize, sid, fpath in entries:
+                        if sid in archived_sids:
+                            self._tracked[sid] = _TrackedSession(mtime_ns=mt_ns, file_size=fsize, phase="archived", last_progress_at=now_ts)
+                            continue
                         tr = _TrackedSession(mtime_ns=mt_ns, file_size=fsize, phase="baseline", last_progress_at=now_ts)
-                        if idx < _PRIME_CONTENT_LIMIT and (loaded := read_dsh_projcache_file(fpath, base_resolved=base_res)):
+                        if primed_reads < _PRIME_CONTENT_LIMIT and (loaded := read_dsh_projcache_file(fpath, base_resolved=base_res)):
+                            primed_reads += 1
                             sig = _extract_proj_signals(sid, loaded[0], loaded[1])
                             tr.fingerprinted, tr.seq, tr.last_prompt_at_ms = True, sig.seq, sig.projected.last_prompt_at_ms
                             tr.token_totals, tr.title = sig.projected.token_totals, sig.projected.title
+                            tr.open_turn_start_seq = sig.open_turn_start_seq
                         self._tracked[sid] = tr
                 return []
 
@@ -270,11 +275,25 @@ class DshProjcachePoller:
                 for mt_ns, fsize, sid, fpath in entries:
                     seen_sids.add(sid)
                     tr = self._tracked.get(sid)
+                    if sid in archived_sids:
+                        if tr is not None and tr.phase in ("running", "awaiting_reply"):
+                            if tr.identity_base is not None:
+                                tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                                self._emit_to(
+                                    events, "turn.ended", tr.identity_base, tid, obs_iso,
+                                    active=False, request_id=tr.pending_reply_req_id,
+                                )
+                            tr.pending_reply_req_id = None
+                        if tr is None:
+                            self._tracked[sid] = _TrackedSession(mtime_ns=mt_ns, file_size=fsize, phase="archived", last_progress_at=now_ts)
+                        else:
+                            tr.mtime_ns, tr.file_size, tr.phase = mt_ns, fsize, "archived"
+                        continue
                     if sid in hook_set or alias("session", sid) in hook_set:
                         if tr is None:
                             self._tracked[sid] = _TrackedSession(mtime_ns=mt_ns, file_size=fsize, phase="hook_managed", last_progress_at=now_ts)
                         else:
-                            tr.mtime_ns, tr.file_size, tr.phase = mt_ns, fsize, "hook_managed"
+                            tr.mtime_ns, tr.file_size, tr.phase, tr.pending_reply_req_id = mt_ns, fsize, "hook_managed", None
                         continue
                     if tr is not None and mt_ns == tr.mtime_ns and fsize == tr.file_size:
                         continue
@@ -282,9 +301,21 @@ class DshProjcachePoller:
                         continue
                     sig = _extract_proj_signals(sid, loaded[0], loaded[1])
                     p = sig.projected
-                    if tr is None and p.is_seeded and sig.seq in (None, 0) and p.last_prompt_at_ms is None and p.token_totals is None:
+                    is_empty_new = (
+                        tr is None
+                        and sig.turn_open is not True
+                        and not sig.awaiting_reply
+                        and p.last_prompt_at_ms is None
+                        and p.token_totals is None
+                        and (
+                            (p.is_seeded and sig.seq in (None, 0))
+                            or (sig.explicit_terminal == "run.idle" and sig.last_turn_end_kind is None)
+                        )
+                    )
+                    if is_empty_new:
                         self._tracked[sid] = _TrackedSession(
-                            mtime_ns=mt_ns, file_size=fsize, fingerprinted=True, seq=sig.seq, phase="baseline", last_progress_at=now_ts,
+                            mtime_ns=mt_ns, file_size=fsize, fingerprinted=True, seq=sig.seq,
+                            phase="baseline", last_progress_at=now_ts, open_turn_start_seq=sig.open_turn_start_seq,
                         )
                         continue
                     is_new = tr is None
@@ -292,54 +323,92 @@ class DshProjcachePoller:
                         tr = _TrackedSession(mtime_ns=mt_ns, file_size=fsize, fingerprinted=True, phase="baseline", last_progress_at=now_ts)
                         self._tracked[sid] = tr
 
-                    prompt_adv = p.last_prompt_at_ms is not None and (tr.last_prompt_at_ms is None or float(p.last_prompt_at_ms) > float(tr.last_prompt_at_ms))
+                    prompt_adv = p.last_prompt_at_ms is not None and (
+                        tr.last_prompt_at_ms is None or float(p.last_prompt_at_ms) > float(tr.last_prompt_at_ms)
+                    )
+                    open_seq_adv = (
+                        sig.open_turn_start_seq is not None
+                        and tr.open_turn_start_seq is not None
+                        and sig.open_turn_start_seq > tr.open_turn_start_seq
+                    )
                     seq_adv = sig.seq is not None and (tr.seq is None or sig.seq > tr.seq)
                     tok_adv = p.token_totals is not None and p.token_totals != tr.token_totals
-                    progressed = is_new or prompt_adv or seq_adv or tok_adv or (not tr.fingerprinted)
+                    progressed = is_new or prompt_adv or open_seq_adv or seq_adv or tok_adv or (not tr.fingerprinted)
                     ident, eff_title = self._build_identity(sid, sig, redactor)
                     title_changed = bool(eff_title and eff_title != tr.title)
                     tr.mtime_ns, tr.file_size, tr.fingerprinted = mt_ns, fsize, True
-                    tr.seq, tr.last_prompt_at_ms, tr.token_totals, tr.identity_base = sig.seq, p.last_prompt_at_ms, p.token_totals, ident
+                    tr.seq, tr.last_prompt_at_ms, tr.token_totals, tr.identity_base = (
+                        sig.seq, p.last_prompt_at_ms, p.token_totals, ident,
+                    )
+                    if sig.open_turn_start_seq is not None or sig.turn_open is False:
+                        tr.open_turn_start_seq = sig.open_turn_start_seq
                     if eff_title:
                         tr.title = eff_title
 
                     if sig.explicit_terminal is not None:
+                        term_kind = sig.explicit_terminal
+                        fail_rsn = sig.failure_reason if term_kind == "turn.failed" else None
                         if not tr.ever_started and is_new:
                             tr.ever_started, tr.turn_seq = True, 1
                             tid = alias("turn", sid, "1")
-                            for knd, act in (("run.started", False), ("turn.started", True), (sig.explicit_terminal, False)):
-                                self._emit_to(events, knd, ident, tid, obs_iso, active=act)
-                        elif tr.phase == "running":
-                            self._emit_to(events, sig.explicit_terminal, ident, alias("turn", sid, str(max(1, tr.turn_seq))), obs_iso, active=False)
-                        tr.phase = "ended" if sig.explicit_terminal == "turn.ended" else "idle"
+                            self._emit_to(events, "run.started", ident, tid, obs_iso, active=False)
+                            self._emit_to(events, "turn.started", ident, tid, obs_iso, active=True)
+                            self._emit_to(events, term_kind, ident, tid, obs_iso, active=False, failure_reason=fail_rsn)
+                        elif tr.phase in ("running", "awaiting_reply"):
+                            tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                            self._emit_to(
+                                events, term_kind, ident, tid, obs_iso,
+                                active=False, request_id=tr.pending_reply_req_id, failure_reason=fail_rsn,
+                            )
+                        tr.pending_reply_req_id = None
+                        tr.phase = _TERMINAL_PHASE_MAP.get(term_kind, "idle")
                         continue
-                    if not progressed:
-                        if tr.phase == "running" and title_changed:
-                            self._emit_to(events, "run.observed", ident, alias("turn", sid, str(max(1, tr.turn_seq))), obs_iso, active=True)
+
+                    active_signal = progressed or sig.turn_open is True or sig.awaiting_reply
+                    if not active_signal and tr.phase not in ("running", "awaiting_reply"):
                         continue
-                    tr.last_progress_at = now_ts
                     if not tr.ever_started:
                         tr.ever_started, tr.turn_seq, tr.phase = True, 1, "running"
+                        tr.last_progress_at = now_ts
                         tid = alias("turn", sid, "1")
                         self._emit_to(events, "run.started", ident, tid, obs_iso, active=False)
                         self._emit_to(events, "turn.started", ident, tid, obs_iso, active=True)
-                    elif tr.phase != "running" or prompt_adv:
+                        self._sync_reply_wait(events, tr, sig, ident, tid, obs_iso)
+                    elif tr.phase not in ("running", "awaiting_reply") or prompt_adv or open_seq_adv:
+                        if tr.pending_reply_req_id is not None:
+                            old_tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                            self._emit_to(events, "reply.received", ident, old_tid, obs_iso, active=True, request_id=tr.pending_reply_req_id)
+                            tr.pending_reply_req_id = None
                         tr.turn_seq += 1
                         tr.phase = "running"
-                        self._emit_to(events, "turn.started", ident, alias("turn", sid, str(tr.turn_seq)), obs_iso, active=True)
-                    elif title_changed:
-                        self._emit_to(events, "run.observed", ident, alias("turn", sid, str(max(1, tr.turn_seq))), obs_iso, active=True)
+                        tr.last_progress_at = now_ts
+                        tid = alias("turn", sid, str(tr.turn_seq))
+                        self._emit_to(events, "turn.started", ident, tid, obs_iso, active=True)
+                        self._sync_reply_wait(events, tr, sig, ident, tid, obs_iso)
+                    else:
+                        if progressed:
+                            tr.last_progress_at = now_ts
+                        tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                        wait_emitted = self._sync_reply_wait(events, tr, sig, ident, tid, obs_iso)
+                        if wait_emitted:
+                            tr.last_progress_at = now_ts
+                        elif title_changed:
+                            self._emit_to(events, "run.observed", ident, tid, obs_iso, active=(tr.phase == "running"))
 
             for sid, tr in list(self._tracked.items()):
-                if tr.phase != "running":
+                if tr.phase not in ("running", "awaiting_reply"):
                     continue
                 if sid in hook_set or alias("session", sid) in hook_set:
-                    tr.phase = "hook_managed"
-                elif sid not in seen_sids and scanned is not None:
-                    tr.phase = "ended"
+                    tr.phase, tr.pending_reply_req_id = "hook_managed", None
+                elif scanned is not None and (sid in archived_sids or sid not in seen_sids):
+                    tr.phase = "archived" if sid in archived_sids else "ended"
                     if tr.identity_base is not None:
-                        self._emit_to(events, "turn.ended", tr.identity_base, alias("turn", sid, str(max(1, tr.turn_seq))), obs_iso, active=False)
-                elif (now_ts - tr.last_progress_at) >= self.idle_seconds:
+                        self._emit_to(
+                            events, "turn.ended", tr.identity_base, alias("turn", sid, str(max(1, tr.turn_seq))),
+                            obs_iso, active=False, request_id=tr.pending_reply_req_id,
+                        )
+                    tr.pending_reply_req_id = None
+                elif tr.phase == "running" and (now_ts - tr.last_progress_at) >= self.idle_seconds:
                     tr.phase = "idle"
                     if tr.identity_base is not None:
                         self._emit_to(events, "run.idle", tr.identity_base, alias("turn", sid, str(max(1, tr.turn_seq))), obs_iso, active=False)

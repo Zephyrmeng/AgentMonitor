@@ -175,9 +175,9 @@ def parse_pairing_uri_any(uri: str, *, now=None) -> dict[str, object]:
     return _parse_remote_parameters(params)
 
 
-def build_lan_pairing_uri(device_id, name, host, port, fp, secret, exp, *, now=None) -> str:
+def build_lan_pairing_uri(device_id, name, host, port, fp, secret, exp, *, now=None, alt_endpoints=None) -> str:
     from desktop_runtime.pairing_uri import build_uri
-    return build_uri(device_id, name, host, port, fp, secret, exp, now=now)
+    return build_uri(device_id, name, host, port, fp, secret, exp, now=now, alt_endpoints=alt_endpoints)
 
 
 def _read_private_file(path: Path, *, label: str) -> str:

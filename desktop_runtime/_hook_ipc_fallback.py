@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-import http.client
 import json
 from pathlib import Path
 import re
@@ -14,6 +13,7 @@ from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
 from shared.protocol import run_identity, validate_event
 
+from ._route_config import loopback_http_request, read_route_config
 from .profiles import _read_json, read_runtime_state, routing_lock
 
 _MAX_INGEST_EVENTS = 32
@@ -72,17 +72,29 @@ def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
     return out
 
 
-def deliver_hook_via_ipc(record: dict, source: str, state_path: Path, *, timeout: float = 0.8) -> bool:
-    """Transform and redact a hook record in-memory, then POST to local DesktopCore IPC."""
-    state = read_runtime_state(state_path)
-    if not state.collection_enabled or not state.active_profile_id or not is_pid_alive(state.core_pid):
-        return False
+def _resolve_ipc_endpoint(state_path: Path, state, *, route_path: Path | None = None) -> tuple[int, str] | None:
+    if route_path is not None:
+        rdoc = read_route_config(route_path)
+        if isinstance(rdoc, dict):
+            r_port, r_bearer = rdoc.get("ipc_port"), rdoc.get("ipc_bearer")
+            if type(r_port) is int and 1 <= r_port <= 65535 and isinstance(r_bearer, str) and r_bearer:
+                return r_port, r_bearer
+    cand_route = Path(state_path).with_name("route.json")
+    rdoc = read_route_config(cand_route)
+    if isinstance(rdoc, dict):
+        r_port, r_bearer = rdoc.get("ipc_port"), rdoc.get("ipc_bearer")
+        if (
+            type(r_port) is int and 1 <= r_port <= 65535
+            and isinstance(r_bearer, str) and r_bearer
+            and (not rdoc.get("pid") or rdoc.get("pid") == state.core_pid)
+        ):
+            return r_port, r_bearer
     ipc_path = Path(state_path).with_name("ipc-runtime.json")
     if not ipc_path.is_file():
-        return False
+        return None
     ipc = _read_json(ipc_path)
     if not isinstance(ipc, dict):
-        return False
+        return None
     port, bearer = ipc.get("port"), ipc.get("bearer")
     if (
         type(port) is not int or not (1 <= port <= 65535)
@@ -90,7 +102,21 @@ def deliver_hook_via_ipc(record: dict, source: str, state_path: Path, *, timeout
         or ipc.get("pid") != state.core_pid
         or ipc.get("launch_id") != state.launch_id
     ):
+        return None
+    return port, bearer
+
+
+def deliver_hook_via_ipc(
+    record: dict, source: str, state_path: Path, *, route_path: Path | None = None, timeout: float = 0.8,
+) -> bool:
+    """Transform and redact a hook record in-memory, then POST proxy-free to local DesktopCore IPC."""
+    state = read_runtime_state(state_path)
+    if not state.collection_enabled or not state.active_profile_id or not is_pid_alive(state.core_pid):
         return False
+    resolved_ipc = _resolve_ipc_endpoint(state_path, state, route_path=route_path)
+    if resolved_ipc is None:
+        return False
+    port, bearer = resolved_ipc
     mapping = _read_json(state.mapping_path)
     if not isinstance(mapping, dict):
         return False
@@ -114,23 +140,10 @@ def deliver_hook_via_ipc(record: dict, source: str, state_path: Path, *, timeout
     payload_bytes = json.dumps(
         {"events": events, "hook_sessions": changed_sessions}, separators=(",", ":"),
     ).encode("utf-8")
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        conn.request(
-            "POST",
-            "/ipc/v1/hooks/ingest",
-            body=payload_bytes,
-            headers={
-                "Host": f"127.0.0.1:{port}",
-                "Authorization": f"Bearer {bearer}",
-                "Content-Type": "application/json",
-            },
-        )
-        resp = conn.getresponse()
-        resp.read()
-        return 200 <= resp.status < 300
-    finally:
-        conn.close()
+    status, _ = loopback_http_request(
+        port, "POST", "/ipc/v1/hooks/ingest", bearer, payload_bytes, timeout=timeout,
+    )
+    return 200 <= status < 300
 
 
 def _validate_hook_session_entry(entry: object) -> tuple[str, str, str, int, str | None, str | None, str | None]:
@@ -218,3 +231,58 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     if accepted and hasattr(core, "_board_mirror") and core._board_mirror is not None:
         core._board_mirror.observe_batch(accepted)
     return {"accepted": len(accepted), "monitoring": True}
+
+
+_RAW_ALLOWED_SOURCES = frozenset({
+    "codex", "codex_cli", "codex_desktop", "claude", "claude_code", "antigravity",
+    "workbuddy", "kimi", "kimi_code", "zcode", "qwen", "qwen_code", "qcode",
+    "qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn",
+    "dsh", "deepseek", "deepseek_harness", "deepseek-harness",
+})
+
+
+def ingest_raw_hook_record(core, data: dict) -> dict:
+    """Redact and observe an in-process plugin record (e.g. `@agent-monitor/dsh-observer`) over loopback IPC."""
+    if not isinstance(data, dict):
+        raise ValueError("Invalid raw hook payload.")
+    source = data.get("source")
+    record = data.get("record")
+    if not isinstance(source, str) or source not in _RAW_ALLOWED_SOURCES or not isinstance(record, dict):
+        raise ValueError("Invalid raw hook source or record.")
+
+    controller = getattr(core, "controller", None)
+    if not core.monitoring or controller is None or not controller.state.collection_enabled:
+        return {"accepted": 0, "monitoring": False}
+
+    new_events: list[dict] = []
+    with routing_lock(controller.state_path, timeout=0.5):
+        st = controller.state
+        if not st.collection_enabled or not st.active_profile_id:
+            return {"accepted": 0, "monitoring": False}
+        mapping = _read_json(st.mapping_path)
+        if not isinstance(mapping, dict):
+            return {"accepted": 0, "monitoring": False}
+        redactor = Redactor(mapping)
+        capacity = redactor.config.get("max_queue_size", 4096)
+        outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
+        outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
+            max_row = queue.db.execute("SELECT COALESCE(MAX(position), 0) FROM queue").fetchone()
+            prev_max = int(max_row[0]) if max_row else 0
+            observe_record(record, source, redactor, queue)
+            rows = queue.db.execute(
+                "SELECT body FROM queue WHERE position > ? ORDER BY position", (prev_max,),
+            ).fetchall()
+            for (body,) in rows:
+                try:
+                    new_events.append(json.loads(body))
+                except ValueError:
+                    continue
+            try:
+                queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.Error:
+                pass
+
+    if new_events and hasattr(core, "_board_mirror") and core._board_mirror is not None:
+        core._board_mirror.observe_batch(new_events)
+    return {"accepted": len(new_events), "monitoring": True}

@@ -120,6 +120,11 @@ def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coales
         await app.state.relay.health()
         return JSONResponse({"status": "ok", "read_only": True}, headers=_PRIVATE)
 
+    @app.get("/api/v1/lan/ping")
+    async def lan_ping():
+        bound_id = app.state.lan.pairings.device_id or getattr(app.state, "bound_device_id", None)
+        return JSONResponse({"ok": True, "device_id": bound_id}, headers=_PRIVATE)
+
     @app.post("/api/v1/pair/redeem")
     async def redeem(request: Request):
         pairings = app.state.lan.pairings
@@ -168,7 +173,7 @@ def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coales
     return app
 
 
-def bind_listener(host, port=8765):
+def bind_listener(host, port=8765, *, allow_fallback=True):
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     listener = socket.socket(family, socket.SOCK_STREAM)
     try:
@@ -185,7 +190,7 @@ def bind_listener(host, port=8765):
             address_in_use = exc.errno in (errno.EADDRINUSE, 10048) or (
                 hasattr(socket, "SO_EXCLUSIVEADDRUSE") and getattr(exc, "winerror", None) == 10013
             )
-            if port != 8765 or not address_in_use:
+            if not allow_fallback or port != 8765 or not address_in_use:
                 raise
             listener.bind((host, 0))
         listener.listen(socket.SOMAXCONN)
@@ -216,6 +221,7 @@ class LanServer:
         self.alias, self.advertise = alias, advertise
         self.port = None
         self.bound_host = None
+        self.extra_bound_hosts = ()
         self._server = self._task = self._advertiser = self._identity_lease = None
         self._lifecycle = asyncio.Lock()
         self.discovery_error = None
@@ -265,14 +271,34 @@ class LanServer:
         server = _EmbeddedServer(config)
         listener = bind_listener(host, self.preferred_port)
         port = listener.getsockname()[1]
+        sockets = [listener]
+        extra_hosts = []
+        is_loopback = False
+        try:
+            is_loopback = ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+        except ValueError:
+            is_loopback = host.lower() == "localhost"
+        if not is_loopback:
+            from ._tailscale import list_physical_rfc1918_ips, list_tailscale_interface_ips
+            cand_ips = list_tailscale_interface_ips() + (list_physical_rfc1918_ips() if self.host is None else [])
+            for extra_ip in cand_ips:
+                if extra_ip == host or extra_ip in extra_hosts:
+                    continue
+                try:
+                    extra_sock = bind_listener(extra_ip, port, allow_fallback=False)
+                    sockets.append(extra_sock)
+                    extra_hosts.append(extra_ip)
+                except OSError:
+                    continue
 
         async def serve():
             try:
-                await server.serve(sockets=[listener])
+                await server.serve(sockets=sockets)
             except SystemExit as exc:
                 raise RuntimeError("LAN listener startup failed") from exc
             finally:
-                listener.close()
+                for sock in sockets:
+                    sock.close()
 
         self._server = server
         self._task = asyncio.create_task(serve())
@@ -284,7 +310,7 @@ class LanServer:
             if time.monotonic() >= deadline:
                 raise TimeoutError("LAN listener startup timed out")
             await asyncio.sleep(0.01)
-        self.bound_host, self.port = host, port
+        self.bound_host, self.port, self.extra_bound_hosts = host, port, tuple(extra_hosts)
         if self.advertise:
             from .mdns import LanAdvertiser
             try:
@@ -308,6 +334,7 @@ class LanServer:
                     await task
         finally:
             self._advertiser = self._server = self.port = self.bound_host = None
+            self.extra_bound_hosts = ()
             if self._identity_lease is not None:
                 self._identity_lease.release()
                 self._identity_lease = None

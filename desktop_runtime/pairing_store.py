@@ -63,7 +63,8 @@ class PairingStore:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS paired_phones (
                     phone_id TEXT PRIMARY KEY, device_name TEXT NOT NULL, token_hash BLOB UNIQUE,
-                    created_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER
+                    created_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER,
+                    scope TEXT NOT NULL DEFAULT 'read_only'
                 );
                 CREATE TABLE IF NOT EXISTS pairing_offers (
                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -72,6 +73,9 @@ class PairingStore:
                 CREATE TABLE IF NOT EXISTS pairing_attempts (peer TEXT NOT NULL, seen REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS pairing_attempts_time ON pairing_attempts(seen);
             """)
+            cols = {row[1] for row in db.execute("PRAGMA table_info(paired_phones)").fetchall()}
+            if "scope" not in cols:
+                db.execute("ALTER TABLE paired_phones ADD COLUMN scope TEXT NOT NULL DEFAULT 'read_only'")
 
     def _connect(self):
         return sqlite3.connect(self.path, isolation_level=None, timeout=2)
@@ -150,8 +154,12 @@ class PairingStore:
                 raise PairingForbidden("Pairing offer unavailable")
             credential = ViewerCredential(str(uuid4()), "amv_" + base64url(secrets.token_bytes(32)))
             db.execute("DELETE FROM pairing_offers")
-            db.execute("INSERT INTO paired_phones VALUES (?, ?, ?, ?, NULL, NULL)",
-                       (credential.phone_id, device_name, _digest(credential.viewer_token), now))
+            db.execute(
+                "INSERT INTO paired_phones"
+                "(phone_id, device_name, token_hash, created_at, last_seen_at, revoked_at, scope) "
+                "VALUES (?, ?, ?, ?, NULL, NULL, 'read_only')",
+                (credential.phone_id, device_name, _digest(credential.viewer_token), now),
+            )
         return credential
 
     def authenticate_viewer(self, token):
@@ -170,7 +178,7 @@ class PairingStore:
         with closing(self._connect()) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute("""
-                SELECT phone_id, device_name, created_at, last_seen_at, revoked_at FROM paired_phones
+                SELECT phone_id, device_name, created_at, last_seen_at, revoked_at, scope FROM paired_phones
                 ORDER BY created_at, phone_id
             """)]
 

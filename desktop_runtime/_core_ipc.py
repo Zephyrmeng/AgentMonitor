@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from ._hook_ipc_fallback import ingest_sandbox_hook_payload
+from ._hook_ipc_fallback import ingest_raw_hook_record, ingest_sandbox_hook_payload
 from .diagnostics import check_github_updates, export_sanitized_bundle
 from .pairing_uri import valid_name
 from .profiles import _json_object
@@ -28,7 +28,7 @@ _SETTINGS_FIELDS = {
     "online_quota_enabled": bool, "online_quota_sources": list,
     "online_quota_interval_s": int, "claude_statusline_bridge_enabled": bool,
     "kimi_quota_api_key": str, "clear_kimi_quota_api_key": bool,
-    "onboarding_collapsed": bool,
+    "onboarding_collapsed": bool, "initial_onboarding_done": bool,
 }
 
 
@@ -126,6 +126,14 @@ def create_ipc_app(core, port, bearer):
     async def agents():
         return {"agents": await locked(core.list_agents)}
 
+    @app.post(path + "/agents/enable-all")
+    async def enable_all():
+        return await locked(core.enable_all_agents)
+
+    @app.get(path + "/agents/health")
+    async def agents_health():
+        return await locked(core.hook_health)
+
     @app.post(path + "/agents/{agent_id}/{action}")
     async def agent_action(agent_id: str, action: str):
         if action not in ("enable", "check", "repair", "disable"):
@@ -191,13 +199,25 @@ def create_ipc_app(core, port, bearer):
             raise ValueError("Invalid desktop settings.")
         return await locked(core.update_settings, data)
 
+    @app.get(path + "/doctor")
+    async def doctor(verbose: bool = False):
+        return await locked(core.doctor, verbose=bool(verbose))
+
+    @app.post(path + "/doctor/probe")
+    async def doctor_probe():
+        return await locked(core.doctor_probe)
+
+    @app.get(path + "/diagnostics/summary")
+    async def diagnostics_summary():
+        return await locked(core.diagnostics_summary)
+
     @app.post(path + "/diagnostics/export")
     async def export():
         def write():
             directory = core.data_dir / "diagnostics"
             directory.mkdir(mode=0o700, exist_ok=True)
             name = datetime.now(timezone.utc).strftime("agent-monitor-%Y%m%dT%H%M%S.%fZ.zip")
-            exported = export_sanitized_bundle(core.data_dir, directory / name, core.status())
+            exported = export_sanitized_bundle(core.data_dir, directory / name, core.status(), core=core)
             return {"path": str(exported), "redacted": True}
         return await locked(write)
 
@@ -238,5 +258,10 @@ def create_ipc_app(core, port, bearer):
     async def hooks_ingest(request: Request):
         data = await _body(request, {"events": list}, {"hook_sessions": list}, max_bytes=64 * 1024)
         return await locked(ingest_sandbox_hook_payload, core, data)
+
+    @app.post(path + "/hooks/raw")
+    async def hooks_raw(request: Request):
+        data = await _body(request, {"source": str, "record": dict}, max_bytes=64 * 1024)
+        return await locked(ingest_raw_hook_record, core, data)
 
     return app

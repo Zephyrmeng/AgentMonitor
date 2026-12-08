@@ -4,40 +4,22 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ._agent_dsh_profiles import (
-    DshBridgeScan,
-    clean_legacy_root_cordis_patch,
-    format_dsh_connected_guidance,
-    scan_dsh_profiles,
-)
+from ._agent_dsh_discovery import inspect_dsh_observer_cordis_patch
+from ._agent_dsh_profiles import DshBridgeScan, clean_legacy_root_cordis_patch, format_dsh_connected_guidance, scan_dsh_profiles
 from ._agent_dsh_storage import (
-    DSH_PATCH_PLAN,
-    cleanup_all_dsh_hook_artifacts,
-    commit_profile_hooks,
-    digest_bytes,
-    run_dsh_installer_action,
+    DSH_PATCH_PLAN, cleanup_all_dsh_hook_artifacts, commit_observer_profiles,
+    commit_profile_hooks, digest_bytes, run_dsh_installer_action,
 )
 from ._agent_hooks_dsh import (
-    DSH_BRIDGE_INCOMPATIBLE_DETAIL,
-    DSH_BRIDGE_MISSING_DETAIL,
-    DSH_HOOKS_FILENAME,
-    DSH_HOOKS_UNOWNED_DETAIL,
-    DSH_PATCH_DUPLICATED_DETAIL,
-    DSH_PATCH_EDITED_DETAIL,
-    DSH_PATCH_FILENAME,
-    DSH_PATCH_UNOWNED_DETAIL,
-    DshHookError,
-    inspect_dsh_cordis_patch,
+    DSH_BRIDGE_INCOMPATIBLE_DETAIL, DSH_BRIDGE_MISSING_DETAIL, DSH_HOOKS_FILENAME,
+    DSH_HOOKS_UNOWNED_DETAIL, DSH_PATCH_DUPLICATED_DETAIL, DSH_PATCH_EDITED_DETAIL,
+    DSH_PATCH_FILENAME, DSH_PATCH_UNOWNED_DETAIL, DshHookError, inspect_dsh_cordis_patch,
 )
+from ._route_config import route_config_path
 
 __all__ = [
-    "DSH_HOOKS_FILENAME",
-    "DSH_PATCH_FILENAME",
-    "DSH_PATCH_PLAN",
-    "apply_dsh_agent",
-    "has_live_dsh_instance_hooks",
-    "run_dsh_installer_action",
-    "validate_dsh_ownership_record",
+    "DSH_HOOKS_FILENAME", "DSH_PATCH_FILENAME", "DSH_PATCH_PLAN", "apply_dsh_agent",
+    "has_live_dsh_instance_hooks", "run_dsh_installer_action", "validate_dsh_ownership_record",
 ]
 
 
@@ -86,6 +68,14 @@ def validate_dsh_ownership_record(patch_path: Path, hooks_path: Path, record: ob
         if dsh_home is not None and dsh_home != str(patch_path.parent):
             return "corrupt"
         return "valid_passive"
+    if mode == "dsh_observer":
+        patches, p_dir, r_path = record.get("managed_patches"), record.get("plugin_dir"), record.get("route_path")
+        if not (isinstance(p_dir, str) and p_dir and isinstance(r_path, str) and r_path and isinstance(patches, list) and patches):
+            return "corrupt"
+        if any(not isinstance(it, dict) or not isinstance(it.get("profile"), str) or not isinstance(it.get("patch_path"), str)
+               or Path(it["patch_path"]).name != DSH_PATCH_FILENAME for it in patches):
+            return "corrupt"
+        return "valid_dsh_observer"
 
     if record.get("hooks_path") != str(hooks_path):
         return "corrupt"
@@ -267,7 +257,12 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                 legacy_record=record if isinstance(record, dict) else None,
                 allow_tampered=has_live,
             )
-            if scan.compatible_profiles:
+            if scan.observer_profiles:
+                new_rec = commit_observer_profiles(
+                    mgr, journal, root_patch, hooks_path, scan.observer_profiles,
+                    record if isinstance(record, dict) else None, allow_tampered=True, force_manifest=True,
+                )
+            elif scan.compatible_profiles:
                 if not mgr._helper_ready():
                     raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
                 new_rec = commit_profile_hooks(
@@ -311,10 +306,10 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             legacy_v101_rec = record
             rec_state = "none"
 
-        owned = rec_state in ("valid_passive", "valid_profile_hooks")
+        owned = rec_state in ("valid_passive", "valid_profile_hooks", "valid_dsh_observer")
         if action == "disable":
             if owned and isinstance(record, dict):
-                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
+                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record, data_dir=mgr.data_dir)
                 mgr._write_manifest_only(journal, agent, None)
             else:
                 clean_legacy_root_cordis_patch(root_patch, hooks_path)
@@ -325,16 +320,28 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             return mgr._inactive(agent, installed)
 
         managed_prof_map: dict[str, dict] = {}
-        if rec_state == "valid_profile_hooks" and isinstance(record, dict):
+        if rec_state in ("valid_profile_hooks", "valid_dsh_observer") and isinstance(record, dict):
             for item in record["managed_patches"]:
                 managed_prof_map[item["profile"]] = item
+
+        obs_plugin_dir = mgr.data_dir / "managed-plugins" / "dsh-observer"
+        obs_route_file = route_config_path(mgr.data_dir)
+        for prof_name, prof_patch in scan.observer_profiles:
+            o_state, _ = inspect_dsh_observer_cordis_patch(read_raw_file(prof_patch), obs_plugin_dir, obs_route_file)
+            is_managed_obs = rec_state == "valid_dsh_observer" and prof_name in managed_prof_map
+            if o_state == "duplicated":
+                raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
+            if o_state == "tampered":
+                raise HookConflict(DSH_PATCH_EDITED_DETAIL if is_managed_obs else DSH_PATCH_UNOWNED_DETAIL)
+            if not is_managed_obs and o_state == "exact":
+                raise HookConflict(DSH_PATCH_UNOWNED_DETAIL)
 
         compat_map = dict(scan.compatible_profiles)
         incompat_map = dict(scan.incompatible_profiles)
 
         for prof_name, prof_patch in scan.compatible_profiles:
             p_state, _ = inspect_dsh_cordis_patch(read_raw_file(prof_patch), hooks_path)
-            is_managed_prof = prof_name in managed_prof_map
+            is_managed_prof = rec_state == "valid_profile_hooks" and prof_name in managed_prof_map
             if p_state == "duplicated":
                 raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
             if p_state == "tampered":
@@ -345,7 +352,20 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
         missing: list[str] = []
         drifted = False
         stale_bridge_err: str | None = None
-        if rec_state == "valid_profile_hooks" and isinstance(record, dict):
+        if rec_state == "valid_dsh_observer" and isinstance(record, dict):
+            if not (obs_plugin_dir / "index.mjs").is_file():
+                missing.append("dsh-observer/index.mjs")
+            if record.get("plugin_dir") != str(obs_plugin_dir) or record.get("route_path") != str(obs_route_file):
+                drifted = True
+            for prof_name, item in managed_prof_map.items():
+                o_st, _ = inspect_dsh_observer_cordis_patch(read_raw_file(Path(item["patch_path"])), obs_plugin_dir, obs_route_file)
+                if o_st == "duplicated":
+                    raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
+                if o_st == "tampered":
+                    raise HookConflict(DSH_PATCH_EDITED_DETAIL)
+                if o_st == "missing":
+                    missing.append(f"{prof_name}/{DSH_PATCH_FILENAME}")
+        elif rec_state == "valid_profile_hooks" and isinstance(record, dict):
             _, missing_hooks, upgradable_hooks = _inspect_hooks_file(
                 hooks_path, desired, owned=True, state_file=mgr.state_file, command=command,
                 recorded_slots=record.get("slots"),
@@ -365,7 +385,7 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                     stale_bridge_err = DSH_BRIDGE_INCOMPATIBLE_DETAIL
                 elif prof_name not in compat_map:
                     stale_bridge_err = stale_bridge_err or DSH_BRIDGE_MISSING_DETAIL
-        elif scan.compatible_profiles:
+        elif scan.compatible_profiles and not scan.observer_profiles:
             _inspect_hooks_file(
                 hooks_path, desired, owned=migrating_v101, state_file=mgr.state_file, command=command,
                 recorded_slots=legacy_v101_rec.get("slots") if legacy_v101_rec else None,
@@ -373,9 +393,11 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             )
 
         if action in ("enable", "repair"):
-            if scan.compatible_profiles and not mgr._helper_ready():
+            if scan.compatible_profiles and not scan.observer_profiles and not mgr._helper_ready():
                 raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
             clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=legacy_v101_rec)
+            if rec_state == "valid_dsh_observer" and action == "enable" and (missing or drifted):
+                return mgr._needs_repair(agent, installed, missing, upgrade=drifted)
             if rec_state == "valid_profile_hooks" and action == "enable" and (missing or drifted or stale_bridge_err):
                 if stale_bridge_err:
                     return mgr._status(
@@ -384,6 +406,15 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                         owned=True, repair=True,
                     )
                 return mgr._needs_repair(agent, installed, missing, upgrade=drifted and record["command"] == command)
+
+            if scan.observer_profiles:
+                obs_names = {n for n, _ in scan.observer_profiles}
+                if rec_state != "valid_dsh_observer" or missing or drifted or set(managed_prof_map.keys()) != obs_names:
+                    record = commit_observer_profiles(
+                        mgr, journal, root_patch, hooks_path, scan.observer_profiles,
+                        record if isinstance(record, dict) else None,
+                    )
+                return _finish_dsh_status(mgr, record, installed, scan)
 
             if scan.compatible_profiles:
                 if not mgr._helper_ready():
@@ -401,8 +432,8 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                     )
                 return _finish_dsh_status(mgr, record, installed, scan)
 
-            if (rec_state == "valid_profile_hooks" or migrating_v101) and isinstance(record, dict):
-                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
+            if (rec_state in ("valid_profile_hooks", "valid_dsh_observer") or migrating_v101) and isinstance(record, dict):
+                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record, data_dir=mgr.data_dir)
             elif has_live_dsh_instance_hooks(root_patch, mgr.state_file, command):
                 hooks_path.unlink(missing_ok=True)
             if rec_state != "valid_passive" or not isinstance(record, dict):
@@ -426,6 +457,11 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             return mgr._inactive(agent, installed)
 
         assert isinstance(record, dict)
+        if rec_state == "valid_dsh_observer":
+            if missing or drifted:
+                return mgr._needs_repair(agent, installed, missing, upgrade=drifted)
+            extra_obs = bool({n for n, _ in scan.observer_profiles} - set(managed_prof_map.keys()))
+            return _finish_dsh_status(mgr, record, installed, scan, can_repair=extra_obs)
         if rec_state == "valid_profile_hooks":
             if stale_bridge_err:
                 return mgr._status(
@@ -442,6 +478,6 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             extra_profiles = bool(set(compat_map.keys()) - set(managed_prof_map.keys()))
             return _finish_dsh_status(mgr, record, installed, scan, can_repair=extra_profiles)
 
-        return _finish_dsh_status(mgr, record, installed, scan, can_repair=bool(scan.compatible_profiles))
+        return _finish_dsh_status(mgr, record, installed, scan, can_repair=bool(scan.observer_profiles or scan.compatible_profiles))
     except DshHookError as exc:
         raise HookConflict(str(exc)) from exc

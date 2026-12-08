@@ -190,12 +190,25 @@ def normalize_codex_handler_for_hash(event: str, group: dict) -> dict:
     return declaration
 
 
-def detect_cli_or_data_dir(agent: str, path: Path, home: Path, env: dict[str, str]) -> bool:
+def detect_cli_or_data_dir(
+    agent: str, path: Path, home: Path, env: dict[str, str], *, platform: str = "test",
+) -> bool:
+    from platform_adapters._shell_path import resolve_agent_binary
+
     search_path = env.get("PATH", os.defpath)
+    resolved = resolve_agent_binary(agent, home=home, env=env, platform=platform)
+    if resolved.path:
+        return True
     if agent == "antigravity":
         if shutil.which("agy", path=search_path) or shutil.which("antigravity", path=search_path):
             return True
-        return any((home / rel).is_dir() for rel in (".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-ide"))
+        if any((home / rel).is_dir() for rel in (".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-ide")):
+            return True
+        if platform != "test":
+            from ._agent_antigravity_ops import probe_antigravity_desktop_daemons
+            if probe_antigravity_desktop_daemons(home).get("daemon_files_found", 0):
+                return True
+        return False
     if agent == "claude":
         return bool(shutil.which("claude", path=search_path) or (home / ".local/bin/claude").is_file())
     if agent == "codex":
@@ -218,12 +231,20 @@ def detect_cli_or_data_dir(agent: str, path: Path, home: Path, env: dict[str, st
             or shutil.which("qoder", path=search_path)
         )
     if agent == "deepseek_harness":
-        return bool(
+        if (
             path.parent.is_dir()
             or (home / ".dsh").is_dir()
+            or (home / ".dsh-beta").is_dir()
             or shutil.which("dsh", path=search_path)
             or shutil.which("deepseek-harness", path=search_path)
-        )
+        ):
+            return True
+        if platform != "test":
+            try:
+                from ._agent_dsh_discovery import discover_dsh_homes
+                return any(p.is_dir() for p in discover_dsh_homes(home, env, platform=platform))
+            except Exception:
+                return False
     return False
 
 

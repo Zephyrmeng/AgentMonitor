@@ -4,9 +4,7 @@ from contextlib import closing
 import os
 from pathlib import Path
 import secrets
-import socket
 import sys
-import unicodedata
 from uuid import uuid4
 
 import uvicorn
@@ -24,43 +22,22 @@ from ._core_remote import (
     build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile,
 )
 from ._core_status import inspect_activity
+from ._core_v12_ops import (
+    _default_display_name, _packaged_commands, build_core_offer_uri, core_diagnostics_summary,
+    core_enable_all_agents, core_hook_health, core_run_doctor, core_run_doctor_probe,
+    enrich_core_interfaces, enrich_core_status, make_guarded_remote_transport,
+)
 from ._quota_settings import (
     build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings,
 )
+from ._route_config import clear_route_ipc_credentials, write_route_config
 from ._status_board import BoardMirror, build_board_summary
 from .agent_manager import AgentManager
 from .diagnostics import VERSION
 from .identity import load_or_create_identity
 from .lan_server import LanServer, _EmbeddedServer, bind_listener, create_lan_app
 from .pairing_store import PairingStore
-from .pairing_uri import build_uri, valid_name
 from .profiles import Profile, ProfileController, _read_json, delivery_lock, profile_outbox_path
-
-
-def _default_display_name(*, platform=None, hostname=None) -> str:
-    plat = sys.platform if platform is None else platform
-    fallback = "My Mac" if plat == "darwin" else "AgentMonitor Host"
-    try:
-        raw = socket.gethostname() if hostname is None else hostname
-    except Exception:
-        return fallback
-    cleaned = "".join(
-        ch for ch in (raw or "") if unicodedata.category(ch) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
-    ).strip()
-    for suffix in (".localdomain", ".local", ".lan"):
-        if cleaned.lower().endswith(suffix):
-            cleaned = cleaned[: -len(suffix)].strip()
-            break
-    cleaned = cleaned[:40].strip()
-    return cleaned if cleaned and cleaned.lower() != "localhost" and valid_name(cleaned) else fallback
-
-
-def _packaged_commands():
-    executable = Path(sys.executable)
-    if not getattr(sys, "frozen", False):
-        return (str(executable), "-I", str(Path(__file__).with_name("_hook_script.py").resolve())), None
-    helper = executable.with_name("agent-monitor-hook.exe" if sys.platform == "win32" else "agent-monitor-hook")
-    return (str(helper),) if helper.is_file() else (str(executable), "--hook-helper"), executable
 
 
 class DesktopCore:
@@ -130,6 +107,11 @@ class DesktopCore:
                 "port": port, "bearer": bearer, "pid": os.getpid(),
                 "launch_id": self.controller.state.launch_id, "version": VERSION,
             }))
+            write_route_config(
+                self.data_dir, ipc_port=port, ipc_bearer=bearer,
+                state_path=self.controller.state_path, version=VERSION,
+                launch_id=self.controller.state.launch_id,
+            )
         except BaseException:
             try:
                 await self.close()
@@ -179,22 +161,7 @@ class DesktopCore:
                                    last_signal=lambda agent: self._signals.get(agent, (None, False)))
 
     def _guard_remote(self, endpoint, bearer):
-        post = self.remote_transport(endpoint, bearer)
-
-        def serialized(batch):
-            lock = delivery_lock(self.data_dir)
-            try:
-                lock.acquire()
-            except RuntimeError:
-                return 0
-            try:
-                status = post(batch)
-                if status == 200:
-                    self._board_mirror.observe_batch(batch)
-                return status
-            finally:
-                lock.release()
-        return serialized
+        return make_guarded_remote_transport(self, endpoint, bearer)
 
     async def _ingest_local(self, batch, *, drain_more=False):
         with delivery_lock(self.data_dir):
@@ -294,6 +261,10 @@ class DesktopCore:
                 self._server = self._serve_task = None
                 try:
                     self.runtime_path.unlink(missing_ok=True)
+                    if self.controller is not None:
+                        clear_route_ipc_credentials(
+                            self.data_dir, state_path=self.controller.state_path, version=VERSION,
+                        )
                 finally:
                     self.lock.release()
                     self._owns_lock = False
@@ -325,6 +296,21 @@ class DesktopCore:
         self._activity()
         return getattr(self.agents, action)(agent_id)
 
+    def enable_all_agents(self):
+        return core_enable_all_agents(self)
+
+    def hook_health(self):
+        return core_hook_health(self)
+
+    def doctor(self, *, verbose=False):
+        return core_run_doctor(self, verbose=verbose)
+
+    async def doctor_probe(self):
+        return core_run_doctor_probe(self)
+
+    def diagnostics_summary(self):
+        return core_diagnostics_summary(self)
+
     def status(self):
         recent = self._activity()
         detected = self.agents.detect_all()
@@ -335,7 +321,7 @@ class DesktopCore:
             error = "The LAN listener stopped. Restart monitoring."
         if self.lan.discovery_error and not error:
             error = self.lan.discovery_error
-        return {"monitoring": self.monitoring, "mode": self.selected.mode,
+        base = {"monitoring": self.monitoring, "mode": self.selected.mode,
                 "active_profile_id": self.selected.profile_id, "device_id": self.identity.device_id,
                 "display_name": self.display_name, "lan_running": self.lan_running,
                 "lan_host": self.lan.bound_host, "lan_port": self.lan.port, "lan_fp": self.identity.fp,
@@ -345,6 +331,7 @@ class DesktopCore:
                 "recent_events": recent, "last_error": error,
                 "board_summary": build_board_summary(self, self._board_mirror),
                 "core_pid": os.getpid(), "restart_count": self.settings["restart_count"], "version": VERSION}
+        return enrich_core_status(self, base, detected)
 
     def phones(self):
         if self.offer:
@@ -362,7 +349,7 @@ class DesktopCore:
         parameters = {"exp": offer.exp, "device_id": self.identity.device_id, "name": self.display_name,
                       "host": self.lan.bound_host, "port": self.lan.port, "fp": self.identity.fp}
         try:
-            uri = build_uri(**parameters, secret=offer.secret)
+            uri = build_core_offer_uri(self, parameters, offer.secret)
         except ValueError:
             self.cancel_offer()
             raise IPCError(409, "pairing_address", "This LAN address cannot be used for pairing.",
@@ -391,8 +378,9 @@ class DesktopCore:
         pref = network.select_preferred_interface(phys) or network.select_preferred_interface(all_items)
         items = [{"name": i.name, "ip": i.bind_host, "is_default": pref is not None and i == pref,
                   "is_virtual": i not in phys_set} for i in all_items]
-        return {"interfaces": items, "selected_ip": self.settings.get("selected_ip") or "",
-                "diagnostics": list(network.firewall_hints())}
+        base_ifaces = {"interfaces": items, "selected_ip": self.settings.get("selected_ip") or "",
+                       "diagnostics": list(network.firewall_hints())}
+        return enrich_core_interfaces(self, base_ifaces)
 
     async def set_interface(self, ip):
         if ip and ip not in {item["ip"] for item in self.interfaces()["interfaces"]}:
@@ -470,6 +458,7 @@ class DesktopCore:
             "autostart": self.autostart.is_enabled(), "theme": self.settings.get("theme", "system"),
             "display_name": self.display_name,
             "onboarding_collapsed": self.settings.get("onboarding_collapsed") is True,
+            "initial_onboarding_done": self.settings.get("initial_onboarding_done") is True,
             **build_public_quota_settings(self),
         }
 

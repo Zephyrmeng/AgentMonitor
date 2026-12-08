@@ -1,20 +1,17 @@
 """Detect all 9 local agents and edit only the hook groups registered by this installation."""
 from datetime import datetime, timezone
-import json
-import os
+import json, os, shutil, sys
 from pathlib import Path
-import shutil
-import sys
 
 from platform_adapters.atomic_fs import atomic_write, timestamped_backup
 from platform_adapters.locks import RoutingLock
-
+from ._agent_antigravity_ops import antigravity_plugin_dir, apply_antigravity_native_plugin, set_agent_opt_out, use_antigravity_native_plugin
+from ._agent_codex_and_batch import enable_all_installed_agents, ensure_codex_hooks_feature_preserving_trust, inspect_all_hook_health
+from ._agent_dsh_lifecycle import apply_dsh_agent
 from ._agent_hooks import (
     HookConflict, NAMES, SOURCES, config_dir, digest, expected_groups,
-    helper_args, hook_command, hook_groups, json_bytes, known_apps, plain_file, read_document,
-    read_raw_file, trusted,
+    helper_args, hook_command, hook_groups, json_bytes, known_apps, plain_file, read_document, read_raw_file, trusted,
 )
-from ._agent_dsh_lifecycle import apply_dsh_agent
 from ._agent_hooks_dsh import DSH_PATCH_FILENAME, resolve_dsh_home
 from ._agent_hooks_extended import (
     check_agent_policy_conflict, detect_cli_or_data_dir, resolve_multi_env_dir,
@@ -28,6 +25,7 @@ from ._agent_ownership import (
     load_salvage_entries, remove_recorded_json, salvage_install_json, salvage_kimi,
     salvage_remove_json, schema_drifted, validate_ownership_record,
 )
+from ._route_config import mirror_private_backup
 
 _ALIASES = {
     "claude_code": "claude", "codex_cli": "codex", "codex_desktop": "codex",
@@ -77,8 +75,10 @@ class AgentManager:
 
     def _installed(self, agent):
         path = self.paths[agent]
+        if agent == "antigravity" and antigravity_plugin_dir(self.home, self.env).is_dir():
+            return True
         return (path.exists()
-                or detect_cli_or_data_dir(agent, path, self.home, self.env)
+                or detect_cli_or_data_dir(agent, path, self.home, self.env, platform=self.platform)
                 or known_apps(agent, self.home, self.env, self.platform))
 
     def _command_and_desired(self, agent):
@@ -145,6 +145,7 @@ class AgentManager:
             raise HookConflict("Hook configuration changed during the update. Retry after the agent finishes editing.")
         if raw is not None:
             timestamped_backup(path)
+            mirror_private_backup(self.data_dir, agent, path, raw)
         if plain_file(self.manifest):
             timestamped_backup(self.manifest)
         clean_journal = {"agents": journal["agents"]}
@@ -323,16 +324,29 @@ class AgentManager:
                 installed = self._installed(agent)
                 if agent == "deepseek_harness":
                     owned = isinstance(record, dict)
-                    return apply_dsh_agent(self, action, journal, manifest_corrupt, record, installed)
+                    res = apply_dsh_agent(self, action, journal, manifest_corrupt, record, installed)
+                    self._sync_opt_out(agent, action, res)
+                    return res
+                if agent == "antigravity" and (
+                    use_antigravity_native_plugin(self.home, self.env, self.platform, record)
+                    or (action in ("enable", "repair") and self.platform != "test"
+                        and (self.env.get("AGENT_MONITOR_AGY_NATIVE_PLUGIN") or "").strip() != "0")
+                ):
+                    owned = isinstance(record, dict)
+                    return apply_antigravity_native_plugin(self, action, journal, manifest_corrupt, record, installed)
                 if agent == "kimi_code":
                     if action == "disable" and record is None:
+                        set_agent_opt_out(self.data_dir, agent, True)
                         return self._inactive(agent, installed)
-                    return self._apply_kimi(action, journal, manifest_corrupt, record, installed)
+                    res = self._apply_kimi(action, journal, manifest_corrupt, record, installed)
+                    self._sync_opt_out(agent, action, res)
+                    return res
 
                 path = self.paths[agent]
                 rec_state = validate_ownership_record(agent, path, record)
                 owned = rec_state == "valid"
                 if action == "disable" and rec_state == "none":
+                    set_agent_opt_out(self.data_dir, agent, True)
                     return self._inactive(agent, installed)
                 raw, doc = read_document(path)
                 had_hooks_key = "hooks" in doc
@@ -357,6 +371,7 @@ class AgentManager:
                         if read_raw_file(path) != raw:
                             raise HookConflict("Hook configuration changed during the update. Retry.")
                         self._write_manifest_only(journal, agent, None)
+                    set_agent_opt_out(self.data_dir, agent, True)
                     return self._inactive(agent, self._installed(agent))
 
                 if action in ("enable", "repair"):
@@ -390,6 +405,12 @@ class AgentManager:
                                 if prev_record else had_hooks_key
                             )
                         self._commit(journal, agent, path, raw, json_bytes(doc), record)
+                        if agent == "codex":
+                            ensure_codex_hooks_feature_preserving_trust(
+                                path, data_dir=self.data_dir, home=self.home,
+                                env=self.env, platform=self.platform,
+                            )
+                        set_agent_opt_out(self.data_dir, agent, False)
                         owned = True
                         missing, drifted = [], False
                 if not owned:
@@ -448,20 +469,26 @@ class AgentManager:
         return self._status(agent, installed, "error", detail,
                             "Restore the packaged helper if needed, then choose Repair.", owned=True, repair=True)
 
+    def _sync_opt_out(self, agent, action, result):
+        st = result.get("status", "")
+        if action == "disable" and st in ("not_enabled", "not_installed"):
+            set_agent_opt_out(self.data_dir, agent, True)
+        elif action in ("enable", "repair") and (st.startswith("connected_") or st == "awaiting_trust"):
+            set_agent_opt_out(self.data_dir, agent, False)
+
     def detect_all(self):
         return [self.check(agent) for agent in NAMES]
-
+    def enable_all(self):
+        return enable_all_installed_agents(self)
+    def hook_health(self):
+        return inspect_all_hook_health(self)
     def enable(self, agent_id):
         return self._apply(self._agent_id(agent_id), "enable")
-
     def check(self, agent_id):
         return self._apply(self._agent_id(agent_id), "check")
-
     def repair(self, agent_id):
         return self._apply(self._agent_id(agent_id), "repair")
-
     def disable(self, agent_id):
         return self._apply(self._agent_id(agent_id), "disable")
-
     def cleanup_all(self):
         return {agent: self.disable(agent) for agent in NAMES}

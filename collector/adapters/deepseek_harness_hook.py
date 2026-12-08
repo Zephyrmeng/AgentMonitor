@@ -19,6 +19,16 @@ _HOOK_EVENT_MAP = {
     "PreToolUse": "tool.started",
     "PostToolUse": "tool.finished",
     "PostToolUseFailure": "tool.failed",
+    "PermissionRequest": "approval.requested",
+    "ApprovalResolved": "approval.resolved",
+    "PermissionResolved": "approval.resolved",
+    "PermissionDenied": "tool.failed",
+    "Elicitation": "reply.requested",
+    "ElicitationResult": "reply.received",
+    "Interrupt": "run.cancelled",
+    "Notification": "run.observed",
+    "JobRegistered": "run.observed",
+    "JobSettled": "run.observed",
     "Stop": "turn.ended",
     "StopFailure": "stop_failure",
     "SubagentStart": "run.started",
@@ -217,8 +227,19 @@ def _apply_activity(identity: dict, record: dict, name: str, kind: str, activity
                 clean_detail = sanitize_activity_detail(detail)
                 if clean_detail:
                     identity["activity_detail"] = clean_detail
-    elif kind in ("turn.started", "tool.finished", "reply.received"):
+    elif kind in ("turn.started", "tool.finished", "reply.received", "approval.resolved"):
         identity["activity"] = "thinking"
+
+
+def _pending_hook_state(queue, run_id: str) -> str | None:
+    db = getattr(queue, "db", None)
+    if db is None:
+        return None
+    try:
+        row = db.execute("SELECT closed, state FROM hook_sessions WHERE run=?", (run_id,)).fetchone()
+        return row[1] if row and not row[0] else None
+    except Exception:
+        return None
 
 
 def observe(
@@ -259,9 +280,17 @@ def observe(
         if isinstance(raw_cwd, str) and raw_cwd.strip()
         else (getattr(projected, "cwd", None) if projected is not None else None)
     )
+    is_native_observer = (
+        record.get("native_observer") is True
+        or "supports_remote_control" in record
+        or name in ("PermissionRequest", "ApprovalResolved", "PermissionResolved", "Elicitation", "ElicitationResult")
+    )
     identity, project_name = redactor.independent_with_project_name(DSH_SOURCE, session, eff_cwd)
     identity["project_name"] = project_name
-    identity["capabilities"] = {"approval_wait": "unsupported", "parent_relation": "supported"}
+    identity["capabilities"] = {
+        "approval_wait": "supported" if is_native_observer else "unsupported",
+        "parent_relation": "supported",
+    }
 
     if is_subagent:
         identity["parent_run_id"] = identity["run_id"]
@@ -302,18 +331,22 @@ def observe(
             status_code=record.get("status_code", record.get("statusCode")),
         )
 
-    request = record.get("request_id")
-    if name == "PreToolUse" and kind == "reply.requested" and not request:
+    request = record.get("request_id") or record.get("call_id")
+    if name in ("PreToolUse", "PermissionRequest", "Elicitation") and not request:
         request = record.get("tool_use_id")
 
-    if name in ("PostToolUse", "PostToolUseFailure") and sync_ask:
+    prev_state = _pending_hook_state(queue, identity["run_id"])
+    if name in ("PostToolUse", "PostToolUseFailure"):
         wait_req = request or record.get("tool_use_id")
         wait_req_alias = alias("request", wait_req) if isinstance(wait_req, str) and wait_req else None
-        if name == "PostToolUse" and error is None:
-            kind = "reply.received"
-            request = wait_req
-        else:
-            queue.observe_hook(dict(identity), "reply.received", turn=turn_alias, request=wait_req_alias, **extra)
+        if sync_ask or prev_state == "awaiting_reply":
+            if name == "PostToolUse" and error is None and sync_ask:
+                kind = "reply.received"
+                request = wait_req
+            else:
+                queue.observe_hook(dict(identity), "reply.received", turn=turn_alias, request=wait_req_alias, **extra)
+        elif prev_state == "approval_requested":
+            queue.observe_hook(dict(identity), "approval.resolved", turn=turn_alias, request=wait_req_alias, **extra)
 
     _apply_activity(identity, record, name, kind, activity_classifier)
     request_alias = alias("request", request) if isinstance(request, str) and request else None

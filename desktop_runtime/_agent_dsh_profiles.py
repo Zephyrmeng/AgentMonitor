@@ -11,6 +11,12 @@ import subprocess
 
 from platform_adapters.atomic_fs import atomic_write, timestamped_backup
 
+from ._agent_dsh_discovery import (
+    decode_win_subprocess_bytes,
+    discover_dsh_homes,
+    discover_valid_cordis_profiles,
+    resolve_windows_system32_tool,
+)
 from ._agent_hooks import plain_file, read_raw_file
 from ._agent_hooks_dsh import (
     DSH_BRIDGE_PKG,
@@ -39,6 +45,7 @@ class DshBridgeScan:
     dsh_version: str | None
     compatible_profiles: tuple[tuple[str, Path], ...]
     incompatible_profiles: tuple[tuple[str, str], ...]
+    observer_profiles: tuple[tuple[str, Path], ...] = ()
 
 
 def normalize_semver(raw: object) -> str | None:
@@ -128,7 +135,9 @@ def _probe_cli_version_subprocess(bin_path: Path, env: dict[str, str]) -> str | 
         return _CLI_VERSION_CACHE[cache_key]
     suffix = bin_path.suffix.lower()
     if os.name == "nt" and suffix in (".cmd", ".bat"):
-        comspec = env.get("COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"
+        comspec = (env.get("COMSPEC") or os.environ.get("COMSPEC") or "").strip()
+        if not comspec or not Path(comspec).is_absolute():
+            comspec = resolve_windows_system32_tool("cmd.exe", env)
         argv = [comspec, "/d", "/c", str(bin_path), "--version"]
     elif suffix in (".cmd", ".bat"):
         # Allow cross-platform unit tests to verify .cmd shim version parsing on POSIX
@@ -153,7 +162,7 @@ def _probe_cli_version_subprocess(bin_path: Path, env: dict[str, str]) -> str | 
     ver = None
     try:
         proc = subprocess.run(argv, **run_kw)
-        out = (proc.stdout or b"")[:512].decode("utf-8", errors="replace").strip()
+        out = decode_win_subprocess_bytes((proc.stdout or b"")[:512]).strip()
         if proc.returncode == 0 and out:
             m = _INLINE_SEMVER_RE.search(out.splitlines()[0])
             if m:
@@ -285,10 +294,17 @@ def scan_dsh_profiles(
         except OSError:
             continue
 
+    all_homes = [dsh_home]
+    for extra_home in discover_dsh_homes(home, env, platform=platform):
+        if extra_home not in all_homes:
+            all_homes.append(extra_home)
+    observer_profs = discover_valid_cordis_profiles(all_homes)
+
     return DshBridgeScan(
         dsh_version=dsh_ver,
         compatible_profiles=tuple(compatible),
         incompatible_profiles=tuple(incompatible),
+        observer_profiles=tuple(observer_profs),
     )
 
 
@@ -297,8 +313,15 @@ def build_dsh_plugin_command(dsh_version: str | None, *, profile: str = "web") -
     return f"dsh plugin --profile {profile} add {DSH_BRIDGE_PKG}@{ver_tag}"
 
 
-def format_dsh_connected_guidance(mode: str, scan: DshBridgeScan, *, recent: bool = False) -> tuple[str, str]:
+def format_dsh_connected_guidance(mode: str, scan: DshBridgeScan, *, recent: bool = False, profile_names: tuple[str, ...] = ()) -> tuple[str, str]:
     """Return (guidance_text, optional_copy_command) for connected DeepSeek Harness cards."""
+    if mode == "dsh_observer":
+        names = ", ".join(profile_names or tuple(n for n, _ in scan.observer_profiles)) or "default"
+        lead = "已收到实时活动 · " if recent else ""
+        return (
+            f"{lead}已为 Profile ({names}) 自动部署内置只读 Cordis 观察插件（支持实时会话、审批等待与问题回复，其余模式同时享有免插件只读监控）。",
+            "",
+        )
     if mode == "passive_projcache":
         if scan.incompatible_profiles:
             prof_name, bad_ver = scan.incompatible_profiles[0]

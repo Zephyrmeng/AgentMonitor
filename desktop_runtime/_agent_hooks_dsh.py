@@ -66,7 +66,17 @@ def resolve_dsh_home(home: Path, env: dict[str, str], resolver=None) -> Path:
         val = (env.get(key) or "").strip()
         if val:
             return resolver(home, val, ".dsh", env) if resolver is not None else Path(val).expanduser().resolve()
-    return (home / ".dsh").resolve()
+    default_home = (home / ".dsh").resolve()
+    if default_home.is_dir():
+        return default_home
+    try:
+        from ._agent_dsh_discovery import discover_dsh_homes
+        found = discover_dsh_homes(home, env)
+        if found:
+            return found[0]
+    except Exception:
+        pass
+    return default_home
 
 
 def _bridge_dir_valid(candidate: Path) -> bool:

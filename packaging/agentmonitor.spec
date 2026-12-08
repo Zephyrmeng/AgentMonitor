@@ -14,6 +14,8 @@ datas = [
     (str(root / "LICENSE"), "."),
     (str(root / "THIRD_PARTY_NOTICES.md"), "."),
 ]
+if (root / "collector/dsh_plugin/index.mjs").is_file():
+    datas.append((str(root / "collector/dsh_plugin/index.mjs"), "collector/dsh_plugin"))
 for pattern in ("*.json", "*.template", "*.md"):
     datas.extend((str(path), "collector/install_plan") for path in (root / "collector/install_plan").glob(pattern))
 datas.extend((str(path), "licenses") for path in (root / "packaging/licenses").glob("*.txt"))

@@ -11,7 +11,13 @@ import sys
 
 from platform_adapters.atomic_fs import atomic_write, timestamped_backup
 
+from ._agent_dsh_discovery import (
+    inspect_dsh_observer_cordis_patch,
+    rewrite_dsh_observer_cordis_patch,
+    stage_dsh_observer_plugin,
+)
 from ._agent_dsh_profiles import clean_legacy_root_cordis_patch
+from ._route_config import mirror_private_backup, route_config_path
 from ._agent_hooks_dsh import (
     DSH_BRIDGE_MISSING_DETAIL,
     DSH_EVENTS,
@@ -69,8 +75,40 @@ def remove_profile_patch_entry(
     os.chmod(prof_patch, prev_mode)
 
 
+def remove_observer_patch_entry(
+    prof_patch: Path, plugin_dir: Path, route_path: Path, *, existed_before: bool = True,
+    empty_seq: bool = False, allow_tampered: bool = False, data_dir: Path | None = None,
+) -> None:
+    from ._agent_hooks import read_raw_file
+
+    raw = read_raw_file(prof_patch)
+    if raw is None:
+        return
+    st, _ = inspect_dsh_observer_cordis_patch(raw, plugin_dir, route_path)
+    if st == "missing":
+        return
+    new_bytes, changed = rewrite_dsh_observer_cordis_patch(
+        raw, plugin_dir, route_path, install=False,
+        allow_replace_tampered=(allow_tampered or st == "duplicated"),
+        restore_empty_seq=empty_seq,
+    )
+    if not changed:
+        return
+    if data_dir is not None:
+        mirror_private_backup(data_dir, "deepseek_harness", prof_patch, raw)
+    if not new_bytes.strip() and not existed_before:
+        prof_patch.unlink(missing_ok=True)
+        return
+    timestamped_backup(prof_patch)
+    prev_mode = stat.S_IMODE(prof_patch.stat().st_mode) if prof_patch.exists() else 0o600
+    atomic_write(prof_patch, new_bytes)
+    if os.name == "posix":
+        os.chmod(prof_patch, prev_mode)
+
+
 def cleanup_all_dsh_hook_artifacts(
-    dsh_home: Path, root_patch: Path, hooks_path: Path, record: dict | None, *, allow_tampered: bool = False,
+    dsh_home: Path, root_patch: Path, hooks_path: Path, record: dict | None, *,
+    allow_tampered: bool = False, data_dir: Path | None = None,
 ) -> None:
     from ._agent_hooks import plain_file
 
@@ -90,15 +128,98 @@ def cleanup_all_dsh_hook_artifacts(
             cand = (prof / DSH_PATCH_FILENAME).resolve()
             if prof.is_dir() and plain_file(cand):
                 targets.add(cand)
+    obs_plugin = Path(record["plugin_dir"]) if isinstance(record, dict) and isinstance(record.get("plugin_dir"), str) else (
+        (Path(data_dir) / "managed-plugins/dsh-observer") if data_dir is not None else None
+    )
+    obs_route = Path(record["route_path"]) if isinstance(record, dict) and isinstance(record.get("route_path"), str) else (
+        route_config_path(data_dir) if data_dir is not None else None
+    )
     for prof_patch in sorted(targets, key=str):
         existed, empty_seq = recorded_meta.get(prof_patch, (True, False))
         remove_profile_patch_entry(
             prof_patch, hooks_path, existed_before=existed, empty_seq=empty_seq, allow_tampered=allow_tampered,
         )
+        if obs_plugin is not None and obs_route is not None:
+            remove_observer_patch_entry(
+                prof_patch, obs_plugin, obs_route, existed_before=existed,
+                empty_seq=empty_seq, allow_tampered=allow_tampered, data_dir=data_dir,
+            )
     if plain_file(hooks_path):
         if isinstance(record, dict) and record.get("hooks_existed_before"):
             timestamped_backup(hooks_path)
         hooks_path.unlink(missing_ok=True)
+
+
+def commit_observer_profiles(
+    mgr, journal: dict, root_patch: Path, hooks_path: Path,
+    target_profiles: tuple[tuple[str, Path], ...], prev_record: dict | None, *,
+    allow_tampered: bool = False, force_manifest: bool = False,
+) -> dict:
+    """Stage bundled `@agent-monitor/dsh-observer` and patch validated Cordis profiles."""
+    from ._agent_hooks import plain_file, read_raw_file
+
+    plugin_dir = stage_dsh_observer_plugin(mgr.data_dir)
+    r_path = route_config_path(mgr.data_dir)
+    prev_map: dict[str, dict] = {}
+    if isinstance(prev_record, dict) and isinstance(prev_record.get("managed_patches"), list):
+        for it in prev_record["managed_patches"]:
+            if isinstance(it, dict) and isinstance(it.get("profile"), str):
+                prev_map[it["profile"]] = it
+        if prev_record.get("mode") == "profile_hooks":
+            cleanup_all_dsh_hook_artifacts(
+                root_patch.parent, root_patch, hooks_path, prev_record,
+                allow_tampered=allow_tampered, data_dir=mgr.data_dir,
+            )
+            prev_map.clear()
+
+    active_paths = {p.resolve() for _, p in target_profiles}
+    for old_item in prev_map.values():
+        p_str = old_item.get("patch_path")
+        if isinstance(p_str, str) and Path(p_str).resolve() not in active_paths:
+            remove_observer_patch_entry(
+                Path(p_str), plugin_dir, r_path,
+                existed_before=bool(old_item.get("patch_existed_before", True)),
+                empty_seq=bool(old_item.get("patch_empty_seq", False)),
+                allow_tampered=allow_tampered, data_dir=mgr.data_dir,
+            )
+
+    managed_patches: list[dict] = []
+    for prof_name, prof_patch in target_profiles:
+        prof_patch.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = read_raw_file(prof_patch)
+        old_meta = prev_map.get(prof_name)
+        was_empty = bool(old_meta.get("patch_empty_seq")) if old_meta else is_empty_cordis_seq(raw)
+        existed = bool(old_meta.get("patch_existed_before")) if old_meta else (raw is not None)
+        new_patch, p_changed = rewrite_dsh_observer_cordis_patch(
+            raw, plugin_dir, r_path, install=True, allow_replace_tampered=allow_tampered,
+        )
+        if p_changed or raw is None:
+            if raw is not None and plain_file(prof_patch):
+                mirror_private_backup(mgr.data_dir, "deepseek_harness", prof_patch, raw)
+                timestamped_backup(prof_patch)
+            prev_mode = stat.S_IMODE(prof_patch.stat().st_mode) if raw is not None and prof_patch.exists() else 0o600
+            atomic_write(prof_patch, new_patch)
+            if os.name == "posix":
+                os.chmod(prof_patch, prev_mode)
+        managed_patches.append({
+            "profile": prof_name,
+            "patch_path": str(prof_patch),
+            "patch_digest": digest_bytes(new_patch),
+            "patch_existed_before": existed,
+            "patch_empty_seq": was_empty,
+        })
+
+    new_rec = {
+        "mode": "dsh_observer",
+        "path": str(root_patch),
+        "plugin_dir": str(plugin_dir),
+        "route_path": str(r_path),
+        "managed_patches": managed_patches,
+        "registered_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if force_manifest or journal["agents"].get("deepseek_harness") != new_rec:
+        mgr._write_manifest_only(journal, "deepseek_harness", new_rec)
+    return new_rec
 
 
 def commit_profile_hooks(
