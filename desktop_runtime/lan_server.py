@@ -14,11 +14,11 @@ from starlette.requests import ClientDisconnect
 import uvicorn
 
 from platform_adapters.network import select_preferred_interface
-from relay.app import _READ_ONLY, bearer, parse_features, read_history, serve_viewer_stream
+from relay.app import _READ_ONLY, bearer, parse_features, read_history
 from relay.store import EventStore
 from relay.stream import RecoveryUnavailable, Relay, wire_time
 from shared.protocol import project_snapshot_for_features, validate_event
-from .identity import identity_session_lock, reset_identity
+from ._control_lan_routes import mount_control_lan_routes, serve_lan_viewer_stream
 from .pairing_store import PairingForbidden, PairingRateLimited, PairingStore
 
 _PRIVATE = {"Cache-Control": "no-store", "Vary": "Authorization"}
@@ -53,9 +53,10 @@ async def _pairing_body(request):
 
 
 class LanRuntime:
-    def __init__(self, relay, pairings):
+    def __init__(self, relay, pairings, control_gate=None):
         self.relay = relay
         self.pairings = pairings
+        self.control_gate = control_gate
         self.authorization_gate = asyncio.Lock()
 
     async def ingest_local_events(self, events, *, drain_more=False):
@@ -82,8 +83,26 @@ class LanRuntime:
             if await self.authenticate(request.headers) is None:
                 raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
 
+    async def require_viewer_with_scope(self, request):
+        async with self.authorization_gate:
+            phone_id = await self.authenticate(request.headers)
+            if phone_id is None:
+                raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
+            scope = await asyncio.to_thread(self.pairings.get_phone_scope, phone_id)
+            if scope is None:
+                raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
+            return phone_id, scope
 
-def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coalesce_seconds=10.0, stale_after_seconds=90):
+    async def update_phone_scope(self, phone_id, scope):
+        async with self.authorization_gate:
+            updated = await asyncio.to_thread(self.pairings.update_phone_scope, phone_id, scope)
+            if updated and self.control_gate is not None:
+                self.control_gate.update_phone_scope(phone_id, scope)
+        return updated
+
+
+def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coalesce_seconds=10.0,
+                   stale_after_seconds=90, control_gate=None):
     if str(db_path) == ":memory:" and pairing_store is None:
         raise ValueError("An in-memory relay requires an explicit pairing store")
     if pairing_store is not None and device_id is not None:
@@ -101,7 +120,8 @@ def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coales
                 pairings.bind_device(app.state.bound_device_id)
             relay = Relay(store, normal_seconds=normal_coalesce_seconds, stale_seconds=stale_after_seconds)
             app.state.relay = relay
-            app.state.lan = LanRuntime(relay, pairings)
+            app.state.control_gate = control_gate
+            app.state.lan = LanRuntime(relay, pairings, control_gate=control_gate)
             try:
                 yield
             finally:
@@ -163,12 +183,9 @@ def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coales
 
     @app.websocket("/ws/v1/stream")
     async def stream(ws: WebSocket):
-        if "token" in ws.query_params:
-            await ws.close(code=1008)
-            return
-        runtime = app.state.lan
-        await serve_viewer_stream(ws, authorization_gate=runtime.authorization_gate,
-                                  authenticate=lambda: runtime.authenticate(ws.headers))
+        await serve_lan_viewer_stream(ws, app.state.lan, app.state.control_gate)
+
+    mount_control_lan_routes(app)
 
     return app
 
@@ -244,6 +261,7 @@ class LanServer:
     async def _start(self):
         if self._task is not None:
             raise RuntimeError("LAN listener already started")
+        from .identity import identity_session_lock
         self._identity_lease = identity_session_lock(self.identity._data_dir).acquire()
         try:
             await self._start_listener()
@@ -353,6 +371,7 @@ class LanServer:
 
     async def reset_identity(self):
         async def rotate():
+            from .identity import reset_identity
             pairs = self.app.state.lan.pairings
             previous = self.identity
             await self._stop()
@@ -369,3 +388,6 @@ class LanServer:
 
     async def revoke_phone(self, phone_id):
         return await self.app.state.lan.revoke_phone(phone_id)
+
+    async def update_phone_scope(self, phone_id, scope):
+        return await self.app.state.lan.update_phone_scope(phone_id, scope)

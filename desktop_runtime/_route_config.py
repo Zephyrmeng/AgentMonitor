@@ -14,7 +14,7 @@ import urllib.request
 from platform_adapters.atomic_fs import atomic_write
 
 ROUTE_FILENAME = "route.json"
-DEFAULT_CAPABILITIES = ("observe_v1", "hooks_raw_v1", "doctor_v1")
+DEFAULT_CAPABILITIES = ("observe_v1", "hooks_raw_v1", "doctor_v1", "control_v2")
 _MAX_ROUTE_BYTES = 16384
 _MAX_PRIVATE_BACKUPS_PER_AGENT = 10
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))

@@ -18,33 +18,28 @@ from platform_adapters.secrets import SecretStore
 from ._agent_hooks import json_bytes
 from ._core_autostart import DesktopAutostart
 from ._core_ipc import IPCError, create_ipc_app
-from ._core_remote import (
-    build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile,
-)
+from ._core_control_ops import (
+    core_control_audit, core_control_state, core_observe_local_resolution,
+    core_set_device_scope, core_toggle_control, init_core_control)
+from ._core_remote import build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile
 from ._core_status import inspect_activity
 from ._core_v12_ops import (
-    _default_display_name, _packaged_commands, build_core_offer_uri, core_diagnostics_summary,
-    core_enable_all_agents, core_hook_health, core_run_doctor, core_run_doctor_probe,
-    dismiss_board_failed_runs, enrich_core_interfaces, enrich_core_status,
-    make_guarded_remote_transport, snapshot_core_for_doctor,
-)
-from ._quota_settings import (
-    build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings,
-)
+    _default_display_name, _packaged_commands, build_core_offer_uri, core_diagnostics_summary, core_enable_all_agents, core_hook_health,
+    core_run_doctor, core_run_doctor_probe, dismiss_board_failed_runs, enrich_core_interfaces, enrich_core_status, make_guarded_remote_transport,
+    snapshot_core_for_doctor)
+from ._quota_settings import build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings
 from ._route_config import clear_route_ipc_credentials, write_route_config
 from ._status_board import BoardMirror, build_board_summary
 from .agent_manager import AgentManager
 from .diagnostics import VERSION
-from .identity import load_or_create_identity
 from .lan_server import LanServer, _EmbeddedServer, bind_listener, create_lan_app
 from .pairing_store import PairingStore
 from .profiles import Profile, ProfileController, _read_json, delivery_lock, profile_outbox_path
 
 
 class DesktopCore:
-    def __init__(self, data_dir, *, helper_executable=None, secret_store=None, autostart=None,
-                 login_executable=None, home_dir=None, env=None, lan_host=None, lan_port=8765,
-                 advertise=True, remote_transport=http_transport):
+    def __init__(self, data_dir, *, helper_executable=None, secret_store=None, autostart=None, login_executable=None,
+                 home_dir=None, env=None, lan_host=None, lan_port=8765, advertise=True, remote_transport=http_transport):
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.runtime_path = self.data_dir / "ipc-runtime.json"
@@ -55,17 +50,16 @@ class DesktopCore:
         self.gate = asyncio.Lock()
         self.shutdown_requested = asyncio.Event()
         self.settings, self.offer, self.last_error, self._signals = {}, None, None, {}
-        self._serve_task = self._server = None
+        self._serve_task = self._server = self._ipc_port = self._gui_bearer = self._hook_bearer = None
         self._owns_lock = False
-        self.lan = self.controller = None
+        self.lan = self.controller = self.control_gate = None
         self._default_display_name = _default_display_name()
         self._board_mirror = BoardMirror()
         self.secret_store = secret_store if secret_store is not None else SecretStore(self.data_dir)
         helper, executable = _packaged_commands()
         self.helper = helper_executable if helper_executable is not None else helper
         self.login_executable = login_executable if login_executable is not None else executable
-        self.autostart = (autostart if autostart is not None else
-                          DesktopAutostart(self.login_executable, self.data_dir, home_dir))
+        self.autostart = autostart if autostart is not None else DesktopAutostart(self.login_executable, self.data_dir, home_dir)
         self.home, self.env = home_dir, env
         self.lan_host, self.lan_port, self.advertise = lan_host, lan_port, advertise
         self.remote_transport = remote_transport
@@ -79,8 +73,9 @@ class DesktopCore:
             self._initialize()
             listener = bind_listener("127.0.0.1", 0)
             port = listener.getsockname()[1]
-            bearer = secrets.token_urlsafe(32)
-            app = create_ipc_app(self, port, bearer)
+            bearer, hook_bearer = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            app = create_ipc_app(self, port, bearer, hook_bearer=hook_bearer)
+            self._ipc_port, self._gui_bearer, self._hook_bearer = port, bearer, hook_bearer
             self._server = _EmbeddedServer(uvicorn.Config(
                 app, workers=1, proxy_headers=False, access_log=False, log_config=None,
                 ws="none", timeout_graceful_shutdown=5,
@@ -109,10 +104,9 @@ class DesktopCore:
                 "launch_id": self.controller.state.launch_id, "version": VERSION,
             }))
             write_route_config(
-                self.data_dir, ipc_port=port, ipc_bearer=bearer,
+                self.data_dir, ipc_port=port, ipc_bearer=hook_bearer,
                 state_path=self.controller.state_path, version=VERSION,
-                launch_id=self.controller.state.launch_id,
-            )
+                launch_id=self.controller.state.launch_id, control_enabled=self.control_gate.is_enabled())
         except BaseException:
             try:
                 await self.close()
@@ -122,10 +116,14 @@ class DesktopCore:
             raise
         return self
 
+    def _load_identity(self):
+        from .identity import load_or_create_identity
+        return load_or_create_identity(self.data_dir, secret_store=self.secret_store)
+
     def _initialize(self):
         if not self.mapping_path.exists():
             atomic_write(self.mapping_path, "{}\n")
-        self.identity = load_or_create_identity(self.data_dir, secret_store=self.secret_store)
+        self.identity = self._load_identity()
         self.pairings = PairingStore(self.data_dir / "pairings.sqlite", device_id=self.identity.device_id)
         self.pairings.cancel_offer()
         try:
@@ -154,7 +152,8 @@ class DesktopCore:
         self._save_settings(active_profile_id=active, lan_profile_id=lan_profile.profile_id,
                             restart_count=self.settings.get("restart_count", -1) + 1)
         self.controller._publish(active_profile_id=active)
-        app = create_lan_app(self.relay_path, self.pairings)
+        init_core_control(self)
+        app = create_lan_app(self.relay_path, self.pairings, control_gate=self.control_gate)
         self.lan = LanServer(app, self.identity, host=self.lan_host or self.settings.get("selected_ip"),
                              port=self.lan_port, alias=self.display_name, advertise=self.advertise)
         self.agents = AgentManager(self.data_dir, self.helper, self.controller.state_path,
@@ -168,6 +167,7 @@ class DesktopCore:
         with delivery_lock(self.data_dir):
             res = await self.lan.ingest_local_events(batch, drain_more=drain_more)
             self._board_mirror.observe_batch(batch)
+            core_observe_local_resolution(self, batch)
             return res
 
     @property
@@ -229,6 +229,7 @@ class DesktopCore:
         try:
             self.cancel_offer()
         finally:
+            if self.control_gate is not None: self.control_gate.handback_all("monitoring_stopped")
             await self.lan.stop()
         self.last_error = None
         return {"monitoring": False}
@@ -244,6 +245,7 @@ class DesktopCore:
         self.shutdown_requested.set()
         try:
             async with self.gate:
+                if self.control_gate is not None: self.control_gate.handback_all("core_shutdown")
                 try:
                     if self.controller is not None:
                         await self.controller.stop()
@@ -259,7 +261,7 @@ class DesktopCore:
                     self._server.should_exit = True
                     await self._serve_task
             finally:
-                self._server = self._serve_task = None
+                self._server = self._serve_task = self._ipc_port = self._gui_bearer = self._hook_bearer = None
                 try:
                     self.runtime_path.unlink(missing_ok=True)
                     if self.controller is not None:
@@ -297,24 +299,16 @@ class DesktopCore:
         self._activity()
         return getattr(self.agents, action)(agent_id)
 
-    def enable_all_agents(self):
-        return core_enable_all_agents(self)
-
-    def dismiss_failed_runs(self, run_ids=None):
-        return dismiss_board_failed_runs(self, run_ids=run_ids)
-
-    def hook_health(self):
-        return core_hook_health(self)
-
-    def doctor(self, *, verbose=False):
-        return core_run_doctor(snapshot_core_for_doctor(self), verbose=verbose)
-
-    async def doctor_probe(self):
-        ctx = snapshot_core_for_doctor(self)
-        return await asyncio.to_thread(core_run_doctor_probe, ctx)
-
-    def diagnostics_summary(self):
-        return core_diagnostics_summary(snapshot_core_for_doctor(self))
+    def enable_all_agents(self): return core_enable_all_agents(self)
+    def dismiss_failed_runs(self, run_ids=None): return dismiss_board_failed_runs(self, run_ids=run_ids)
+    def hook_health(self): return core_hook_health(self)
+    def doctor(self, *, verbose=False): return core_run_doctor(snapshot_core_for_doctor(self), verbose=verbose)
+    async def doctor_probe(self): return await asyncio.to_thread(core_run_doctor_probe, snapshot_core_for_doctor(self))
+    def diagnostics_summary(self): return core_diagnostics_summary(snapshot_core_for_doctor(self))
+    def toggle_control(self, enabled, *, reason=None): return core_toggle_control(self, enabled, reason=reason)
+    async def set_device_scope(self, phone_id, scope): return await core_set_device_scope(self, phone_id, scope)
+    def control_audit(self, limit=100): return core_control_audit(self, limit=limit)
+    def control_state(self): return core_control_state(self)
 
     def status(self):
         recent = self._activity()
@@ -346,11 +340,11 @@ class DesktopCore:
                     self.offer = None
         return {"phones": self.pairings.list_phones(), "active_offer": self.offer}
 
-    def create_offer(self):
+    def create_offer(self, *, initial_scope="read_only"):
         if not self.monitoring or not self.lan_running:
             raise IPCError(409, "lan_inactive", "LAN monitoring must be running before pairing.",
                            "Start monitoring with the LAN profile.", True)
-        offer = self.pairings.create_offer()
+        offer = self.pairings.create_offer(initial_scope=initial_scope)
         parameters = {"exp": offer.exp, "device_id": self.identity.device_id, "name": self.display_name,
                       "host": self.lan.bound_host, "port": self.lan.port, "fp": self.identity.fp}
         try:
@@ -359,7 +353,7 @@ class DesktopCore:
             self.cancel_offer()
             raise IPCError(409, "pairing_address", "This LAN address cannot be used for pairing.",
                            "Select an IPv4 or unscoped IPv6 interface.", True) from None
-        self.offer = {"uri": uri, **parameters}
+        self.offer = {"uri": uri, **parameters, "initial_scope": offer.initial_scope}
         return self.offer
 
     def cancel_offer(self):
@@ -467,11 +461,9 @@ class DesktopCore:
             **build_public_quota_settings(self),
         }
 
-    def disable_claude_statusline_bridge(self):
-        return disable_core_claude_bridge(self)
+    def disable_claude_statusline_bridge(self): return disable_core_claude_bridge(self)
 
-    async def update_settings(self, changes):
-        return await update_core_settings(self, changes, IPCError)
+    async def update_settings(self, changes): return await update_core_settings(self, changes, IPCError)
 
     def _set_autostart(self, enabled):
         if enabled:

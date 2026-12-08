@@ -9,6 +9,8 @@ from math import isfinite
 from pathlib import Path
 import re
 
+from .control import FEATURE_CONTROL_V2
+
 _DEFS = json.loads(Path(__file__).with_name("schema.json").read_text(encoding="utf-8"))["$defs"]
 DISPLAY_FIELDS = ("project_name", "task_title", "run_title")
 TELEMETRY_FIELDS = ("activity", "activity_detail", "failure_reason")

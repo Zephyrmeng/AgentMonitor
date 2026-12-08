@@ -33,6 +33,21 @@ _SETTINGS_FIELDS = {
     "kimi_quota_api_key": str, "clear_kimi_quota_api_key": bool,
     "onboarding_collapsed": bool, "initial_onboarding_done": bool,
 }
+_HOOK_ALLOWED_PATHS = frozenset({
+    "/ipc/v1/hooks/raw",
+    "/ipc/v1/hooks/ingest",
+    "/ipc/v2/hook-gate/admit",
+    "/ipc/v2/hook-gate/wait",
+    "/ipc/v2/hook-gate/renew",
+    "/ipc/v2/hook-gate/resolve",
+})
+
+
+def _matches(value, kind):
+    """Type check supporting single types and tuples; `bool` never matches `int`/`float`."""
+    if isinstance(kind, tuple):
+        return type(value) in kind
+    return type(value) is kind
 
 
 async def _body(request, required=None, optional=None, *, max_bytes=16 * 1024):
@@ -48,7 +63,7 @@ async def _body(request, required=None, optional=None, *, max_bytes=16 * 1024):
             raw.extend(chunk)
         data = json.loads(raw, object_pairs_hook=_json_object) if raw else {}
         if (not isinstance(data, dict) or required.keys() - data.keys()
-                or any(key not in fields or (type(value) is not fields[key] and
+                or any(key not in fields or (not _matches(value, fields[key]) and
                        (value is not None or key in required)) for key, value in data.items())):
             raise ValueError("Invalid IPC input")
         return {key: value for key, value in data.items() if value is not None}
@@ -64,10 +79,11 @@ def _error(error):
     return JSONResponse(error.body, status_code=error.status, headers={"Cache-Control": "no-store"})
 
 
-def create_ipc_app(core, port, bearer):
+def create_ipc_app(core, port, bearer, *, hook_bearer=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     host = f"127.0.0.1:{port}".encode("ascii")
     authorization = f"Bearer {bearer}".encode("ascii")
+    hook_authorization = f"Bearer {hook_bearer}".encode("ascii") if hook_bearer else None
     path = "/ipc/v1"
 
     @app.middleware("http")
@@ -79,9 +95,18 @@ def create_ipc_app(core, port, bearer):
             return _error(IPCError(403, "ipc_forbidden", "This request is forbidden on the local IPC listener.",
                                    "Use the desktop application's local connection.", False))
         supplied = [value for name, value in raw if name == b"authorization"]
-        if len(supplied) != 1 or not secrets.compare_digest(supplied[0], authorization):
+        if len(supplied) == 1 and secrets.compare_digest(supplied[0], authorization):
+            caller_role = "gui"
+        elif (len(supplied) == 1 and hook_authorization is not None
+              and secrets.compare_digest(supplied[0], hook_authorization)):
+            caller_role = "hook"
+        else:
             return _error(IPCError(401, "ipc_unauthorized", "The local IPC credential is missing or invalid.",
                                    "Reload the current desktop runtime connection.", True))
+        if caller_role == "hook" and request.url.path not in _HOOK_ALLOWED_PATHS:
+            return _error(IPCError(403, "ipc_scope_forbidden",
+                                   "This local IPC route requires the desktop GUI credential.",
+                                   "Use the desktop GUI bearer token.", False))
         try:
             response = await call_next(request)
         except IPCError as exc:
@@ -156,7 +181,10 @@ def create_ipc_app(core, port, bearer):
         return await locked(core.phones)
 
     @app.post(path + "/pair/start")
-    async def pair_start():
+    async def pair_start(request: Request):
+        data = await _body(request, optional={"initial_scope": str})
+        if "initial_scope" in data:
+            return await locked(core.create_offer, initial_scope=data["initial_scope"])
         return await locked(core.create_offer)
 
     @app.post(path + "/pair/cancel")
@@ -277,5 +305,56 @@ def create_ipc_app(core, port, bearer):
     async def hooks_raw(request: Request):
         data = await _body(request, {"source": str, "record": dict}, max_bytes=64 * 1024)
         return await locked(ingest_raw_hook_record, core, data)
+
+    @app.post(path + "/control/toggle")
+    async def control_toggle(request: Request):
+        data = await _body(request, {"enabled": bool}, {"reason": str})
+        return await locked(core.toggle_control, data["enabled"], reason=data.get("reason"))
+
+    @app.post(path + "/devices/{phone_id}/scope")
+    async def device_scope(phone_id: str, request: Request):
+        data = await _body(request, {"scope": str})
+        return await locked(core.set_device_scope, phone_id, data["scope"])
+
+    @app.get(path + "/control/audit")
+    async def control_audit(limit: int = 100):
+        return await asyncio.to_thread(core.control_audit, limit)
+
+    @app.get(path + "/control/state")
+    async def control_state():
+        return await asyncio.to_thread(core.control_state)
+
+    gate_path = "/ipc/v2/hook-gate"
+
+    @app.post(gate_path + "/admit")
+    async def hook_admit(request: Request):
+        data = await _body(request, {"action": dict}, max_bytes=32 * 1024)
+        if core.shutdown_requested.is_set():
+            raise IPCError(503, "shutting_down", "The desktop core is shutting down.",
+                           "Reconnect after Agent Monitor restarts.", True)
+        return await asyncio.to_thread(core.control_gate.admit_and_register, data["action"])
+
+    @app.post(gate_path + "/wait")
+    async def hook_wait(request: Request):
+        data = await _body(request, {"action_id": str}, {"timeout_seconds": (int, float)})
+        if core.shutdown_requested.is_set():
+            raise IPCError(503, "shutting_down", "The desktop core is shutting down.",
+                           "Reconnect after Agent Monitor restarts.", True)
+        return await core.control_gate.wait_for_decision(
+            data["action_id"], timeout_seconds=float(data.get("timeout_seconds", 60.0)))
+
+    @app.post(gate_path + "/renew")
+    async def hook_renew(request: Request):
+        data = await _body(request, {"action_id": str}, {"ttl_seconds": (int, float)})
+        return await asyncio.to_thread(core.control_gate.renew_action, data["action_id"],
+                                       ttl_seconds=float(data.get("ttl_seconds", 60.0)))
+
+    @app.post(gate_path + "/resolve")
+    async def hook_resolve(request: Request):
+        data = await _body(request, optional={"action_id": str, "run_id": str, "request_id": str, "reason": str})
+        removed = await asyncio.to_thread(
+            core.control_gate.resolve_locally, action_id=data.get("action_id"), run_id=data.get("run_id"),
+            request_id=data.get("request_id"), reason=data.get("reason", "local_settled"))
+        return {"resolved": removed}
 
     return app

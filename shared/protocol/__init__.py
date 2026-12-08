@@ -1,5 +1,19 @@
 """Public interfaces shared by the V1 collector, relay and simulated client."""
 
+from .control import (
+    ACTION_KINDS,
+    COMMAND_STATUSES,
+    CONTROL_KINDS,
+    CONTROL_SCOPES,
+    DELIVERY_STATES,
+    allowed_kinds_for_action,
+    parse_utc_timestamp,
+    scope_allows_kind,
+    utc_now_iso,
+    validate_control_command,
+    validate_pending_action,
+    validate_scope,
+)
 from .reducer import ApplyResult, Reducer, link_health, merge_remote_snapshot, run_identity
 from .telemetry import (
     ACTIVITY_KINDS,
@@ -7,6 +21,7 @@ from .telemetry import (
     CYCLE_WINDOW_KINDS,
     DISPLAY_FIELDS,
     FAILURE_REASONS,
+    FEATURE_CONTROL_V2,
     FEATURE_DISPLAY_TITLES,
     FEATURE_LIVE_TELEMETRY,
     QUOTA_KINDS,
@@ -30,11 +45,17 @@ from .telemetry import (
 )
 
 __all__ = [
+    "ACTION_KINDS",
     "ACTIVITY_KINDS",
     "BUCKET_WINDOW_KINDS",
+    "COMMAND_STATUSES",
+    "CONTROL_KINDS",
+    "CONTROL_SCOPES",
     "CYCLE_WINDOW_KINDS",
+    "DELIVERY_STATES",
     "DISPLAY_FIELDS",
     "FAILURE_REASONS",
+    "FEATURE_CONTROL_V2",
     "FEATURE_DISPLAY_TITLES",
     "FEATURE_LIVE_TELEMETRY",
     "QUOTA_KINDS",
@@ -46,18 +67,25 @@ __all__ = [
     "USAGE_SOURCE_V1_FIELDS",
     "ApplyResult",
     "Reducer",
+    "allowed_kinds_for_action",
     "classify_failure_reason",
     "has_usage_extensions_event",
     "link_health",
     "merge_remote_snapshot",
+    "parse_utc_timestamp",
     "project_event_for_features",
     "project_snapshot_for_features",
     "run_identity",
+    "scope_allows_kind",
     "strip_display_fields_event",
     "strip_display_fields_snapshot",
     "strip_telemetry_fields_event",
     "strip_telemetry_fields_snapshot",
     "strip_usage_extensions_event",
     "strip_usage_extensions_snapshot",
+    "utc_now_iso",
+    "validate_control_command",
     "validate_event",
+    "validate_pending_action",
+    "validate_scope",
 ]
