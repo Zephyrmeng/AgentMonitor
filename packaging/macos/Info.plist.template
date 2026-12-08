@@ -5,7 +5,9 @@
     <key>CFBundleIdentifier</key>
     <string>dev.agentmonitor.desktop</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.1</string>
+    <string>1.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1.1.0</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>AgentMonitor uses your local network to pair with your phone and share read-only monitoring status.</string>
     <key>NSBonjourServices</key>

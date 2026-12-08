@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor v1.0.1 — strictly read-only mobile companion for watching 9 local AI coding agents on macOS and Windows from your Android phone">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor v1.1.0 — strictly read-only mobile companion for watching 9 local AI coding agents on macOS and Windows from your Android phone">
 </p>
 
 # Agent Monitor
@@ -13,9 +13,9 @@ Step away from your desk while long AI coding tasks run, and glance at your Andr
 ## Why Agent Monitor
 
 - **9 popular AI coding agents in one place**: Keep an eye on **Codex CLI / Desktop**, **Claude Code**, **Antigravity**, **WorkBuddy**, **Kimi Code**, **ZCode**, **Qwen Code**, **Qoder**, and **DeepSeek Harness** side by side, with clear branch / Git worktree and sub-task attribution when multiple sessions run in parallel.
-- **Instant approval & error alerts that clear once viewed**: Get notified right away when an agent pauses for permission or hits a failure; tapping the item to inspect it automatically clears the error highlight so stale red badges never pile up.
-- **Live Updates, Super Island pills & 4 home-screen widgets**: Follow live progress from Android Live Updates / Xiaomi HyperOS 4 Super Island capsules and **2×1, 4×1, 4×2, and 4×3** clean white home-screen widgets without even opening the app.
-- **Compact multi-agent quota & daily usage bar**: Check remaining 5-hour / 7-day quota windows or today's usage across agents right on the Overview screen, with optional low-frequency online quota sync in desktop Settings (off by default).
+- **Urgency-sorted alerts & 2-tap multi-computer switching**: Projects sort automatically by urgency (waiting for approval / new failures → running → recently ended) with 5 quick filter chips and a 2-tap host switcher; tapping a failed item clears its unread alert badge while keeping the historical failure status honest.
+- **Super Island pills, 4 home-screen widgets & desktop menu-bar popover**: Follow live progress from Android Live Updates / Xiaomi HyperOS 4 Super Island capsules and **2×1, 4×1, 4×2, and 4×3** clean white home-screen widgets (with host short labels), plus a read-only desktop status board and menu-bar / system-tray quick popover with unread alert badges.
+- **9-agent quota overview & lowest-pool warnings**: Check remaining 5-hour / 7-day quota windows or today's usage across agents on both phone and desktop, automatically highlighting the lowest remaining sub-pool with optional low-quota mobile alerts and opt-in low-frequency online quota sync (off by default).
 - **Same-Wi-Fi QR pairing, strictly read-only by design**: Pair over home or office Wi-Fi by scanning one QR code (or connect to your own optional self-hosted relay over 4G/5G when away). Neither the phone nor the desktop app opens any remote execution channel, and your source files and full prompts stay on your computer.
 
 ---
@@ -50,15 +50,15 @@ All desktop and phone screenshots below show **synthetic demo data** — no priv
 
 ## Download
 
-Grab the official `v1.0.1` installers for macOS, Windows, and Android from [GitHub Releases (`v1.0.1`)](https://github.com/Zephyrmeng/AgentMonitor/releases/latest). We recommend verifying your download against `SHA256SUMS.txt` attached on the same release page.
+Grab the official `v1.1.0` installers for macOS, Windows, and Android from [GitHub Releases (`v1.1.0`)](https://github.com/Zephyrmeng/AgentMonitor/releases/latest). We recommend verifying your download against `SHA256SUMS.txt` attached on the same release page.
 
-> **UI language note (`v1.0.1`)**: Both the desktop and Android apps currently display a **Simplified Chinese (`zh-CN`) interface** (English UI localization is planned for a future update). Every step below pairs the English button meaning with its exact on-screen label so it is easy to follow.
+> **UI language note (`v1.1.0`)**: Both the desktop and Android apps currently display a **Simplified Chinese (`zh-CN`) interface** (English UI localization is planned for a future update). Every step below pairs the English button meaning with its exact on-screen label so it is easy to follow.
 
 | Device | System | Official Installer | Notes |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon (M-series) | `AgentMonitor-1.0.1-macos-arm64.dmg` | Drag into `/Applications` and open (ad-hoc signed; see the one-time first-open tip below) |
-| **Windows** | Windows 11 (`x64`) | `AgentMonitor-1.0.1-windows-x64-setup.exe` or `AgentMonitor-1.0.1-windows-x64-portable.zip` | Per-user install, no admin rights required (currently unsigned) |
-| **Android** | Android 13–17 phones | `AgentMonitor-v1.0.1-release.apk` | Official signed Release APK; if you previously installed a CI preview `app-debug.apk`, uninstall that preview build first |
+| **macOS** | Apple Silicon (M-series) | `AgentMonitor-1.1.0-macos-arm64.dmg` | Drag into `/Applications` and open (ad-hoc signed; see the one-time first-open tip below) |
+| **Windows** | Windows 11 (`x64`) | `AgentMonitor-1.1.0-windows-x64-setup.exe` or `AgentMonitor-1.1.0-windows-x64-portable.zip` | Per-user install, no admin rights required (currently unsigned) |
+| **Android** | Android 13–17 phones | `AgentMonitor-v1.1.0-release.apk` | Official signed Release APK; if you previously installed a CI preview `app-debug.apk`, uninstall that preview build first |
 
 <details>
 <summary><strong>Seeing an OS security prompt on first open? (One-time single-app allow steps)</strong></summary>
@@ -66,8 +66,8 @@ Grab the official `v1.0.1` installers for macOS, Windows, and Android from [GitH
 Keep your operating system's global security protections turned on, and approve only this app through the standard system prompt:
 
 - **macOS 15+**: Drag `AgentMonitor.app` to `/Applications` and launch it once. When Gatekeeper prompts, click **Done / 完成**, then open **System Settings → Privacy & Security → Security** and click **Open Anyway / 仍要打开** next to `AgentMonitor`.
-- **Windows 11**: If Microsoft Defender SmartScreen appears on `AgentMonitor-1.0.1-windows-x64-setup.exe` or the portable ZIP, click **More info / 更多信息 → Run anyway / 仍要运行**.
-- **Android / HyperOS**: When opening `AgentMonitor-v1.0.1-release.apk`, allow app installation only for your browser or file manager while keeping system security scanning enabled.
+- **Windows 11**: If Microsoft Defender SmartScreen appears on `AgentMonitor-1.1.0-windows-x64-setup.exe` or the portable ZIP, click **More info / 更多信息 → Run anyway / 仍要运行**.
+- **Android / HyperOS**: When opening `AgentMonitor-v1.1.0-release.apk`, allow app installation only for your browser or file manager while keeping system security scanning enabled.
 
 </details>
 
@@ -101,8 +101,8 @@ No cloud account, Python install, or terminal commands are needed for Wi-Fi moni
 | --- | --- | --- |
 | **macOS (Apple Silicon)** | Desktop monitor | **Verified on physical Mac hardware**: clean install, drag-and-drop upgrades, menu bar operation, multi-agent hooks, and quota sync |
 | **Android 13–17** | Mobile companion | **Verified on physical Xiaomi 17 Pro (HyperOS 4 / Android 17) & emulator**: QR pairing, Super Island / Live Updates, all 4 widget sizes, and 4G/5G relay switching |
-| **Windows 11 (`x64`)** | Desktop monitor | **Verified via automated cloud builds & installer launch/upgrade smoke tests** (manual interactive testing on physical Windows 11 hardware pending) |
-| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | Not supported | Not packaged or verified in `v1.0.1` |
+| **Windows 11 (`x64`)** | Desktop monitor | **Verified on physical Windows 11 hardware & cloud CI builds**: 200% HiDPI UI, system-tray popover, sandbox loopback IPC delivery, multi-agent hooks, and installer upgrade smoke tests |
+| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | Not supported | Not packaged or verified in `v1.1.0` |
 
 ### Supported Local AI Coding Agents (9)
 
@@ -110,13 +110,13 @@ No cloud account, Python install, or terminal commands are needed for Wi-Fi moni
 | --- | --- | --- | --- |
 | **Codex CLI / Desktop** | Supported | Local window/daily usage + optional `app-server` live sync | Approve trust once via `/hooks` or **Settings → Hooks** in Codex |
 | **Claude Code** | Supported | Local daily usage + optional status-line quota bridge | Preserves any other custom hooks you already have |
-| **Antigravity** | Supported | Local usage + optional `agy` CLI quota sync | Settings includes a one-click install command if `agy` CLI is not installed yet (shares login with `Antigravity.app`) |
+| **Antigravity** | Supported | Local usage + optional `agy` CLI quota sync | Settings includes platform-appropriate setup guidance if `agy` CLI is not installed yet (shares login with the Antigravity desktop app) |
 | **Kimi Code** | Supported | Local usage + optional online quota (keeps last window while idle) | Optional long-lived quota API key stored in your OS Keychain |
 | **WorkBuddy** | Supported | Local session & usage stats | One-click Enable / Disable in the **`Agent`** tab |
 | **Qoder** | Supported (Global & CN) | Local usage + optional online quota sync | Automatically detects your installed Qoder edition |
 | **ZCode** | Supported | Local usage + optional online quota sync | One-click Enable / Disable in the **`Agent`** tab |
 | **Qwen Code** | Supported | Local session & usage stats | One-click Enable / Disable in the **`Agent`** tab |
-| **DeepSeek Harness** | Supported | Local usage + optional official balance sync | Install the official hook bridge first: `dsh plugin --profile default add @deepseek-ai/dsh-hooks-claude-code` |
+| **DeepSeek Harness** | Supported (Web / Desktop / CLI, plugin-free) | Local usage + optional official balance sync | Works out of the box on click **`启用` (Enable)** with zero plugins required; optional per-profile hook bridge command is shown on the card if you want tool-level events |
 
 Detailed platform boundaries and test records are available in the [Support Matrix](docs/desktop-lan/support-matrix.md) and [Verification Ledger](docs/desktop-lan/verification.md).
 
@@ -150,7 +150,7 @@ Before moving `AgentMonitor.app` to Trash on macOS or running the Windows uninst
 <summary><strong>How are read-only safety and privacy enforced? (Architecture diagram & privacy boundaries)</strong></summary>
 
 <p align="center">
-  <img src="./assets/readme/architecture-en.svg" width="100%" alt="Agent Monitor v1.0.1 one-way read-only architecture diagram">
+  <img src="./assets/readme/architecture-en.svg" width="100%" alt="Agent Monitor v1.1.0 one-way read-only architecture diagram">
 </p>
 
 - **Strictly one-way observation**: Local hook helpers return an empty `{}` response on every event — they never approve commands, edit files, or interfere with your coding sessions, and both the desktop LAN service and optional remote relay reject remote control requests at the protocol boundary.

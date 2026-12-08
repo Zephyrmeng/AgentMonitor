@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor v1.0.1 — 用 Android 手机只读查看 macOS 与 Windows 上 9 款本地 AI 编程助手的实时进度、审批提醒与剩余额度">
+  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Agent Monitor v1.1.0 — 用 Android 手机只读查看 macOS 与 Windows 上 9 款本地 AI 编程助手的实时进度、审批提醒与剩余额度">
 </p>
 
 # Agent Monitor
@@ -13,9 +13,9 @@
 ## 核心体验
 
 - **同时看管 9 款主流 AI 编程助手**：一个软件集中展示 **Codex CLI / Desktop**、**Claude Code**、**Antigravity**、**WorkBuddy**、**Kimi Code**、**ZCode**、**Qwen Code**、**Qoder** 与 **DeepSeek Harness** 的运行状态，多窗口、多 Git 分支或子任务并行也能分清是谁在跑。
-- **待审批与报错即时提醒，看完点进即消**：助手卡在权限确认或运行出错时，手机第一时间收到通知；点开对应任务查看后，错误高亮与提醒自动清除，不留过期红点。
-- **超级岛实况胶囊与 4 种桌面小组件**：适配 Android 实况通知与小米 HyperOS 4 超级岛顶部胶囊轮播，并提供 **2×1、4×1、4×2、4×3** 四种尺寸的纯白桌面小组件，不用点进 App 也能一眼看清当前动态。
-- **一栏汇总多助手剩余额度与今日消耗**：手机总览页紧凑展示各助手的 5 小时 / 7 天窗口进度或今日用量；也可在电脑端设置里按需勾选低频在线配额同步（默认关闭）。
+- **待审批与报错即时提醒，按紧急度自动排前**：手机总览按「待审批/新异常 → 运行中 → 最近结束」自动排序，支持 5 项状态快速筛选与多电脑 2 步快切；助手卡在权限确认或运行出错时第一时间收到通知，点开查看后自动消去未读高亮，同时如实保留失败记录。
+- **超级岛实况胶囊、4 种桌面小组件与菜单栏快览**：手机端适配 Android 实况通知、小米 HyperOS 4 超级岛胶囊轮播与 **2×1、4×1、4×2、4×3** 纯白小组件（支持显示电脑简称）；电脑端同时提供轻量只读状态看板与菜单栏/托盘快览小窗（带待处理数字角标）。
+- **一栏汇总 9 助手用量与最低余量预警**：手机与电脑状态页紧凑展示各助手的 5 小时 / 7 天窗口进度或今日消耗，自动标出多子池中的最低剩余额度，并支持在手机端按需开启低余量提醒、在电脑端按需勾选低频在线配额同步（默认关闭）。
 - **同 Wi-Fi 扫码即连，严格只读更安心**：日常连同一 Wi-Fi 打开软件扫一次二维码即可配对，外出时也可切换至自己部署的远程服务在 4G/5G 下查看。手机与电脑端均不开放任何远程执行入口，不上传你的代码文件与完整对话原文。
 
 ---
@@ -50,13 +50,13 @@
 
 ## 下载安装
 
-前往 [GitHub Releases（`v1.0.1`）](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) 下载对应系统的正式版安装包。下载后建议对照同页的 `SHA256SUMS.txt` 核对文件完整性。
+前往 [GitHub Releases（`v1.1.0`）](https://github.com/Zephyrmeng/AgentMonitor/releases/latest) 下载对应系统的正式版安装包。下载后建议对照同页的 `SHA256SUMS.txt` 核对文件完整性。
 
 | 设备 | 适用系统 | 安装包文件 | 说明 |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon（M 系列芯片） | `AgentMonitor-1.0.1-macos-arm64.dmg` | 打开后拖入「应用程序」即可使用（当前为开发者本地签名，首次打开请看下方放行提示） |
-| **Windows** | Windows 11（64 位 `x64`） | `AgentMonitor-1.0.1-windows-x64-setup.exe` 或便携版 `AgentMonitor-1.0.1-windows-x64-portable.zip` | 无需管理员权限，装完直接可用（当前暂未附加商业证书签名） |
-| **Android** | Android 13–17 手机 | `AgentMonitor-v1.0.1-release.apk` | 正式签名安装包；若此前装过开发测试版 `app-debug.apk`，请先卸载旧测试包再安装 |
+| **macOS** | Apple Silicon（M 系列芯片） | `AgentMonitor-1.1.0-macos-arm64.dmg` | 打开后拖入「应用程序」即可使用（当前为开发者本地签名，首次打开请看下方放行提示） |
+| **Windows** | Windows 11（64 位 `x64`） | `AgentMonitor-1.1.0-windows-x64-setup.exe` 或便携版 `AgentMonitor-1.1.0-windows-x64-portable.zip` | 无需管理员权限，装完直接可用（当前暂未附加商业证书签名） |
+| **Android** | Android 13–17 手机 | `AgentMonitor-v1.1.0-release.apk` | 正式签名安装包；若此前装过开发测试版 `app-debug.apk`，请先卸载旧测试包再安装 |
 
 <details>
 <summary><strong>首次打开或安装时遇到系统安全提示怎么办？（点击展开单应用放行方法）</strong></summary>
@@ -65,7 +65,7 @@
 
 - **macOS 15+**：将 `AgentMonitor.app` 拖入 `/Applications`（应用程序）并打开一次；弹出提示时先点 **完成（Done）**，随后前往 **系统设置 → 隐私与安全性 → 安全性**，在 `AgentMonitor` 旁点击 **仍要打开（Open Anyway）**。
 - **Windows 11**：运行安装程序或便携包时若出现 SmartScreen 提示，点击 **更多信息（More info）→ 仍要运行（Run anyway）**。
-- **Android / 小米 HyperOS**：安装 `AgentMonitor-v1.0.1-release.apk` 时，仅允许当前浏览器或文件管理器安装应用，并保持系统安全检测开启。
+- **Android / 小米 HyperOS**：安装 `AgentMonitor-v1.1.0-release.apk` 时，仅允许当前浏览器或文件管理器安装应用，并保持系统安全检测开启。
 
 </details>
 
@@ -99,8 +99,8 @@
 | --- | --- | --- |
 | **macOS（Apple Silicon）** | 电脑监控端 | **已在实机完整验证**：日常安装升级、开机自启、菜单栏常驻、多助手接入与额度同步均可稳定使用 |
 | **Android 13–17** | 手机查看端 | **已在小米 17 Pro（HyperOS 4 / Android 17）实机与模拟器完整验证**：扫码连接、超级岛实况胶囊、4 种尺寸小组件与 4G/5G 切换均已实测 |
-| **Windows 11（`x64`）** | 电脑监控端 | **已通过云端自动构建与安装/升级冒烟测试**（尚未在物理 Windows 11 真机做人工手测） |
-| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | 暂未适配 | 当前 `v1.0.1` 未打包或未验证，暂不支持 |
+| **Windows 11（`x64`）** | 电脑监控端 | **已在中文 Windows 11 真机与云端构建完整验证**：200% 高分屏界面、托盘快览、沙盒回环投递、多助手接入与安装/升级冒烟测试均已实测 |
+| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | 暂未适配 | 当前 `v1.1.0` 未打包或未验证，暂不支持 |
 
 ### 已适配的 9 款本地 AI 编程助手
 
@@ -114,7 +114,7 @@
 | **Qoder** | 支持（含国际版与国内版） | 本地用量 + 可选在线配额同步 | 自动识别本机已安装的 Qoder 配置目录 |
 | **ZCode** | 支持 | 本地用量 + 可选在线配额同步 | 在 **`Agent`** 页一键启用 / 撤销 |
 | **Qwen Code** | 支持 | 本地会话与用量统计 | 在 **`Agent`** 页一键启用 / 撤销 |
-| **DeepSeek Harness** | 支持 | 本地用量 + 可选官方余额同步 | 启用前请先运行 `dsh plugin --profile default add @deepseek-ai/dsh-hooks-claude-code` 安装官方桥接插件 |
+| **DeepSeek Harness** | 支持（免插件覆盖 Web / Desktop / CLI） | 本地用量 + 可选官方余额同步 | 直接点击 **`启用`** 即可免插件只读监控；如需毫秒级工具活动增强，也可按卡片提示为指定 Profile 选装同版本桥接插件 |
 
 完整的平台细节与测试记录可查阅 [支持矩阵](docs/desktop-lan/support-matrix.md) 与 [验收记录](docs/desktop-lan/verification.md)。
 
@@ -148,7 +148,7 @@
 <summary><strong>安全与隐私是怎么保障的？（点击查看只读架构图与隐私边界）</strong></summary>
 
 <p align="center">
-  <img src="./assets/readme/architecture-zh.svg" width="100%" alt="Agent Monitor v1.0.1 单向只读架构图">
+  <img src="./assets/readme/architecture-zh.svg" width="100%" alt="Agent Monitor v1.1.0 单向只读架构图">
 </p>
 
 - **物理级单向只读**：写入本地 AI 助手的观察脚本每次只向助手返回空结果 `{}`，绝不替你批准高危命令或干预任务运行；电脑端与远程中继均从协议层拒绝任何远程控制请求。

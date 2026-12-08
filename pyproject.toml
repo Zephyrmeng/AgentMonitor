@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-monitor"
-version = "1.0.1"
+version = "1.1.0"
 description = "Read-only mobile monitor, V1 single-authority relay, and macOS collector for local AI coding agents."
 readme = "README.md"
 license = {text = "MIT"}

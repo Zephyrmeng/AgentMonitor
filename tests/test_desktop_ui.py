@@ -578,7 +578,7 @@ from pathlib import Path
 descriptor, release = map(Path, sys.argv[1:3])
 tmp = descriptor.with_suffix('.tmp')
 tmp.write_text(json.dumps(dict(port=int(sys.argv[3]), bearer=sys.argv[4], launch_id='core',
-                               pid=os.getpid(), version='1.0.1')))
+                               pid=os.getpid(), version='1.1.0')))
 tmp.replace(descriptor)
 while not release.exists():
     time.sleep(0.015)
@@ -648,7 +648,7 @@ def test_supervisor_reattaches_surviving_core_and_shuts_it_down(app, tmp_path):
             try:
                 (tmp_path / "ipc-runtime.json").write_text(json.dumps({
                     "port": srv.server_port, "bearer": "survive-secret",
-                    "launch_id": "surviving-core", "pid": survivor.pid, "version": "1.0.1",
+                    "launch_id": "surviving-core", "pid": survivor.pid, "version": "1.1.0",
                 }), encoding="utf-8")
                 supervisor = CoreProcessSupervisor(tmp_path, [sys.executable, "-c", "import sys; sys.exit(99)"])
                 states, finished = [], []
