@@ -103,11 +103,12 @@ internal class MonitorRuntime(private val app: Application) {
     private val connectionValue = MutableStateFlow(TransportState.DISCONNECTED)
     val connection = connectionValue.asStateFlow()
     internal val manualRetrySignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    internal val directRoutes = DirectRouteTracker()
     private val reconnectValue = MutableStateFlow(0)
     val reconnects = reconnectValue.asStateFlow()
     private val timelineValue = MutableStateFlow<List<TimelineEntry>>(emptyList())
     val timeline = timelineValue.asStateFlow()
-    private val profileStore = ConnectionProfileStore(
+    internal val profileStore = ConnectionProfileStore(
         PreferenceStrings(preferences),
         SecureCredentialStore(PreferenceStrings(app.getSharedPreferences("encrypted_credentials", Context.MODE_PRIVATE))),
     ).apply {
@@ -209,23 +210,20 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     @Synchronized
-    fun saveLan(draft: PairingDraft.Lan, selection: LanService?, result: RedeemResult.Success): Boolean {
+    fun saveLan(draft: PairingDraft.Lan, selection: LanService?, result: RedeemResult.Success, winningTarget: DirectProbeTarget? = null): Boolean {
         if (appearance.active.value || !profileChangeInProgress) return false
         val existing = profiles.value.profiles.firstOrNull {
             it.mode == ConnectionMode.LAN && it.deviceId == draft.deviceId && it.spkiFingerprint == draft.spkiFingerprint
         }
+        val (savedEndpoint, savedAlts) = resolveSavedLanEndpoints(draft, selection, winningTarget)
         val profile = existing ?: ConnectionProfile(
-            UUID.randomUUID().toString(), ConnectionMode.LAN, draft.name, draft.endpoint.toString(),
-            deviceId = draft.deviceId, spkiFingerprint = draft.spkiFingerprint,
+            UUID.randomUUID().toString(), ConnectionMode.LAN, draft.name, savedEndpoint, draft.deviceId, draft.spkiFingerprint,
         )
         return changeProfile {
-            profileStore.saveAndActivate(
-                profile.copy(
-                    displayName = draft.name, phoneId = result.phoneId, serviceName = selection?.serviceName,
-                    endpoint = (selection?.endpoint ?: draft.endpoint).toString(), connectionHold = null,
-                ),
-                result.viewerToken,
-            )
+            profileStore.saveAndActivate(profile.copy(
+                displayName = draft.name, phoneId = result.phoneId, serviceName = selection?.serviceName ?: profile.serviceName,
+                endpoint = savedEndpoint, altEndpoints = savedAlts, connectionHold = null,
+            ), result.viewerToken)
         }
     }
 
@@ -272,6 +270,7 @@ internal class MonitorRuntime(private val app: Application) {
                 readCache()
             }
         }
+        directRoutes.clearExcept(profiles.value.activeProfileId)
         phaseValue.value = restoredPhase(profiles.value.active)
         notices.cancelPausedStatus()
         scope.launch { refreshWidget() }
@@ -331,6 +330,7 @@ internal class MonitorRuntime(private val app: Application) {
             persistCurrent(durable = true, phase = ConnectionPhase.STOPPED_TIMEOUT.takeIf { timedOut })
         }
         if (phase.value.requiresPairingAction || timedOut) notices.publishPausedStatus(status())
+        directRoutes.clearForProfile(null)
         setActive(false)
         serviceStopping = false
         record("监控服务结束")

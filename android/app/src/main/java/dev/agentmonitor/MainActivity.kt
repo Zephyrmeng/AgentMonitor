@@ -141,6 +141,7 @@ open class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         monitor.refreshLiveUpdateDiagnostics()
+        monitor.directRoutes.notifyAppForegrounded()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -469,7 +470,8 @@ private fun DiagnosticsRoute(
     val retries by runtime.reconnects.collectAsStateWithLifecycle()
     val logs by runtime.log.collectAsStateWithLifecycle()
     val diagnostics by runtime.liveUpdateDiagnostics.collectAsStateWithLifecycle()
-    DiagnosticsScreen(current, connection, activeProfile, retries, logs, diagnostics, contentPadding, onBack)
+    val directRoute by runtime.directRoutes.activeRoute.collectAsStateWithLifecycle()
+    DiagnosticsScreen(current, connection, activeProfile, retries, logs, diagnostics, contentPadding, onBack, directRoute)
 }
 
 @Composable

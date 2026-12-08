@@ -26,7 +26,10 @@ internal data class ConnectionProfile(
     val lastUpdatedAt: String? = null,
     val connectionHold: ConnectionPhase? = null,
     val credentialRef: String? = null,
+    val altEndpoints: List<EndpointCandidate> = emptyList(),
 )
+
+internal typealias HostConnectionProfile = ConnectionProfile
 
 @Serializable
 internal data class ConnectionProfiles(
@@ -194,7 +197,8 @@ internal class ConnectionProfileStore(
         return copy(profiles = if (updated.any { it.profileId == profile.profileId }) updated else updated + profile)
     }
 
-    private inline fun <reified T> decode(raw: String?): T? = raw?.let { runCatching { Json.decodeFromString<T>(it) }.getOrNull() }
+    private inline fun <reified T> decode(raw: String?): T? =
+        raw?.let { runCatching { profileStorageJson.decodeFromString<T>(it) }.getOrNull() }
 
     private fun cacheKey(profileId: String, field: String) = "profile/$profileId/$field"
     private fun alertKey(profileId: String?, authorityId: String?, eventId: String) =
@@ -204,14 +208,24 @@ internal class ConnectionProfileStore(
     companion object {
         private const val INDEX = "connection_profiles_v1"
         const val LEGACY_REMOTE = "default-remote"
+        private val profileStorageJson = Json { ignoreUnknownKeys = true }
     }
 }
 
 internal fun restoredPhase(profile: ConnectionProfile?): ConnectionPhase =
     if (profile == null) ConnectionPhase.UNCONFIGURED else profile.connectionHold ?: ConnectionPhase.UNREACHABLE
 
-internal fun unreachablePhase(mode: ConnectionMode, hasRemote: Boolean, leftLan: Boolean = true): ConnectionPhase =
-    if (mode == ConnectionMode.LAN && !hasRemote && leftLan) ConnectionPhase.LEFT_LAN_NO_REMOTE else ConnectionPhase.UNREACHABLE
+internal fun unreachablePhase(
+    mode: ConnectionMode,
+    hasRemote: Boolean,
+    leftLan: Boolean = true,
+    hasTailscale: Boolean = false,
+): ConnectionPhase =
+    if (mode == ConnectionMode.LAN && !hasRemote && !hasTailscale && leftLan) {
+        ConnectionPhase.LEFT_LAN_NO_REMOTE
+    } else {
+        ConnectionPhase.UNREACHABLE
+    }
 
 private val REMOTE_SWITCH_ELIGIBLE_PHASES = setOf(
     ConnectionPhase.LEFT_LAN_NO_REMOTE,

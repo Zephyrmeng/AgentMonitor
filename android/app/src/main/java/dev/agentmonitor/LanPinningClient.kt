@@ -15,6 +15,7 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.util.Base64
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
@@ -97,6 +98,8 @@ internal class LanPinningClient(
     private val endpoint: HttpUrl,
     network: Network?,
     resolvedAddress: InetAddress? = null,
+    connectTimeoutMillis: Long = 12_000L,
+    callTimeoutMillis: Long = 12_000L,
 ) {
     private val trust = LanTrustManager(deviceId, fingerprint)
     private val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
@@ -127,8 +130,8 @@ internal class LanPinningClient(
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
-            .connectTimeout(12, SECONDS)
-            .callTimeout(12, SECONDS)
+            .connectTimeout(connectTimeoutMillis, MILLISECONDS)
+            .callTimeout(callTimeoutMillis, MILLISECONDS)
             .pingInterval(20, SECONDS)
             .apply {
                 if (network != null) socketFactory(network.socketFactory)

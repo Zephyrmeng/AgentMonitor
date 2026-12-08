@@ -125,6 +125,7 @@ internal data class ActiveConnectionDiagnosticSummary(
 internal fun formatDiagnosticsActiveProfile(
     profile: ConnectionProfile?,
     connection: TransportState,
+    activeDirectRoute: ActiveDirectRoute? = null,
 ): ActiveConnectionDiagnosticSummary {
     if (profile == null) {
         return ActiveConnectionDiagnosticSummary(
@@ -134,12 +135,16 @@ internal fun formatDiagnosticsActiveProfile(
             endpointLabel = "—",
         )
     }
-    val endpoint = displayEndpoint(profile.endpoint)
+    val matchedRoute = activeDirectRoute?.takeIf {
+        profile.mode == ConnectionMode.LAN && it.profileId == profile.profileId
+    }
+    val endpoint = displayEndpoint(matchedRoute?.endpoint ?: profile.endpoint)
     val name = profile.displayName.trim().ifEmpty { endpoint }
+    val modeLabel = matchedRoute?.channelLabel ?: profile.mode.label
     return ActiveConnectionDiagnosticSummary(
         heroTitle = name,
         computerName = name,
-        modeLabel = profile.mode.label,
+        modeLabel = modeLabel,
         endpointLabel = endpoint,
     )
 }
@@ -154,12 +159,13 @@ internal fun DiagnosticsScreen(
     liveUpdate: LiveUpdateDiagnostics,
     contentPadding: PaddingValues,
     onBack: () -> Unit,
+    activeDirectRoute: ActiveDirectRoute? = null,
 ) {
     val snapshot = current?.snapshot
     val link = DisplayMapper.link(connection, snapshot)
     val context = LocalContext.current
-    val activeSummary = remember(activeProfile, connection) {
-        formatDiagnosticsActiveProfile(activeProfile, connection)
+    val activeSummary = remember(activeProfile, connection, activeDirectRoute) {
+        formatDiagnosticsActiveProfile(activeProfile, connection, activeDirectRoute)
     }
     var settingsUnavailable by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()

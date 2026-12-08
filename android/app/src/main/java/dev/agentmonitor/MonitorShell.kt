@@ -275,6 +275,7 @@ internal fun OverviewRouteHost(
     val liveTrigger by runtime.appearance.liveUpdateTrigger.collectAsStateWithLifecycle()
     val liveDiagnostics by runtime.liveUpdateDiagnostics.collectAsStateWithLifecycle()
     val liveSession by runtime.liveUpdateSessionState.collectAsStateWithLifecycle()
+    val activeDirectRoute by runtime.directRoutes.activeRoute.collectAsStateWithLifecycle()
     val liveNotice = remember(active, scenario, liveTrigger, liveDiagnostics, liveSession) {
         resolveOverviewLiveUpdateNotice(active, scenario, liveTrigger, liveDiagnostics, liveSession)
     }
@@ -343,6 +344,7 @@ internal fun OverviewRouteHost(
         onProfileClick = {
             if (profiles.profiles.isNotEmpty()) hostSwitcherOpen = true else onConnect()
         },
+        activeDirectRoute = activeDirectRoute,
         liveUpdateNotice = liveNotice,
         onOpenLiveUpdatePermission = {
             openNotificationSettings(context, runtime.notices.promotionSettingsIntent())
@@ -356,6 +358,7 @@ internal fun OverviewRouteHost(
         profiles = profiles,
         activePhase = phase,
         activeLink = DisplayMapper.link(transport, effectiveSnapshot ?: received?.snapshot),
+        activeDirectRoute = activeDirectRoute,
         onDismiss = { hostSwitcherOpen = false },
         onStop = onStop,
         onProfileSwitched = onRemoteActivated,

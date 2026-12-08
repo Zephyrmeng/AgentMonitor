@@ -249,14 +249,36 @@ internal fun OverviewConnectionCard(
     if (status.phase == ConnectionPhase.CONNECTED) return
 
     val colors = LocalSoftGlassColors.current
+    val tint = LocalResolvedEffect.current.useLightSurfaceTint
     val requiresPairing = status.phase.requiresPairingAction
-    MonitorSection("${profile.displayName} · ${profile.mode.label}") {
+    val troubleshootHints = remember(profile, status.phase) {
+        buildDisconnectTroubleshootingHints(profile, status.phase)
+    }
+    val modeHeaderLabel = if (profile.hasTailscaleCandidate) "局域网 / Tailscale" else profile.mode.label
+    MonitorSection("${profile.displayName} · $modeHeaderLabel") {
         Text(status.phase.label, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
         Text(
             listOfNotNull("数据已过期".takeIf { status.stale }, status.snapshotAlignedUpdateLabel(snapshot)).joinToString(" · "),
             color = colors.textSecondary,
             style = tabularStyle(MaterialTheme.typography.bodySmall),
         )
+        if (troubleshootHints.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(stepRowShape)
+                    .background(if (tint) colors.textPrimary.copy(alpha = 0.036f) else colors.staleSoft, stepRowShape)
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                for (hint in troubleshootHints) {
+                    Text(
+                        "• $hint",
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    )
+                }
+            }
+        }
         if (canSwitchToRemote) {
             MonitorActionButton(
                 if (switchingRemote) "正在切换…" else "切换到远程中继",

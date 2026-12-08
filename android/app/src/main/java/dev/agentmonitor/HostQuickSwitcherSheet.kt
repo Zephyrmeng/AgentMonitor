@@ -88,12 +88,16 @@ internal fun buildHostQuickSwitcherItems(
     profiles: ConnectionProfiles,
     activePhase: ConnectionPhase,
     activeLink: LinkHealth,
+    activeDirectRoute: ActiveDirectRoute? = null,
 ): List<HostSwitcherItemModel> {
     if (profiles.profiles.isEmpty()) return emptyList()
     val activeId = profiles.activeProfileId
     val ordered = profiles.profiles.sortedByDescending { it.profileId == activeId }
     return ordered.map { profile ->
         val isActive = profile.profileId == activeId
+        val matchedRoute = activeDirectRoute?.takeIf {
+            isActive && profile.mode == ConnectionMode.LAN && it.profileId == profile.profileId
+        }
         val (statusText, tone) = if (isActive) {
             when {
                 activePhase == ConnectionPhase.CONNECTED && activeLink == LinkHealth.ONLINE -> "在线" to V3Tone.RUNNING
@@ -117,8 +121,8 @@ internal fun buildHostQuickSwitcherItems(
             profileId = profile.profileId,
             displayName = profile.displayName,
             mode = profile.mode,
-            modeLabel = profile.mode.label,
-            endpointSummary = summarizeProfileEndpoint(profile.endpoint),
+            modeLabel = matchedRoute?.channelLabel ?: profile.mode.label,
+            endpointSummary = summarizeProfileEndpoint(matchedRoute?.endpoint ?: profile.endpoint),
             isActive = isActive,
             statusText = statusText,
             statusTone = tone,
@@ -165,6 +169,7 @@ internal fun HostQuickSwitcherSheet(
     onProfileSwitched: (RelayConfig?) -> Unit,
     onAddComputer: () -> Unit,
     onManageConnections: () -> Unit,
+    activeDirectRoute: ActiveDirectRoute? = null,
 ) {
     if (!open) return
     val colors = LocalSoftGlassColors.current
@@ -178,8 +183,8 @@ internal fun HostQuickSwitcherSheet(
 
     LaunchedEffect(Unit) { sheetVisible = true }
 
-    val items = remember(profiles, activePhase, activeLink) {
-        buildHostQuickSwitcherItems(profiles, activePhase, activeLink)
+    val items = remember(profiles, activePhase, activeLink, activeDirectRoute) {
+        buildHostQuickSwitcherItems(profiles, activePhase, activeLink, activeDirectRoute)
     }
 
     fun switchTo(targetId: String) {
