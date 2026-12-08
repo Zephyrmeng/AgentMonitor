@@ -142,11 +142,12 @@ class MonitorForegroundService : Service() {
                 monitor.control.state,
                 monitor.control.quickApprovalEnabled,
                 monitor.directRoutes.activeRoute,
+                monitor.control.activeDirectEndpoint,
                 controlRefreshSeq,
-            ) { controlState, quickEnabled, activeDirectRoute, _ ->
+            ) { controlState, quickEnabled, activeDirectRoute, activeDirectEndpoint, _ ->
                 selectQuickApprovalAction(
                     controlState = controlState,
-                    isDirectLan = activeDirectRoute != null && monitor.control.activeDirectEndpoint.value != null,
+                    isDirectLan = activeDirectRoute != null && activeDirectEndpoint != null,
                     quickApprovalEnabled = quickEnabled,
                 )
             }

@@ -408,4 +408,30 @@ class ControlV2Test {
         assertEquals(1_500L, withTimeout(2_000L) { delayed.await() })
         withTimeout(2_000L) { cleaned.await() }
     }
+
+    @Test
+    fun persistedClaimedJournalRecoversToUnknownAfterProcessRestart() {
+        val backing = mutableMapOf<String, String>()
+        val storage = object : StringStorage {
+            override fun read(key: String): String? = backing[key]
+            override fun write(changes: Map<String, String?>, durable: Boolean): Boolean {
+                changes.forEach { (k, v) -> if (v == null) backing.remove(k) else backing[k] = v }
+                return true
+            }
+        }
+        val beforeCrash = ControlJournalStore(storage = storage, idGenerator = { CONTROL_COMMAND_ID })
+        val claimed = beforeCrash.claim(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
+        assertIs<ControlClaimResult.Claimed>(claimed)
+        assertEquals(ControlJournalStatus.CLAIMED, beforeCrash.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
+
+        val afterRestart = ControlJournalStore(storage = storage, idGenerator = { "cmd-should-not-mint" })
+        val recovered = afterRestart.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)
+        assertEquals(ControlJournalStatus.UNKNOWN, recovered?.status)
+        assertEquals(CONTROL_COMMAND_ID, recovered?.commandId)
+
+        val retryClaim = afterRestart.claim(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
+        val reconcile = assertIs<ControlClaimResult.NeedsReconcile>(retryClaim)
+        assertEquals(CONTROL_COMMAND_ID, reconcile.entry.commandId)
+        assertEquals(ControlJournalStatus.UNKNOWN, reconcile.entry.status)
+    }
 }

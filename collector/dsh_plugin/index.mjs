@@ -239,8 +239,9 @@ export function apply(ctx, config = {}) {
         cleanup(); resolve(decision);
       };
       const settleLocal = (value) => {
-        if (settled || hostAborted) return;
+        if (settled) return;
         settled = true;
+        if (hostAborted) { cleanup(); resolve(value); return; }
         try { remoteAc.abort("local-decided"); } catch {}
         notifyResolve("local_settled");
         try {

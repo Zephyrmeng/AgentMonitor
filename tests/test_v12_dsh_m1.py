@@ -1004,3 +1004,51 @@ def test_dsh_plugin_control_disabled_and_missing_route_pass_through_synchronousl
     assert recs and all(r["supports_remote_control"] is False for r in recs if "supports_remote_control" in r)
     assert len([r for r in recs if r["hook_event_name"] == "PermissionRequest"]) == 2
     assert len([r for r in recs if r["hook_event_name"] == "Elicitation"]) == 1
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime unavailable")
+def test_dsh_plugin_host_abort_does_not_hang_when_local_resolves_cancelled(tmp_path: Path):
+    def responder(path, doc, index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        if path == "/ipc/v2/hook-gate/admit":
+            return 200, {"admitted": True}
+        if path == "/ipc/v2/hook-gate/wait":
+            time.sleep(0.5)
+            return 200, {"outcome": "handback", "reason": "host_aborted"}
+        if path == "/ipc/v2/hook-gate/resolve":
+            return 200, {"resolved": 1}
+        return 404, {"error": "unknown"}
+
+    scenario = """
+const { ctx, listeners } = makeCtx();
+mod.apply(ctx, { routePath, waitSegmentSeconds: 1, renewIntervalSeconds: 3600 });
+const approval = listeners.get("approval/request")[0];
+const hostAc = new AbortController();
+const resPromise = approval(
+  { sessionId: "sess-abort-resolve", callId: "call-ar", toolName: "Bash", signal: hostAc.signal },
+  (req) => new Promise((resolve) => {
+    req.signal.addEventListener("abort", () => {
+      resolve({ approved: false, cancelled: true });
+    }, { once: true });
+  }),
+);
+await wait(40);
+hostAc.abort("host-stop");
+const res = await Promise.race([
+  resPromise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error("hung_on_host_abort")), 1500)),
+]);
+await flush();
+out({ res, unhandled });
+"""
+    server = _GateServer(responder)
+    try:
+        route_file = _write_route(tmp_path / "am_data" / "route.json", server.port, control_enabled=True)
+        result = _run_driver(tmp_path, scenario, route_file, tmp_path / "missing_route.json")
+    finally:
+        server.close()
+
+    assert result["res"] == {"approved": False, "cancelled": True}
+    assert result["unhandled"] == []
+    assert any(b.get("reason") == "host_aborted" for b in server.bodies("/ipc/v2/hook-gate/resolve"))

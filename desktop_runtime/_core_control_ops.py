@@ -67,12 +67,31 @@ def sync_route_control_state(core):
     )
 
 
+def _sync_control_hook_timeouts(core):
+    """Align PermissionRequest timeouts (2s vs 120s) for owned Claude/CodeBuddy hooks without touching Codex."""
+    agents = getattr(core, "agents", None)
+    if agents is None:
+        return []
+    synced = []
+    for agent_id in ("claude", "codebuddy"):
+        try:
+            status = agents.check(agent_id)
+            if status.get("can_disable") and status.get("can_repair"):
+                updated = agents.repair(agent_id)
+                if updated.get("status") != "error":
+                    synced.append(agent_id)
+        except Exception:
+            continue
+    return synced
+
+
 def core_toggle_control(core, enabled, *, reason=None):
     if type(enabled) is not bool:
         raise ValueError("Control toggle requires a boolean.")
     result = core.control_gate.set_enabled(
         enabled, reason=reason or ("control_enabled" if enabled else "control_disabled"))
     sync_route_control_state(core)
+    _sync_control_hook_timeouts(core)
     return {**result, "has_controllable_phone": core.pairings.has_controllable_phone()}
 
 

@@ -144,15 +144,20 @@ class ApprovalGate:
                 if parse_utc_timestamp(entry.action["expires_at"]) < parse_utc_timestamp(wall_expiry):
                     entry.action["expires_at"] = wall_expiry
     def set_enabled(self, enabled: bool, *, reason: str = "control_disabled") -> dict:
+        removed, waiters = [], []
         with self._lock:
             self._enabled = bool(enabled)
-        handed_back = [] if enabled else self.handback_all(reason)
+            if not self._enabled:
+                self._resume_grace_until = 0.0
+                targets = [(aid, entry) for aid, entry in self._entries.items() if entry.state == "pending"]
+                removed, waiters = self._handback_locked(targets, reason)
+        self._wake(waiters)
         try:
-            self.audit_log.append_event("control_toggled", control_enabled=bool(enabled), reason=reason)
+            self.audit_log.append_event("control_toggled", control_enabled=self._enabled, reason=reason)
         except AuditUnavailableError:
             pass
         self._notify()
-        return {"control_enabled": self._enabled, "handed_back": handed_back}
+        return {"control_enabled": self._enabled, "handed_back": removed}
     def register_client(self, client_id: str, phone_id: str, scope: str) -> None:
         scope = validate_scope(scope)
         with self._lock:
@@ -287,13 +292,15 @@ class ApprovalGate:
         if removed:
             self._notify()
         return removed
-    def handback_all(self, reason: str = "control_disabled") -> list[str]:
+    def handback_all(self, reason: str = "control_disabled", *, clear_grace: bool = False) -> list[str]:
         self._sweep()
         with self._lock:
+            if clear_grace:
+                self._resume_grace_until = 0.0
             targets = [(aid, entry) for aid, entry in self._entries.items() if entry.state == "pending"]
             removed, waiters = self._handback_locked(targets, reason)
         self._wake(waiters)
-        if removed:
+        if removed or clear_grace:
             self._notify()
         return removed
     def _finalize(self, cmd: dict, audit_id: str, phone_id: str, *, status: str, delivered: str,
@@ -337,7 +344,16 @@ class ApprovalGate:
             command_id=cmd["command_id"], action_id=cmd["action_id"], phone_id=phone_id,
             kind=cmd["kind"], audit_id=audit_id, expected_created_at=cmd["expected_created_at"])
         if not reserved:
-            if record["phone_id"] != phone_id:
+            conflict = record["phone_id"] != phone_id
+            try:
+                self.audit_log.append_outcome(
+                    audit_id, status="rejected" if conflict else record.get("status", "applied"),
+                    delivered="none" if conflict else record.get("delivered", "confirmed"),
+                    command_id=cmd["command_id"], action_id=cmd["action_id"], phone_id=phone_id,
+                    kind=cmd["kind"], reason="command_id_conflict" if conflict else "duplicate_command_replay")
+            except AuditUnavailableError:
+                pass
+            if conflict:
                 raise ControlGateError(409, "COMMAND_ID_CONFLICT", "command_id belongs to another phone.")
             return record
         failure, waiters, expired = None, [], []

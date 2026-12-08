@@ -377,3 +377,33 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
             await asyncio.gather(*waits, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+def test_disable_and_remote_switch_clear_resume_grace_window(tmp_path):
+    now = [100.0]
+    gate = ApprovalGate(tmp_path / "data", enabled=True, monotonic=lambda: now[0], resume_wait_seconds=120.0)
+    gate.register_client("ws-1", "phone-1", "control")
+    act = _action("act-grace", created_at=utc_now_iso(), expires_at=utc_now_iso(time.time() + 60))
+    assert gate.admit_and_register(act)["admitted"] is True
+
+    # Phone disconnects -> enters 120s resume grace window
+    gate.unregister_client("ws-1")
+    assert gate.in_resume_grace() is True
+
+    # Disabling control must clear grace window so re-enabling with 0 phones cannot admit
+    res = gate.set_enabled(False, reason="control_disabled")
+    assert res["handed_back"] == ["act-grace"]
+    assert gate.in_resume_grace() is False
+    gate.set_enabled(True, reason="control_enabled")
+    assert gate.in_resume_grace() is False
+    act2 = _action("act-no-phone", created_at=utc_now_iso(), expires_at=utc_now_iso(time.time() + 60))
+    denied = gate.admit_and_register(act2)
+    assert denied["admitted"] is False and denied["reason"] == "no_online_client"
+
+    # Explicit clear_grace on remote profile switch also clears grace window
+    gate.register_client("ws-2", "phone-1", "control")
+    assert gate.admit_and_register(act2)["admitted"] is True
+    gate.unregister_client("ws-2")
+    assert gate.in_resume_grace() is True
+    assert gate.handback_all("switched_to_remote", clear_grace=True) == ["act-no-phone"]
+    assert gate.in_resume_grace() is False

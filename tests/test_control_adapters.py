@@ -453,3 +453,56 @@ def test_hook_timeout_split_codex_trust_hash_and_plans():
                                                  "disabled_timeout": 2, "control_wait_sec": 115}
         if name == "claude":
             assert control["onFailure"] == "continue"
+
+
+def test_core_toggle_control_syncs_owned_claude_and_codebuddy_permission_timeouts_only(tmp_path):
+    from types import SimpleNamespace
+    from desktop_runtime._core_control_ops import core_toggle_control
+    from desktop_runtime.agent_manager import AgentManager
+    from desktop_runtime.control_gate import ApprovalGate
+
+    home = tmp_path / "home"
+    for rel, filename in ((".claude", "settings.json"), (".codebuddy", "settings.json"), (".codex", "hooks.json")):
+        d = home / rel
+        d.mkdir(parents=True)
+        (d / filename).write_text("{}", encoding="utf-8")
+    helper = tmp_path / "agent-monitor-hook"
+    helper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    helper.chmod(0o755)
+    gate = ApprovalGate(tmp_path / "data", enabled=False)
+    agents = AgentManager(
+        tmp_path / "data", [str(helper)], tmp_path / "state.json",
+        home_dir=home, env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        platform="darwin", control_enabled_provider=gate.is_enabled,
+    )
+    assert agents.enable("claude")["status"] == "connected_idle"
+    assert agents.enable("codebuddy")["status"] == "connected_idle"
+    assert agents.enable("codex")["status"] in ("connected_idle", "awaiting_trust")
+    codex_before = (home / ".codex" / "hooks.json").read_bytes()
+
+    core = SimpleNamespace(
+        control_gate=gate, agents=agents, data_dir=tmp_path / "data",
+        _ipc_port=None, _hook_bearer=None, controller=None,
+        pairings=SimpleNamespace(has_controllable_phone=lambda: False),
+    )
+
+    def _perm_timeout(cfg_path):
+        doc = json.loads(cfg_path.read_text("utf-8"))
+        return doc["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"]
+
+    assert _perm_timeout(home / ".claude" / "settings.json") == 2
+    assert _perm_timeout(home / ".codebuddy" / "settings.json") == 2
+
+    core_toggle_control(core, True)
+    assert _perm_timeout(home / ".claude" / "settings.json") == 120
+    assert _perm_timeout(home / ".codebuddy" / "settings.json") == 120
+    assert agents.check("claude")["status"] == "connected_idle"
+    assert agents.check("codebuddy")["status"] == "connected_idle"
+    assert (home / ".codex" / "hooks.json").read_bytes() == codex_before
+
+    core_toggle_control(core, False)
+    assert _perm_timeout(home / ".claude" / "settings.json") == 2
+    assert _perm_timeout(home / ".codebuddy" / "settings.json") == 2
+    assert agents.check("claude")["status"] == "connected_idle"
+    assert agents.check("codebuddy")["status"] == "connected_idle"
+    assert (home / ".codex" / "hooks.json").read_bytes() == codex_before

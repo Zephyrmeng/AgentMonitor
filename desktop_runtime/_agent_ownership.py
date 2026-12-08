@@ -10,7 +10,7 @@ import re, shlex
 
 from ._agent_hooks import (
     _AG_GROUP, HookConflict, NAMES, codex_key, codex_state, digest, hook_groups, plain_file,
-    read_document, read_raw_file,
+    read_document, read_raw_file, with_control_wait_arg,
 )
 from ._agent_dsh_lifecycle import has_live_dsh_instance_hooks
 from ._agent_hooks_extended import is_agent_monitor_command, zcode_command_token
@@ -92,7 +92,9 @@ def validate_ownership_record(agent: str, path: Path, record: object) -> str:
             if (h.get("type") != "process" or not isinstance(h.get("command"), str)
                     or not isinstance(h.get("args"), list) or zcode_command_token(h) != cmd):
                 return "corrupt"
-        elif h.get("type") != "command" or h.get("command") != cmd:
+        elif h.get("type") != "command" or h.get("command") not in (
+            (cmd, with_control_wait_arg(cmd)) if key == "PermissionRequest" and agent in ("claude", "codebuddy", "codex") else (cmd,)
+        ):
             return "corrupt"
     return "valid"
 

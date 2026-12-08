@@ -158,7 +158,8 @@ class DesktopCore:
                              port=self.lan_port, alias=self.display_name, advertise=self.advertise)
         self.agents = AgentManager(self.data_dir, self.helper, self.controller.state_path,
                                    home_dir=self.home, env=self.env,
-                                   last_signal=lambda agent: self._signals.get(agent, (None, False)))
+                                   last_signal=lambda agent: self._signals.get(agent, (None, False)),
+                                   control_enabled_provider=self.control_gate.is_enabled)
 
     def _guard_remote(self, endpoint, bearer):
         return make_guarded_remote_transport(self, endpoint, bearer)
@@ -438,6 +439,7 @@ class DesktopCore:
                 raise
             if profile.mode == "remote":
                 self.cancel_offer()
+                self.control_gate.handback_all("switched_to_remote", clear_grace=True)
                 await self.lan.stop()
         return {"active_profile_id": profile_id, "mode": profile.mode}
 

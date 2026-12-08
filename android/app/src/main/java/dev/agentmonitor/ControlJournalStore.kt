@@ -129,14 +129,26 @@ internal class ControlJournalStore(
         } catch (_: Exception) {
             null
         } ?: return
+        var recovered = false
         for (element in array) {
             val obj = element as? JsonObject ?: continue
             val actionId = obj.string("action_id") ?: continue
             val expected = obj.string("expected_created_at") ?: continue
             val commandId = obj.string("command_id") ?: continue
             val kind = ControlKind.fromWire(obj.string("kind")) ?: continue
-            val status = parseStatus(obj.string("status")) ?: continue
+            val rawStatus = parseStatus(obj.string("status")) ?: continue
+            val status = if (rawStatus == ControlJournalStatus.CLAIMED) {
+                recovered = true
+                ControlJournalStatus.UNKNOWN
+            } else {
+                rawStatus
+            }
             val updatedAt = (obj["updated_at"] as? JsonPrimitive)?.content?.toLongOrNull() ?: clock()
+            val detail = if (rawStatus == ControlJournalStatus.CLAIMED) {
+                obj.string("detail") ?: "interrupted_before_response"
+            } else {
+                obj.string("detail")
+            }
             records[pinKey(actionId, expected)] = ControlJournalEntry(
                 commandId = commandId,
                 actionId = actionId,
@@ -144,10 +156,13 @@ internal class ControlJournalStore(
                 kind = kind,
                 status = status,
                 updatedAtEpochMs = updatedAt,
-                detail = obj.string("detail"),
+                detail = detail,
             )
         }
         trimLocked()
+        if (recovered) {
+            persistLocked()
+        }
     }
 
     private fun parseStatus(raw: String?): ControlJournalStatus? =

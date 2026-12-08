@@ -40,7 +40,7 @@ _ALIASES = {
 
 class AgentManager:
     def __init__(self, data_dir, helper_executable, state_file, *, home_dir=None, env=None,
-                 platform=None, last_signal=None):
+                 platform=None, last_signal=None, control_enabled_provider=None):
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.manifest = self.data_dir / "managed-hooks.json"
@@ -54,6 +54,7 @@ class AgentManager:
         self.helper = helper_args(helper_executable, self.env)
         self.state_file = Path(state_file).resolve()
         self.last_signal = last_signal if last_signal is not None else self._last_signal
+        self._control_enabled_provider = control_enabled_provider
         self.paths = {
             "claude": config_dir(self.home, self.env.get("CLAUDE_CONFIG_DIR"), ".claude", self.env) / "settings.json",
             "codex": config_dir(self.home, self.env.get("CODEX_HOME"), ".codex", self.env) / "hooks.json",
@@ -93,7 +94,8 @@ class AgentManager:
             token = zcode_command_token(handler)
             return token, expected_groups("zcode", handler)
         command = hook_command(self.helper, self.state_file, SOURCES[agent], self.platform, self.env)
-        return command, expected_groups(agent, command)
+        control_enabled = bool(self._control_enabled_provider()) if self._control_enabled_provider is not None else False
+        return command, expected_groups(agent, command, control_enabled=control_enabled)
 
     def _salvage_corrupt_manifest(self, base_entries=None):
         entries = dict(base_entries) if isinstance(base_entries, dict) else load_salvage_entries(self.manifest)

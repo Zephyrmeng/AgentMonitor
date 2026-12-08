@@ -311,11 +311,11 @@ private fun HoldToApproveButton(
                         pressToken = token
                         holding = true
                         progress = 0f
-                        val startedAt = System.currentTimeMillis()
+                        val startedAtNs = System.nanoTime()
                         scope.launch {
                             while (token == pressToken) {
-                                val elapsed = System.currentTimeMillis() - startedAt
-                                val next = (elapsed.toFloat() / HOLD_APPROVE_DURATION_MS).coerceIn(0f, 1f)
+                                val elapsedMs = (System.nanoTime() - startedAtNs) / 1_000_000f
+                                val next = (elapsedMs / HOLD_APPROVE_DURATION_MS).coerceIn(0f, 1f)
                                 progress = next
                                 if (next >= 1f) break
                                 delay(16L)
