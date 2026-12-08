@@ -40,6 +40,10 @@ class Endpoint(Enum):
     AGENTS_HEALTH = ("GET", "agents/health")
     CLEANUP = ("POST", "uninstall-cleanup")
     UPDATES = ("GET", "updates/check")
+    CONTROL_TOGGLE = ("POST", "control/toggle")
+    DEVICE_SCOPE = ("POST", "devices/{item}/scope")
+    CONTROL_STATE = ("GET", "control/state")
+    CONTROL_AUDIT = ("GET", "control/audit")
 
 
 READ_ERRORS = {
@@ -52,6 +56,8 @@ READ_ERRORS = {
     Endpoint.SETTINGS: "无法读取桌面设置",
     Endpoint.DOCTOR: "无法运行端到端健康体检",
     Endpoint.DIAGNOSTICS_SUMMARY: "无法生成脱敏诊断摘要",
+    Endpoint.CONTROL_STATE: "无法读取手机控制状态",
+    Endpoint.CONTROL_AUDIT: "无法读取控制审计日志",
 }
 ACTION_ERRORS = {
     Endpoint.START: "无法开启监控",
@@ -71,6 +77,8 @@ ACTION_ERRORS = {
     Endpoint.DOCTOR_PROBE: "无法完成端到端信号自测",
     Endpoint.DIAGNOSTICS_SUMMARY: "无法生成脱敏诊断摘要",
     Endpoint.DISMISS_FAILED: "未能清除失败记录",
+    Endpoint.CONTROL_TOGGLE: "无法切换手机交互控制开关",
+    Endpoint.DEVICE_SCOPE: "无法更新手机控制权限",
 }
 
 
@@ -83,6 +91,10 @@ def format_ipc_error_text(endpoint: Endpoint, error: "IpcError") -> str:
         return "未检测到已安装的 Claude Code，请先安装后再开启本地配额旁路"
     if error.code == "claude_statusline_conflict":
         return "无法更新 Claude Code 的 settings.json，请检查配置文件格式与权限"
+    if error.code == "audit_unavailable":
+        return "控制审计日志暂不可用，请检查本地存储权限后重试"
+    if error.code == "phone_not_found":
+        return "未找到该手机记录，请刷新已配对手机列表"
     return READ_ERRORS.get(endpoint) or ACTION_ERRORS.get(endpoint) or "未能完成操作"
 
 
@@ -131,7 +143,7 @@ def request(runtime: Runtime, endpoint: Endpoint, body: dict[str, Any] | None = 
     method, path = endpoint.value
     if (endpoint is Endpoint.AGENT_ACTION and action not in {"enable", "check", "repair", "disable"}
             or endpoint in {
-                Endpoint.AGENT_ACTION, Endpoint.PHONE_REVOKE,
+                Endpoint.AGENT_ACTION, Endpoint.PHONE_REVOKE, Endpoint.DEVICE_SCOPE,
                 Endpoint.PROFILE_DELETE, Endpoint.REMOTE_QR,
             } and (not item or item in {".", ".."} or "/" in item or "\\" in item)):
         return IpcResult(error=IpcError("invalid_request", "无法执行此操作"))

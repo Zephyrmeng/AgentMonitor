@@ -237,6 +237,45 @@ class IpcClient(QObject):
         body: dict[str, Any] = {"run_ids": list(run_ids)} if run_ids is not None else {}
         self.submit(Endpoint.DISMISS_FAILED, callback or (lambda _: None), body=body)
 
+    def toggle_control(
+        self,
+        enabled: bool,
+        callback: Callback | None = None,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        body: dict[str, Any] = {"enabled": bool(enabled)}
+        if isinstance(reason, str) and reason:
+            body["reason"] = reason
+        self.submit(Endpoint.CONTROL_TOGGLE, callback or (lambda _: None), body=body)
+
+    def set_device_scope(
+        self,
+        phone_id: str,
+        scope: str,
+        callback: Callback | None = None,
+    ) -> None:
+        self.submit(
+            Endpoint.DEVICE_SCOPE, callback or (lambda _: None),
+            body={"scope": scope}, item=phone_id,
+        )
+
+    def get_control_state(self, callback: Callback | None = None) -> None:
+        self.submit(Endpoint.CONTROL_STATE, callback or (lambda _: None))
+
+    def get_control_audit(self, limit: int = 100, callback: Callback | None = None) -> None:
+        body = {"limit": max(1, min(500, int(limit)))}
+        self.submit(Endpoint.CONTROL_AUDIT, callback or (lambda _: None), body=body)
+
+    def start_pairing(
+        self,
+        callback: Callback | None = None,
+        *,
+        initial_scope: str | None = None,
+    ) -> None:
+        body = {"initial_scope": initial_scope} if initial_scope is not None else None
+        self.submit(Endpoint.PAIR_START, callback or (lambda _: None), body=body)
+
     def drain(self) -> None:
         self._closing = True
         if not self._callbacks:

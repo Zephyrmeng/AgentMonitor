@@ -10,8 +10,11 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QSystemTrayIcon, QVBoxLayout
 
 from desktop_runtime.diagnostics import VERSION
-from desktop_ui._agent_error_texts import format_batch_enable_outcome
-from desktop_ui.brand_icons import agent_display_name
+from desktop_ui._main_window_control import (
+    MainWindowControlController,
+    dismiss_failed_runs as _dismiss_failed_runs,
+    enable_all_agents as _enable_all_agents,
+)
 from desktop_ui.collapsible import make_stable_scroll_area
 from desktop_ui.controls import RefreshSpinButton
 from desktop_ui.ipc_client import CoreState, IpcClient
@@ -55,12 +58,14 @@ class MainWindow(QMainWindow):
         brand_bar = QHBoxLayout(); brand_bar.setSpacing(8)
         icon_badge = QLabel(); icon_badge.setPixmap(pulse_icon().pixmap(24, 24))
         brand_bar.addWidget(icon_badge); brand_bar.addWidget(label("AgentMonitor", style="brand"))
-        brand_bar.addWidget(label(f"桌面端 · 只读 · v{VERSION}", style="chip")); brand_bar.addStretch()
+        self.mode_chip = label(f"桌面端 · 只读 · v{VERSION}", style="chip")
+        brand_bar.addWidget(self.mode_chip); brand_bar.addStretch()
         self.header_state = AnimatedStatusPill("◌ 连接中", "neutral"); brand_bar.addWidget(self.header_state)
         self.refresh_btn = RefreshSpinButton("刷新"); self.refresh_btn.clicked.connect(self.refresh); brand_bar.addWidget(self.refresh_btn); shell.addLayout(brand_bar)
 
         self.feedback = AnimatedBanner(tone="error", parent=root)
         shell.addWidget(self.feedback)
+        self.control = MainWindowControlController(self)
 
         self.tabs = SoftGlassTabView(self)
         self.tabs.setAccessibleName("AgentMonitor 页面")
@@ -80,11 +85,15 @@ class MainWindow(QMainWindow):
         self.devices = DevicesPage(
             self.perform, self.submit, self.refresh_phones, self._open_remote_settings,
             self._report_error, on_toast=self.show_toast,
+            on_scope_change=self.control.set_device_scope,
+            on_open_control_settings=self.control.open_control_settings,
         )
         self.settings = SettingsPage(
             self.perform, self.show_diagnostics, on_toast=self.show_toast,
             on_reopen_onboarding=self._reopen_onboarding_from_settings,
             on_doctor_repaired=lambda: self.read(Endpoint.AGENTS, self._render_agents),
+            on_toggle_control=self.control.toggle_control,
+            on_open_control_audit=self.control.open_audit_dialog,
         )
         self.drawer, self.diagnostics, self._diag_collapse = (self.settings.drawer, self.settings.diagnostics, self.settings.diag_collapse)
 
@@ -152,24 +161,7 @@ class MainWindow(QMainWindow):
             self.tabs.nav.set_badge(1, cnt, tone="warn")
 
     def enable_all_agents(self):
-        if self._busy or self._quitting or self.client.runtime is None:
-            return
-        self.status.enable_all_btn.set_status("loading", "正在接入…")
-        self.agents.enable_all_btn.set_status("loading", "正在接入…")
-
-        def _ok(data: dict):
-            self.status.enable_all_btn.set_status("idle"); self.agents.enable_all_btn.set_status("idle")
-            if isinstance(data.get("agents"), list):
-                self._render_agents({"agents": data["agents"]})
-            inline_txt, toast_txt, tone = format_batch_enable_outcome(data, agent_display_name)
-            self.status.show_batch_enable_feedback(inline_txt, tone=tone)
-            self.show_toast(toast_txt, tone=tone)
-
-        def _err(*_):
-            self.status.enable_all_btn.set_status("idle"); self.agents.enable_all_btn.set_status("idle")
-
-        if self.perform(Endpoint.ENABLE_ALL_AGENTS, on_success=_ok, on_error=_err) is False:
-            _err()
+        _enable_all_agents(self)
 
     def _open_doctor_panel(self):
         self.reveal(); self.tabs.setCurrentIndex(3)
@@ -211,6 +203,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         event.ignore()
         if self.devices.dialog is not None: self.devices.dialog.reject()
+        self.control.close_dialogs()
         self.hide()
         offscreen = os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen" or QGuiApplication.platformName().lower() == "offscreen"
         if not self._hide_tip_shown and not offscreen and self.tray.isVisible():
@@ -256,6 +249,7 @@ class MainWindow(QMainWindow):
             self.status.unavailable(text)
             set_pill(self.header_state, f"◌ {text}", "bad" if state.phase == "error" else "neutral")
             self.agents.render([]); self.devices.render_phones([])
+            self.control.reset_unavailable()
             if self.devices.dialog is not None: self.devices.dialog.reject()
             self.status.show_error()
             if state.detail: self.note(state.detail)
@@ -267,6 +261,7 @@ class MainWindow(QMainWindow):
             self.refresh()
             self.read(Endpoint.PROFILES, self._render_profiles)
             self.read(Endpoint.SETTINGS, self._render_settings)
+            self.control.refresh_state()
         self.note(f"core: {state.phase} | restarts: {state.restarts}")
         self._update_controls()
 
@@ -287,7 +282,7 @@ class MainWindow(QMainWindow):
                 if endpoint == Endpoint.STATUS:
                     self._status = {}; self.status.unavailable("无法确认监控状态")
                     set_pill(self.header_state, "⚠ 连接异常", "bad"); self._update_controls()
-                if endpoint != Endpoint.AGENTS_HEALTH:
+                if endpoint not in {Endpoint.AGENTS_HEALTH, Endpoint.CONTROL_STATE}:
                     self._report_error(endpoint, result.error)
             else:
                 callback(result.data)
@@ -307,6 +302,7 @@ class MainWindow(QMainWindow):
         if index == 3:
             self.read(Endpoint.PROFILES, self._render_profiles)
             if not self.settings.loaded: self.read(Endpoint.SETTINGS, self._render_settings)
+        if index in (2, 3): self.control.refresh_state()
 
     def refresh_phones(self): self.read(Endpoint.PHONES, self._render_phones)
 
@@ -441,25 +437,7 @@ class MainWindow(QMainWindow):
         return True
 
     def dismiss_failed_runs(self, run_ids=None):
-        if self._busy or self._quitting or self.client.runtime is None:
-            return False
-        self.feedback.set_shown(False); self._busy = True; self._update_controls()
-        runtime = self.client.runtime
-
-        def finished(result):
-            self._busy = False; self._update_controls()
-            if self._quitting or runtime != self.client.runtime: return
-            if result.error:
-                self._report_error(Endpoint.DISMISS_FAILED, result.error)
-                return
-            board = result.data.get("board") if isinstance(result.data, dict) else None
-            if isinstance(board, dict):
-                self._status = {**self._status, "board_summary": board}; self._render_status(self._status)
-                self.show_toast("已清除失败记录")
-            self.refresh()
-
-        self.client.dismiss_failed(run_ids=run_ids, callback=finished)
-        return True
+        return _dismiss_failed_runs(self, run_ids)
 
     def show_diagnostics(self, visible):
         self.drawer.setChecked(visible)
@@ -483,6 +461,7 @@ class MainWindow(QMainWindow):
 
     def _begin_exit(self):
         if self.devices.dialog is not None: self.devices.dialog.reject()
+        self.control.close_dialogs()
         self._quitting = True; self.timer.stop(); self.health_timer.stop()
         motion_clock().set_window_visible(self, False); self._update_controls()
         self.feedback.set_tone("info"); self.feedback.setText("正在退出 AgentMonitor…"); self.feedback.set_shown(True)

@@ -205,6 +205,10 @@ def ipc_server():
                 self.reply({"revoked": True, "disconnected_streams": 1})
             elif route == "updates/check":
                 self.reply({"code": "rate_limit", "message": "Try later", "action": "retry", "retryable": True}, 429)
+            elif route == "control/state":
+                self.reply({"control_enabled": False, "device_scope": "control",
+                            "online_controllable_clients": 0, "in_resume_grace": False,
+                            "pending_actions": [], "has_controllable_phone": False})
             elif route == "shutdown":
                 self.reply({"ok": True})
             else:

@@ -11,6 +11,7 @@ from desktop_runtime.diagnostics import VERSION
 from desktop_ui.controls import (
     AnimatedCopyButton, SoftGlassComboBox, SoftGlassSwitch, StatusButton,
 )
+from desktop_ui.control_settings_card import ControlSettingsSection
 from desktop_ui.doctor_panel import DoctorPanel
 from desktop_ui.file_actions import reveal_action_label, reveal_in_file_manager
 from desktop_ui.ipc_transport import Endpoint
@@ -52,6 +53,7 @@ class SettingsPage:
     def __init__(
         self, perform, on_toggle_diagnostics=None, on_toast=None,
         on_reopen_onboarding=None, on_doctor_repaired=None,
+        on_toggle_control=None, on_open_control_audit=None,
     ):
         self.perform = perform
         self._on_toggle_diagnostics = on_toggle_diagnostics or (lambda _: None)
@@ -107,6 +109,11 @@ class SettingsPage:
 
         self.quota = QuotaSettingsSection(self.perform, parent_widget=self.widget, on_toast=self._on_toast)
         self.quota.attach_to(layout)
+        self.control = ControlSettingsSection(
+            on_toggle_control or (lambda *_: None), on_open_control_audit or (lambda: None),
+            parent_widget=self.widget,
+        )
+        self.control.attach_to(layout)
 
         layout.addLayout(section_header("远程自托管", "进阶配置"))
         remote_card, remote_box = card(spacing=10)
@@ -227,6 +234,13 @@ class SettingsPage:
             ctrl.setEnabled(allow)
         self.quota.set_busy(busy, ready)
         self.doctor.set_busy(busy, ready)
+        self.control.set_busy(busy, ready)
+
+    def render_control_state(self, state: dict | None, *, handed_back_count: int = 0) -> None:
+        self.control.render(state, handed_back_count=handed_back_count)
+
+    def focus_control_section(self) -> None:
+        self.control.toggle_switch.setFocus()
 
     def run_doctor_now(self) -> None:
         self.doctor.run_btn.setFocus()
