@@ -2,6 +2,23 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.2.0] - 2026-12-08
+
+Reliability, zero-friction onboarding, diagnostics, and multi-network release featuring first-launch one-click batch onboarding, 5-tier agent discovery, decoupled `route.json` hook routing, bundled native read-only DeepSeek Harness observer plugin, end-to-end Doctor self-check and synthetic probe, Diagnostic Bundle v2 with deterministic CLI and AI fix prompts, concurrent LAN/Tailscale multi-endpoint racing with automatic LAN recovery, and macOS tray popover fixes.
+
+### Zero-Friction Onboarding & Agent Integration (`desktop_runtime/`, `collector/`, `platform_adapters/`)
+- **First-launch one-click onboarding & 5-tier discovery (`desktop_runtime/_agent_codex_and_batch.py`, `agent_manager.py`, `_agent_dsh_discovery.py`, `platform_adapters/_shell_path.py`)**: Upgraded agent detection to 5-tier discovery (including login-shell PATH resolution) with first-launch one-click enable-all onboarding, explicit `opted_out` tracking so disabled agents never re-trigger batch enable loops, and sanitized `probe_attempts` diagnostics.
+- **Decoupled `route.json` hook routing (`desktop_runtime/_route_config.py`, `hook_entry.py`, `_hook_ipc_fallback.py`)**: Decoupled installed hook commands from dynamic IPC port/bearer rotation via `0600` `route.json` with proxy-bypass loopback delivery (`ProxyHandler({})`), so restarting the desktop app requires zero hook rewrites.
+- **Antigravity native plugin dir, Codex `trusted_hash` & bundled DeepSeek Harness observer (`desktop_runtime/_agent_antigravity_ops.py`, `_agent_dsh_*.py`, `collector/dsh_plugin/index.mjs`, `collector/dsh_projcache_poller.py`, `collector/_dsh_projcache_signals.py`)**: Added Antigravity native plugin directory management (respecting `GEMINI_CONFIG_DIR` with symlink rejection), Codex `trusted_hash` alignment, and a bundled read-only DeepSeek Harness observer plugin (`collector/dsh_plugin/index.mjs`) paired with upgraded `session_projcache` signal detection and seamless `v1.0.1` passive upgrade cleanup.
+
+### Doctor Self-Check, Diagnostics v2 & Desktop UX (`desktop_runtime/`, `desktop_ui/`)
+- **End-to-end Doctor self-check & zero-pollution synthetic loopback probe (`desktop_runtime/doctor.py`, `_core_v12_ops.py`, `_core_ipc.py`, `_hook_cli_commands.py`, `desktop_ui/doctor_panel.py`)**: Added a non-blocking `Doctor` panel (`asyncio.to_thread` + frozen-safe `/usr/bin/stat` path probe) and deterministic CLI (`agent-monitor-hook doctor --json` / `--probe`), running synthetic `ingest -> outbox -> board` verification strictly in-memory without touching production `outbox.sqlite`, `lan-relay.sqlite`, or remote relays, with status-aware one-click fix feedback (`已修复` / `待信任` / `修复失败`).
+- **Diagnostic Bundle v2 & zero-secret AI fix prompts (`desktop_runtime/_diag_redactor.py`, `diagnostics.py`, `desktop_ui/_agent_ai_prompt.py`, `_agent_card.py`)**: Strengthened recursive credential/UUID/compound-key redaction (`csrfToken`, `ipc_bearer`, `pairing_secret`, etc.) and added one-click sanitized **复制给 AI 修复** prompts for broken agent setups.
+- **macOS menu-bar popover & multi-interface server polish (`desktop_ui/tray_popover.py`, `pages_devices.py`, `desktop_runtime/lan_server.py`, `_tailscale.py`)**: Fixed macOS tray popover button spacing/overlap and active-running visibility, added Tailscale IP detection & status display, and hardened multi-interface socket cleanup on bind errors.
+
+### Android Multi-Endpoint Racing & Automatic LAN Recovery (`versionCode = 24`, `versionName = "1.2.0"`)
+- **250ms LAN-first concurrent racer & Tailscale fallback (`EndpointRacer.kt`, `DirectRouteCoordinator.kt`, `PairingUriParser.kt`, `PairingV2Models.kt`, `LanPinningClient.kt`, `RelayStreamClient.kt`, `ConnectionProfileStore.kt`)**: Added multi-endpoint pairing URI parsing and 250ms LAN-first concurrent racing across LAN IPv4 and Tailscale endpoints with pinned-SPKI TLS verification and automatic background promotion back to LAN when returning to the home Wi-Fi network, plus updated connection cards and diagnostics views (`OverviewCommandDeck.kt`, `OnboardingConnectCards.kt`, `HostQuickSwitcherSheet.kt`, `DiagnosticsScreen.kt`).
+
 ## [1.1.0] - 2026-12-08
 
 Feature and reliability release bringing high-frequency mobile glance upgrades on Android, a lightweight read-only status board and menu-bar quick popover on desktop, zero-plugin dual-track monitoring for DeepSeek Harness, physical Windows 11 end-to-end hardening, and 16 cross-platform UX fixes.

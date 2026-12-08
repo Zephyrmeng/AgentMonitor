@@ -159,7 +159,7 @@ def get_runtime(process, path):
             pass
         else:
             assert runtime["pid"] == process.pid, "Unexpected runtime owner"
-            assert 0 < runtime["port"] <= 65535 and runtime["version"] == "1.1.0"
+            assert 0 < runtime["port"] <= 65535 and runtime["version"] == "1.2.0"
             return runtime
         time.sleep(0.1)
     raise AssertionError(f"Packaged core did not publish IPC (exit code: {process.poll()})")
@@ -223,7 +223,7 @@ def smoke_windows(bundle: Path, installer: Path | None = None, *, scratch_root: 
 def smoke_macos(app: Path):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     assert info["CFBundleIdentifier"] == "dev.agentmonitor.desktop"
-    assert info["CFBundleShortVersionString"] == "1.1.0"
+    assert info["CFBundleShortVersionString"] == "1.2.0"
     assert info["NSLocalNetworkUsageDescription"].strip()
     assert info["NSBonjourServices"] == ["_agentmonitor._tcp"]
     assert info["LSUIElement"] is False and info["NSHighResolutionCapable"] is True
