@@ -38,6 +38,7 @@ FEATURE_LIVE_TELEMETRY = "live_telemetry"
 _LEGACY_SOURCE_FALLBACK = {
     "claude_code": "codex_cli",
     "workbuddy": "codex_cli",
+    "codebuddy": "codex_cli",
     "kimi_code": "codex_cli",
     "zcode": "codex_cli",
     "qwen_code": "codex_cli",

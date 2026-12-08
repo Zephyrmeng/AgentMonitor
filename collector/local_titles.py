@@ -11,7 +11,7 @@ from collector.local_titles_extra import (
     WorkBuddyLocalMetadata, _extract_claude_index_title, _extract_claude_jsonl_title,
     _open_ro_sqlite_file, _read_bounded as _read_bounded_file, _read_qwen_sidecar,
     _resolve_with_fallbacks, _safe_child, _safe_under, _scan_projects,
-    is_kimi_session_lock_alive, lookup_claude_title, lookup_kimi_title, lookup_qwen_code_title,
+    is_kimi_session_lock_alive, lookup_claude_title, lookup_codebuddy_metadata, lookup_kimi_title, lookup_qwen_code_title,
     lookup_workbuddy_metadata, lookup_workbuddy_title, lookup_zcode_title, read_kimi_session_lock,
 )
 from collector.redactor import extract_prompt_title, sanitize_display_text

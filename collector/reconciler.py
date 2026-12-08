@@ -24,7 +24,7 @@ from collector.local_titles_extra import (
 from collector.redactor import alias
 
 PS_COMMAND = ("/bin/ps", "-axo", "args=")
-CLI_PROCESS_SOURCES = frozenset({"claude_code", "qwen_code", "qoder", "zcode", "workbuddy", "deepseek_harness"})
+CLI_PROCESS_SOURCES = frozenset({"claude_code", "qwen_code", "qoder", "zcode", "workbuddy", "codebuddy", "deepseek_harness"})
 _DSH_CHECKPOINT_IDLE_SECONDS = 180.0
 
 _SQLITE_TIMEOUT = 0.05
@@ -54,7 +54,8 @@ _CLI_BINARY_ALIASES = {
     "zcode": "zcode",
     "zcode-cli": "zcode",
     "workbuddy": "workbuddy",
-    "codebuddy": "workbuddy",
+    "codebuddy": "codebuddy",
+    "cbc": "codebuddy",
     "dsh": "deepseek_harness",
     "deepseek-harness": "deepseek_harness",
     "dsh-desktop": "deepseek_harness",
@@ -91,8 +92,10 @@ _PATH_PACKAGE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("workbuddy", (
         "/@tencent/workbuddy",
-        "/@tencent/codebuddy",
         "/workbuddy/",
+    )),
+    ("codebuddy", (
+        "/@tencent/codebuddy",
         "/codebuddy/",
         "/tencent-cloud.coding-copilot",
     )),
@@ -150,8 +153,10 @@ def _match_macos_app_command(cmd_line: str) -> str | None:
         return "qoder"
     if app_key.startswith("zcode"):
         return "zcode"
-    if app_key.startswith("workbuddy") or app_key.startswith("codebuddy"):
+    if app_key.startswith("workbuddy"):
         return "workbuddy"
+    if app_key.startswith("codebuddy"):
+        return "codebuddy"
     if app_key in ("deepseekharness", "dsh", "dshdesktop"):
         return "deepseek_harness"
     return None
@@ -353,8 +358,7 @@ def _reconcile_workbuddy_entry(info: dict, *, workbuddy_dir=None) -> str | None:
     if not _safe_id(raw_sid):
         return None
     base = _resolve_with_fallbacks(
-        workbuddy_dir, "AGENT_MONITOR_WORKBUDDY_DIR", ".workbuddy",
-        ("WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"),
+        workbuddy_dir, "AGENT_MONITOR_WORKBUDDY_DIR", ".workbuddy", ("WORKBUDDY_CONFIG_DIR",),
     )
     if base is None:
         return None

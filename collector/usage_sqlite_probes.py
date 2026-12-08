@@ -52,7 +52,7 @@ def probe_workbuddy_local_usage(
     _, captured_at, day_start_ts, day_end_ts = ctx
     deadline = time.monotonic() + float(time_budget)
     base = resolve_single_dir(
-        workbuddy_dir, "AGENT_MONITOR_WORKBUDDY_DIR", ".workbuddy", ("WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"),
+        workbuddy_dir, "AGENT_MONITOR_WORKBUDDY_DIR", ".workbuddy", ("WORKBUDDY_CONFIG_DIR",),
     )
     if base is None:
         return None

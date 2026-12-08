@@ -16,6 +16,7 @@ from collector.usage_probe_common import (
     select_antigravity_primary_bucket, walk_jsonl_files,
 )
 from collector.usage_sqlite_probes import probe_workbuddy_local_usage, probe_zcode_local_usage
+from collector.usage_codebuddy_probe import probe_codebuddy_local_usage
 
 _ANTIGRAVITY_REL_DIRS = (".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-ide")
 

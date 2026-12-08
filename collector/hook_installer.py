@@ -21,7 +21,7 @@ BACKUP_PREFIX = ".agentmonitor-backup-"
 
 AGENT_PLAN_FILES = {
     k: PLAN_DIR / f"{('claude' if k == 'claude_code' else k)}_hooks_patch_plan.json"
-    for k in ("claude_code", "codex", "antigravity", "workbuddy", "kimi_code", "zcode", "qwen_code", "qoder")
+    for k in ("claude_code", "codex", "antigravity", "workbuddy", "codebuddy", "kimi_code", "zcode", "qwen_code", "qoder")
 }
 
 
@@ -64,7 +64,8 @@ def build_zcode_process_handler(repo_root: Path | None, db_path: Path, mapping_p
 def _argv_matches_managed(argv: list[str], marker: str, source: str) -> bool:
     accepted = (
         ("codex", "codex_cli", "codex_desktop") if source == "codex"
-        else (("qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn") if source == "qoder"
+        else (("codebuddy", "cbc") if source == "codebuddy"
+              else ("qoder", "qoder_cli", "qoder-cn", "qoder_cn", "qodercn", "qoderclicn") if source == "qoder"
               else (("deepseek_harness", "dsh", "deepseek", "deepseek-harness") if source == "deepseek_harness" else (source,)))
     )
     for idx in range(len(argv) - 1):

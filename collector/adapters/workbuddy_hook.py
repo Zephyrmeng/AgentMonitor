@@ -150,6 +150,7 @@ def _resolve_notification_kind(record: dict, queue, run_id: str, turn_alias: str
 
 def observe(
     record, redactor, queue, *, activity_classifier=classify_tool_activity, title_lookup=None, metadata_lookup=None,
+    source: str = WORKBUDDY_SOURCE,
 ):
     """Map one WorkBuddy hook stdin JSON object to a redacted V1 read-only observation."""
     if not isinstance(record, dict):
@@ -192,13 +193,13 @@ def observe(
     if not isinstance(cwd, str) or not cwd.strip():
         cwd = local_meta().cwd
 
-    identity, project_name = redactor.independent_with_project_name(WORKBUDDY_SOURCE, session, cwd)
+    identity, project_name = redactor.independent_with_project_name(source, session, cwd)
     identity["project_name"] = project_name
     identity["capabilities"]["approval_wait"] = "supported"
 
     if is_subagent:
         identity["parent_run_id"] = identity["run_id"]
-        identity["run_id"] = alias("child", WORKBUDDY_SOURCE, session, child)
+        identity["run_id"] = alias("child", source, session, child)
         identity["capabilities"]["parent_relation"] = "supported"
 
     turn = record.get("turn_id") or record.get("prompt_id")

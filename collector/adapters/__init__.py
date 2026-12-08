@@ -2,6 +2,7 @@
 from . import (
     antigravity_hook,
     claude_hook,
+    codebuddy_hook,
     codex_hook,
     deepseek_harness_hook,
     kimi_hook,
@@ -15,6 +16,7 @@ from . import (
 __all__ = [
     "antigravity_hook",
     "claude_hook",
+    "codebuddy_hook",
     "codex_hook",
     "deepseek_harness_hook",
     "kimi_hook",

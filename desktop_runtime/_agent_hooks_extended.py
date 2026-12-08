@@ -258,6 +258,9 @@ def check_agent_policy_conflict(agent: str, doc: dict, *, platform: str, env: di
     elif agent == "workbuddy":
         if doc.get("disableAllHooks") is True or doc.get("allowManagedHooksOnly") is True:
             return "WorkBuddy settings disable user hooks. Check ~/.workbuddy/settings.json."
+    elif agent == "codebuddy":
+        if doc.get("disableAllHooks") is True or doc.get("allowManagedHooksOnly") is True:
+            return "CodeBuddy settings disable user hooks. Check ~/.codebuddy/settings.json."
     elif agent == "qwen_code":
         if doc.get("disableAllHooks") is True:
             return "Qwen Code settings disable user hooks (disableAllHooks=true)."
@@ -321,6 +324,7 @@ AGENT_ALIASES = {
     "claude": "claude_code", "claude_code": "claude_code",
     "codex": "codex", "codex_cli": "codex", "codex_desktop": "codex",
     "antigravity": "antigravity", "workbuddy": "workbuddy",
+    "codebuddy": "codebuddy", "cbc": "codebuddy",
     "kimi": "kimi_code", "kimi_code": "kimi_code", "zcode": "zcode",
     "qwen": "qwen_code", "qcode": "qwen_code", "qwen_code": "qwen_code",
     "qoder": "qoder", "qoder_cli": "qoder", "qoder-cn": "qoder",
@@ -333,7 +337,8 @@ _DEFAULT_TARGETS = {
     "claude_code": (("CLAUDE_CONFIG_DIR",), ".claude", "settings.json"),
     "codex": (("CODEX_HOME",), ".codex", "hooks.json"),
     "antigravity": ((), ".gemini/config", "hooks.json"),
-    "workbuddy": (("WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"), ".workbuddy", "settings.json"),
+    "workbuddy": (("WORKBUDDY_CONFIG_DIR",), ".workbuddy", "settings.json"),
+    "codebuddy": (("CODEBUDDY_CONFIG_DIR",), ".codebuddy", "settings.json"),
     "kimi_code": (("KIMI_CODE_HOME",), ".kimi-code", "config.toml"),
     "zcode": (("ZCODE_CONFIG_DIR",), ".zcode/cli", "config.json"),
     "qwen_code": (("QWEN_RUNTIME_DIR", "QWEN_HOME"), ".qwen", "settings.json"),

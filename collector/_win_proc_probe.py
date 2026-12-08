@@ -16,7 +16,7 @@ _WIN_IMAGE_ALIASES = {
     "qwencode": "qwen_code", "qcode": "qwen_code", "qoder": "qoder",
     "qodercli": "qoder", "qoder-cli": "qoder", "qoder-cn": "qoder",
     "qodercn": "qoder", "qoderclicn": "qoder", "zcode": "zcode",
-    "zcode-cli": "zcode", "workbuddy": "workbuddy", "codebuddy": "workbuddy",
+    "zcode-cli": "zcode", "workbuddy": "workbuddy", "codebuddy": "codebuddy", "cbc": "codebuddy",
 }
 
 

@@ -449,7 +449,7 @@ def probe_codex_usage(
 def probe_all_local_usage(
     *, now=None, local_tz=None, time_budget: float = _DEFAULT_ALL_TIME_BUDGET,
     codex_dir=None, antigravity_dir=None, claude_dir=None, kimi_dir=None,
-    workbuddy_dir=None, zcode_dir=None, qwen_dir=None, qoder_dir=None, dsh_dir=None,
+    workbuddy_dir=None, codebuddy_dir=None, zcode_dir=None, qwen_dir=None, qoder_dir=None, dsh_dir=None,
     state_dir=None, claude_rate_limits_path=None,
 ) -> dict | None:
     """Aggregate read-only offline usage and local quota windows across all 9 supported agents."""
@@ -464,7 +464,7 @@ def probe_all_local_usage(
 
     from collector.usage_dsh_probe import probe_deepseek_harness_local_usage
     from collector.usage_local_probes import (
-        probe_antigravity_local_usage, probe_claude_local_usage, probe_kimi_local_usage,
+        probe_antigravity_local_usage, probe_claude_local_usage, probe_codebuddy_local_usage, probe_kimi_local_usage,
         probe_qoder_local_usage, probe_qwen_local_usage, probe_workbuddy_local_usage, probe_zcode_local_usage,
     )
 
@@ -478,6 +478,7 @@ def probe_all_local_usage(
         ),
         lambda b: probe_kimi_local_usage(kimi_dir=kimi_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_workbuddy_local_usage(workbuddy_dir=workbuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        lambda b: probe_codebuddy_local_usage(codebuddy_dir=codebuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_zcode_local_usage(zcode_dir=zcode_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_qwen_local_usage(qwen_dir=qwen_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
         lambda b: probe_qoder_local_usage(qoder_dir=qoder_dir, now=eff_now, local_tz=eff_tz, time_budget=b),

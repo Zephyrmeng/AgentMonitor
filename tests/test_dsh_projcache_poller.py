@@ -264,12 +264,13 @@ def test_windows_tasklist_parser_create_no_window_and_reconciler_fallback(monkey
         '"DeepSeek Harness.exe","10244","Console","1","265,000 K"',
         '"claude.exe","4410","Console","1","95,000 K"',
         '"CodeBuddy.exe","5512","Console","1","140,000 K"',
+        '"WorkBuddy.exe","5513","Console","1","141,000 K"',
         '"qodercli.exe","6610","Console","1","88,000 K"',
         '"zcode-cli.exe","7710","Console","1","74,000 K"',
         '"qwen-code.exe","8810","Console","1","81,000 K"',
     ])
     assert parse_windows_tasklist_live_sources(csv_sample) == {
-        "deepseek_harness", "claude_code", "workbuddy", "qoder", "zcode", "qwen_code",
+        "deepseek_harness", "claude_code", "workbuddy", "codebuddy", "qoder", "zcode", "qwen_code",
     }
 
     only_system = '"explorer.exe","3100","Console","1","90,000 K"\r\n"pwsh.exe","4100","Console","1","60,000 K"\r\n'

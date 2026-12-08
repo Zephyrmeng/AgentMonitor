@@ -424,7 +424,7 @@ def test_all_eight_local_probes_and_telemetry_loop_heartbeat_integration(tmp_pat
     assert probe_qoder_local_usage(qoder_dir=empty, now=now_local) is None
     assert probe_all_local_usage(
         now=now_local, codex_dir=empty, antigravity_dir=empty, claude_dir=empty,
-        kimi_dir=empty, workbuddy_dir=empty, zcode_dir=empty, qwen_dir=empty,
+        kimi_dir=empty, workbuddy_dir=empty, codebuddy_dir=empty, zcode_dir=empty, qwen_dir=empty,
         qoder_dir=empty, state_dir=empty,
     ) is None
 
@@ -433,7 +433,7 @@ def test_all_eight_local_probes_and_telemetry_loop_heartbeat_integration(tmp_pat
     loop = TelemetryLoop(
         enable_default_probes=True,
         codex_dir=empty, antigravity_dir=empty, claude_dir=claude_dir,
-        kimi_dir=empty, workbuddy_dir=empty, zcode_dir=empty,
+        kimi_dir=empty, workbuddy_dir=empty, codebuddy_dir=empty, zcode_dir=empty,
         qwen_dir=empty, qoder_dir=empty, state_dir=state_dir,
     )
     hb_payload = loop.heartbeat_payload(100.0)

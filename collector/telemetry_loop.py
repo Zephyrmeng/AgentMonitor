@@ -32,7 +32,7 @@ class TelemetryLoop:
         self, *, enable_default_probes: bool = False, usage_probe=None, usage_interval: float = 60.0,
         liveness_probe=None, liveness_interval: float = 30.0, stale_grace_seconds: float = 45.0,
         codex_dir=None, antigravity_dir=None, claude_dir=None, kimi_dir=None, workbuddy_dir=None,
-        zcode_dir=None, qwen_dir=None, qoder_dir=None, dsh_dir=None, state_dir=None,
+        codebuddy_dir=None, zcode_dir=None, qwen_dir=None, qoder_dir=None, dsh_dir=None, state_dir=None,
         online_quota_enabled: bool = False, online_quota_sources: tuple[str, ...] | list[str] | set[str] = (),
         online_quota_interval_s: float = MIN_ONLINE_QUOTA_INTERVAL_S, kimi_api_key_provider=None,
         online_quota_coordinator: OnlineQuotaCoordinator | None = None, process_probe=None,
@@ -49,6 +49,7 @@ class TelemetryLoop:
         self.claude_dir = claude_dir
         self.kimi_dir = kimi_dir
         self.workbuddy_dir = workbuddy_dir
+        self.codebuddy_dir = codebuddy_dir
         self.zcode_dir = zcode_dir
         self.qwen_dir = qwen_dir
         self.qoder_dir = qoder_dir
@@ -61,7 +62,8 @@ class TelemetryLoop:
         elif enable_default_probes:
             self.usage_probe = lambda: probe_all_local_usage(
                 codex_dir=self.codex_dir, antigravity_dir=self.antigravity_dir, claude_dir=self.claude_dir,
-                kimi_dir=self.kimi_dir, workbuddy_dir=self.workbuddy_dir, zcode_dir=self.zcode_dir,
+                kimi_dir=self.kimi_dir, workbuddy_dir=self.workbuddy_dir, codebuddy_dir=self.codebuddy_dir,
+                zcode_dir=self.zcode_dir,
                 qwen_dir=self.qwen_dir, qoder_dir=self.qoder_dir, dsh_dir=self.dsh_dir, state_dir=self.state_dir,
             )
         else:

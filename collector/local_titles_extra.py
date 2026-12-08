@@ -251,7 +251,7 @@ def lookup_workbuddy_metadata(
         return WorkBuddyLocalMetadata()
     base = _resolve_with_fallbacks(
         workbuddy_dir, "AGENT_MONITOR_WORKBUDDY_DIR", ".workbuddy",
-        ("WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"),
+        ("WORKBUDDY_CONFIG_DIR",),
     )
     if base is None or not base.is_dir() or base.is_symlink():
         return WorkBuddyLocalMetadata()
@@ -491,3 +491,7 @@ def lookup_qwen_code_title(
         lambda proj: (_read_qwen_sidecar(sc) if (sc := _safe_child(proj, "chats", f"{session_id}.title.json"))
                       and sc.is_file() else (False, None)),
     )[1]
+
+
+# Imported last so local_titles_codebuddy can reuse the helpers defined above without a cycle.
+from collector.local_titles_codebuddy import lookup_codebuddy_metadata  # noqa: E402

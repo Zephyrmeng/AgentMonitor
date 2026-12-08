@@ -55,6 +55,7 @@ def observe_record(record, source, redactor, queue):
     from collector.adapters import (
         antigravity_hook,
         claude_hook,
+        codebuddy_hook,
         codex_hook,
         deepseek_harness_hook,
         kimi_hook,
@@ -67,6 +68,7 @@ def observe_record(record, source, redactor, queue):
     from collector.local_titles import (
         lookup_antigravity_metadata,
         lookup_claude_title,
+        lookup_codebuddy_metadata,
         lookup_codex_metadata,
         lookup_kimi_title,
         lookup_qoder_title,
@@ -99,6 +101,12 @@ def observe_record(record, source, redactor, queue):
             record, redactor, queue,
             activity_classifier=classify_tool_activity,
             metadata_lookup=lambda sid: lookup_workbuddy_metadata(sid, transcript_path=transcript),
+        )
+    elif src in ("codebuddy", "cbc"):
+        codebuddy_hook.observe(
+            record, redactor, queue,
+            activity_classifier=classify_tool_activity,
+            metadata_lookup=lambda sid: lookup_codebuddy_metadata(sid, transcript_path=transcript),
         )
     elif src in ("kimi", "kimi_code"):
         kimi_hook.observe(
