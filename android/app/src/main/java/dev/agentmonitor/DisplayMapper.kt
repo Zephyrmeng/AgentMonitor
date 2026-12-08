@@ -95,6 +95,7 @@ object DisplayMapper {
         Source.ANTIGRAVITY -> "Antigravity"
         Source.CLAUDE_CODE -> "Claude Code"
         Source.WORKBUDDY -> "WorkBuddy"
+        Source.CODEBUDDY -> "CodeBuddy CLI"
         Source.KIMI_CODE -> "Kimi Code"
         Source.ZCODE -> "ZCode"
         Source.QWEN_CODE -> "Qwen Code"

@@ -108,6 +108,7 @@ internal fun liveUpdateSourceCode(source: Source): String = when (source) {
     Source.CODEX_CLI, Source.CODEX_DESKTOP -> "CX"
     Source.CLAUDE_CODE -> "CC"
     Source.WORKBUDDY -> "WB"
+    Source.CODEBUDDY -> "CB"
     Source.KIMI_CODE -> "KM"
     Source.ZCODE -> "ZC"
     Source.QWEN_CODE -> "QW"

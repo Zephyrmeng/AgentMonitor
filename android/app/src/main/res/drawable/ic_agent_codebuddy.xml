@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M 6.5 4.7 H 17.5 A 3.1 3.1 0 0 1 20.6 7.8 V 16.2 A 3.1 3.1 0 0 1 17.5 19.3 H 6.5 A 3.1 3.1 0 0 1 3.4 16.2 V 7.8 A 3.1 3.1 0 0 1 6.5 4.7 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="@color/widget_badge_codebuddy_fg"
+        android:strokeWidth="1.7" />
+    <path
+        android:pathData="M 7.6 9.7 L 10.3 12.2 L 7.6 14.7"
+        android:fillColor="#00000000"
+        android:strokeColor="@color/widget_badge_codebuddy_fg"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+    <path
+        android:pathData="M 12.1 14.9 H 15.3"
+        android:fillColor="#00000000"
+        android:strokeColor="@color/widget_badge_codebuddy_fg"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.8" />
+    <path
+        android:pathData="M 16.9 9.2 H 18.1 A 0.6 0.6 0 0 1 18.7 9.8 V 14.1 A 0.6 0.6 0 0 1 18.1 14.7 H 16.9 A 0.6 0.6 0 0 1 16.3 14.1 V 9.8 A 0.6 0.6 0 0 1 16.9 9.2 Z"
+        android:fillColor="@color/widget_badge_codebuddy_fg" />
+</vector>

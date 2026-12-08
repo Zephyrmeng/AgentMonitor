@@ -84,6 +84,7 @@ enum class Source(internal val wireName: String) {
     @SerialName("antigravity") ANTIGRAVITY("antigravity"),
     @SerialName("claude_code") CLAUDE_CODE("claude_code"),
     @SerialName("workbuddy") WORKBUDDY("workbuddy"),
+    @SerialName("codebuddy") CODEBUDDY("codebuddy"),
     @SerialName("kimi_code") KIMI_CODE("kimi_code"),
     @SerialName("zcode") ZCODE("zcode"),
     @SerialName("qwen_code") QWEN_CODE("qwen_code"),
@@ -98,6 +99,9 @@ internal object SourceSerializer : LenientEnumSerializer<Source>(
     Source.UNKNOWN,
     Source::wireName,
     aliases = mapOf(
+        "codebuddy_cli" to Source.CODEBUDDY,
+        "codebuddy-cli" to Source.CODEBUDDY,
+        "cbc" to Source.CODEBUDDY,
         "qcode" to Source.QWEN_CODE,
         "qwen" to Source.QWEN_CODE,
         "qoder_cli" to Source.QODER,

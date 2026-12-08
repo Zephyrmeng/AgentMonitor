@@ -18,6 +18,7 @@ internal enum class WidgetAgentBrand(val iconRes: Int, val label: String) {
     CODEX(R.drawable.ic_halo_agent_codex, "Codex"),
     CLAUDE(R.drawable.ic_halo_agent_claude, "Claude Code"),
     WORKBUDDY(R.drawable.ic_halo_agent_workbuddy, "WorkBuddy"),
+    CODEBUDDY(R.drawable.ic_halo_agent_codebuddy, "CodeBuddy CLI"),
     KIMI_CODE(R.drawable.ic_halo_agent_kimi, "Kimi Code"),
     ZCODE(R.drawable.ic_halo_agent_zcode, "ZCode"),
     QWEN_CODE(R.drawable.ic_halo_agent_qwen, "Qwen Code"),
@@ -31,6 +32,7 @@ internal enum class WidgetAgentBrand(val iconRes: Int, val label: String) {
             Source.CODEX_CLI, Source.CODEX_DESKTOP -> CODEX
             Source.CLAUDE_CODE -> CLAUDE
             Source.WORKBUDDY -> WORKBUDDY
+            Source.CODEBUDDY -> CODEBUDDY
             Source.KIMI_CODE -> KIMI_CODE
             Source.ZCODE -> ZCODE
             Source.QWEN_CODE -> QWEN_CODE

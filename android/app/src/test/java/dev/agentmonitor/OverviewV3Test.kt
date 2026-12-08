@@ -404,8 +404,10 @@ class OverviewV3Test {
             run("zc", WorkState.RUNNING, source = Source.ZCODE, atSec = -30),
             run("qw", WorkState.RUNNING, source = Source.QWEN_CODE, atSec = -20),
             run("qd", WorkState.RUNNING, source = Source.QODER, atSec = -10),
+            run("cb", WorkState.RUNNING, source = Source.CODEBUDDY, atSec = -25),
         )
         assertEquals("WorkBuddy", DisplayMapper.source(Source.WORKBUDDY))
+        assertEquals("CodeBuddy CLI", DisplayMapper.source(Source.CODEBUDDY))
         assertEquals("Kimi Code", DisplayMapper.source(Source.KIMI_CODE))
         assertEquals("ZCode", DisplayMapper.source(Source.ZCODE))
         assertEquals("Qwen Code", DisplayMapper.source(Source.QWEN_CODE))
@@ -413,26 +415,27 @@ class OverviewV3Test {
         assertEquals(
             listOf(
                 WidgetAgentBrand.WORKBUDDY, WidgetAgentBrand.KIMI_CODE,
-                WidgetAgentBrand.QODER, WidgetAgentBrand.QWEN_CODE, WidgetAgentBrand.ZCODE,
+                WidgetAgentBrand.QODER, WidgetAgentBrand.QWEN_CODE,
+                WidgetAgentBrand.CODEBUDDY, WidgetAgentBrand.ZCODE,
             ),
             resolveProjectBrands(newMembers),
         )
         val project = MonitorProject("p", emptyList(), listOf(SessionGroup("s", newMembers.map { it.runId })), "AgentMonitor")
         val tree = buildProjectTree(listOf(project), newMembers.associateBy { it.runId }, emptySet())
-        val qwenItem = tree.filterIsInstance<ProjectTreeRow.RunItem>().first { it.run.runId == "qw" }
-        val qwenModel = buildOverviewRunUiModel(
-            row = qwenItem, pending = null, dataAsOf = time(0), childCount = 0,
-            titles = SnapshotTitles(newMembers, listOf(project)), highlight = null, today = today, zoneId = local,
+        val titles = SnapshotTitles(newMembers, listOf(project))
+        fun uiFor(id: String) = buildOverviewRunUiModel(
+            row = tree.filterIsInstance<ProjectTreeRow.RunItem>().first { it.run.runId == id },
+            pending = null, dataAsOf = time(0), childCount = 0, titles = titles, highlight = null, today = today, zoneId = local,
         )
-        assertEquals("Qwen Code", qwenModel.sourceLabel)
-        assertEquals(WidgetAgentBrand.QWEN_CODE, qwenModel.brand)
-        val qoderItem = tree.filterIsInstance<ProjectTreeRow.RunItem>().first { it.run.runId == "qd" }
-        val qoderModel = buildOverviewRunUiModel(
-            row = qoderItem, pending = null, dataAsOf = time(0), childCount = 0,
-            titles = SnapshotTitles(newMembers, listOf(project)), highlight = null, today = today, zoneId = local,
-        )
-        assertEquals("Qoder", qoderModel.sourceLabel)
-        assertEquals(WidgetAgentBrand.QODER, qoderModel.brand)
+        for ((id, label, brand) in listOf(
+            Triple("qw", "Qwen Code", WidgetAgentBrand.QWEN_CODE),
+            Triple("qd", "Qoder", WidgetAgentBrand.QODER),
+            Triple("cb", "CodeBuddy CLI", WidgetAgentBrand.CODEBUDDY),
+        )) {
+            val model = uiFor(id)
+            assertEquals(label, model.sourceLabel)
+            assertEquals(brand, model.brand)
+        }
         assertEquals(WidgetAgentBrand.entries.size, WidgetAgentBrand.entries.map { it.iconRes }.distinct().size)
     }
 

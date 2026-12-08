@@ -34,11 +34,11 @@ class WidgetPaletteContrastTest {
         "widget_single_translucent_bg", "widget_single_clear_bg", "widget_single_right_zone_bg",
     )
     private val removedBadgeBrands = listOf(
-        "antigravity", "codex", "claude", "workbuddy", "kimi",
+        "antigravity", "codex", "claude", "workbuddy", "codebuddy", "kimi",
         "zcode", "qwen", "qoder", "deepseek", "unknown", "system",
     )
     private val haloIcons = listOf(
-        "antigravity", "codex", "claude", "workbuddy", "kimi",
+        "antigravity", "codex", "claude", "workbuddy", "codebuddy", "kimi",
         "zcode", "qwen", "qoder", "deepseek", "system_idle", "unknown", "system_muted",
     )
     private val previewSpecs = mapOf(

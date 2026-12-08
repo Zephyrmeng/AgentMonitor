@@ -468,6 +468,10 @@ class WidgetSingleRowPolicyTest {
         assertEquals(R.drawable.ic_halo_agent_deepseek, planMini2x1(dsStatus, std2x1, zone, today).slides.single().badgeIconRes)
         assertEquals(R.drawable.ic_halo_agent_deepseek, planStrip4x1(dsStatus, std4x1, zone, today).slides.single().badgeIconRes)
 
+        val cbStatus = status(snapshot(runs = listOf(run("cb-1", Source.CODEBUDDY, WorkState.RUNNING, "p6", "CodeBuddyRepo", "运行桌面单测"))))
+        assertEquals(R.drawable.ic_halo_agent_codebuddy, planMini2x1(cbStatus, std2x1, zone, today).slides.single().badgeIconRes)
+        assertEquals(R.drawable.ic_halo_agent_codebuddy, planStrip4x1(cbStatus, std4x1, zone, today).slides.single().badgeIconRes)
+
         // Legacy *WhiteWidget* retirement must preserve active instances and only disable unused providers.
         assertFalse(shouldDisableLegacyWidgetProvider(intArrayOf(42), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT))
         assertTrue(shouldDisableLegacyWidgetProvider(intArrayOf(), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT))

@@ -71,6 +71,10 @@
     <color name="widget_badge_workbuddy_end">#FFDBF7EC</color>
     <color name="widget_badge_workbuddy_border">#4500B482</color>
     <color name="widget_badge_workbuddy_fg">#FF009A6D</color>
+    <color name="widget_badge_codebuddy_start">#FFF5F3FF</color>
+    <color name="widget_badge_codebuddy_end">#FFEAE4FF</color>
+    <color name="widget_badge_codebuddy_border">#457C3AED</color>
+    <color name="widget_badge_codebuddy_fg">#FF7C3AED</color>
     <color name="widget_badge_kimi_start">#FFF2F8FF</color>
     <color name="widget_badge_kimi_end">#FFDDECFF</color>
     <color name="widget_badge_kimi_border">#451783FF</color>

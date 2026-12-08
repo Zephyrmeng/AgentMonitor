@@ -202,13 +202,7 @@ class UsageQuotaModelsTest {
 
     @Test
     fun workBuddyCreditsAndLocalTokenOnlySourcesNeverRenderFakeProgressBars() {
-        val workBuddy = UsageSourceSummary(
-            source = Source.WORKBUDDY,
-            quotaKind = "local_usage_only",
-            quotaState = "fresh",
-            todayUsedCredits = 12.5,
-            creditsUnit = "Credits",
-        )
+        val workBuddy = UsageSourceSummary(source = Source.WORKBUDDY, quotaKind = "local_usage_only", quotaState = "fresh", todayUsedCredits = 12.5, creditsUnit = "Credits")
         val wbModel = deriveQuotaSourceUiModel(workBuddy, referenceNow = now, zone = shanghai, today = today)
         assertEquals("WorkBuddy", wbModel.displayName)
         assertEquals(WidgetAgentBrand.WORKBUDDY, wbModel.brand)
@@ -222,18 +216,28 @@ class UsageQuotaModelsTest {
         assertEquals("今日已用 12.5 Credits", wbModel.detailLine)
 
         val kimiLocal = UsageSourceSummary(
-            source = Source.KIMI_CODE,
-            quotaKind = "local_usage_only",
-            todayTotalTokens = 420_000L,
-            todayInputTokens = 290_000L,
-            todayCachedInputTokens = 98_000L,
-            todayOutputTokens = 32_000L,
+            source = Source.KIMI_CODE, quotaKind = "local_usage_only", todayTotalTokens = 420_000L,
+            todayInputTokens = 290_000L, todayCachedInputTokens = 98_000L, todayOutputTokens = 32_000L,
         )
         val kimiModel = deriveQuotaSourceUiModel(kimiLocal, referenceNow = now, zone = shanghai, today = today)
         assertEquals("420K", kimiModel.compactChipText)
         assertFalse(kimiModel.showProgressBar)
         assertTrue(kimiModel.windows.isEmpty())
         assertEquals("今日 420K", kimiModel.todayBadgeText)
+
+        assertEquals("CodeBuddy CLI", DisplayMapper.source(Source.CODEBUDDY))
+        assertEquals("CodeBuddy CLI", quotaSourceDisplayName(Source.CODEBUDDY))
+        val cbBrand = WidgetAgentBrand.from(Source.CODEBUDDY)
+        assertEquals(WidgetAgentBrand.CODEBUDDY, cbBrand)
+        assertEquals(R.drawable.ic_halo_agent_codebuddy, cbBrand.iconRes)
+        assertTrue(cbBrand.iconRes != WidgetAgentBrand.WORKBUDDY.iconRes)
+        val cbModel = deriveQuotaSourceUiModel(
+            UsageSourceSummary(source = Source.CODEBUDDY, quotaKind = "local_usage_only", todayUsedCredits = 19.9, creditsUnit = "Credits"),
+            referenceNow = now, zone = shanghai, today = today,
+        )
+        assertEquals("CodeBuddy CLI" to WidgetAgentBrand.CODEBUDDY, cbModel.displayName to cbModel.brand)
+        assertFalse(cbModel.showProgressBar)
+        assertNull(cbModel.primaryRemainingPct)
     }
 
     @Test
