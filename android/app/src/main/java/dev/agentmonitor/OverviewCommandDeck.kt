@@ -71,6 +71,7 @@ internal fun OverviewCommandDeck(
     onOpenAttention: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     activeProfile: ConnectionProfile? = null,
+    activeDirectRoute: ActiveDirectRoute? = null,
     onProfileClick: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     hasAttachedQuotaDock: Boolean = false,
@@ -84,8 +85,8 @@ internal fun OverviewCommandDeck(
     V3CardSegment(position = segmentPosition, cornerRadius = 22.dp, modifier = modifier, elevated = true) {
         Column(Modifier.fillMaxWidth()) {
             DeckSingleTopBar(
-                link, snapshot, queue, activeProfile, reduceMotion,
-                onHostClick = onProfileClick ?: onOpenDiagnostics,
+                link, snapshot, queue, activeProfile, activeDirectRoute, reduceMotion,
+                onHostClick = onHostClick(onProfileClick, onOpenDiagnostics),
                 onOpenAttention = onOpenAttention, onOpenDiagnostics = onOpenDiagnostics,
             )
             AnimateCollapsible(expanded = showOffline, reducedMotion = reduceMotion) {
@@ -101,12 +102,16 @@ internal fun OverviewCommandDeck(
     }
 }
 
+private fun onHostClick(onProfileClick: (() -> Unit)?, onOpenDiagnostics: () -> Unit): () -> Unit =
+    onProfileClick ?: onOpenDiagnostics
+
 @Composable
 private fun DeckSingleTopBar(
     link: LinkHealth,
     snapshot: MonitorSnapshot?,
     queue: AttentionQueue,
     activeProfile: ConnectionProfile?,
+    activeDirectRoute: ActiveDirectRoute?,
     reduceMotion: Boolean,
     onHostClick: () -> Unit,
     onOpenAttention: () -> Unit,
@@ -121,7 +126,9 @@ private fun DeckSingleTopBar(
         LinkHealth.UNSYNCED -> colors.stale to colors.staleSoft
     }
     val compactHeader = LocalDensity.current.fontScale >= 1.2f
-    val hostHeader = remember(activeProfile, link, compactHeader) { resolveDeckHostHeader(activeProfile, link, compactHeader) }
+    val hostHeader = remember(activeProfile, link, compactHeader, activeDirectRoute) {
+        resolveDeckHostHeader(activeProfile, link, compactHeader, activeDirectRoute)
+    }
     val syncTime = remember(snapshot?.dataAsOf, snapshot?.generatedAt) { commandDeckSyncTime(snapshot) }
     val pillText = remember(snapshot != null, queue, compactHeader) {
         if (snapshot != null) compactAttentionPillText(queue, compactHeader) else null

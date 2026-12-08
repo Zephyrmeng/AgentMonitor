@@ -292,7 +292,11 @@ internal fun ConfirmPairingCard(
         null -> checkNotNull(selected).endpoint.let(::displayEndpoint)
     }
     val targetName = draft?.label ?: if (draft == null) selected?.name else null
-    val targetMode = if (draft is PairingDraft.Remote) ConnectionMode.REMOTE else ConnectionMode.LAN
+    val targetModeChip = when {
+        draft is PairingDraft.Remote -> ConnectionMode.REMOTE.label
+        draft is PairingDraft.Lan && draft.hasTailscaleCandidate -> "局域网 / Tailscale"
+        else -> ConnectionMode.LAN.label
+    }
 
     V3GroupedCard(elevated = true) {
         Column(
@@ -305,7 +309,7 @@ internal fun ConfirmPairingCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("核对连接目标", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                V3MetaChip(targetMode.label)
+                V3MetaChip(targetModeChip)
             }
             if (current != null) {
                 Text(
@@ -324,7 +328,11 @@ internal fun ConfirmPairingCard(
             }
             if (draft is PairingDraft.Lan && needsSystemSelection && selected == null) {
                 LanInfoGuideBox(
-                    "已识别局域网配对码，请点击上方「从局域网选择电脑」完成系统授权。$LAN_MDNS_FIREWALL_TROUBLESHOOT_HINT",
+                    if (draft.hasTailscaleCandidate) {
+                        "配对码已含 Tailscale 跨网地址：若已开启 Tailscale 可直接点「确认连接」；若在同一 Wi-Fi 也可先在上方从局域网选择电脑。"
+                    } else {
+                        "已识别局域网配对码，请点击上方「从局域网选择电脑」完成系统授权。$LAN_MDNS_FIREWALL_TROUBLESHOOT_HINT"
+                    },
                 )
             }
             MonitorActionButton(

@@ -325,6 +325,54 @@ class ConnectionProfileAndFgsTest {
         }
     }
 
+    @Test
+    fun profileStorePersistsAltEndpointsAndReadsLegacyV11JsonWithoutAltEndpointsField() {
+        val legacyIndexJson = """
+            {
+              "profiles": [
+                {
+                  "profileId": "legacy-lan-v11",
+                  "mode": "LAN",
+                  "displayName": "Legacy Mac v1.1",
+                  "endpoint": "https://192.168.1.50:8765/",
+                  "deviceId": "12345678-1234-4abc-8def-123456789012",
+                  "spkiFingerprint": "${"sha256:" + "A".repeat(43)}",
+                  "futureUnknownField": "ignored"
+                }
+              ],
+              "activeProfileId": "legacy-lan-v11"
+            }
+        """.trimIndent()
+        val storage = TestStorage(mutableMapOf("connection_profiles_v1" to legacyIndexJson))
+        val vault = TestStorage()
+        val restoredLegacy = profiles(storage, vault)
+        val legacyActive = requireNotNull(restoredLegacy.state.value.active)
+        assertEquals("legacy-lan-v11", legacyActive.profileId)
+        assertEquals(emptyList<EndpointCandidate>(), legacyActive.altEndpoints)
+        assertFalse(legacyActive.hasTailscaleCandidate)
+
+        val alts = listOf(
+            EndpointCandidate("lan", "192.168.50.8", 8765),
+            EndpointCandidate("ts", "100.64.0.8", 8765),
+        )
+        val multiEndpointProfile = lan.copy(profileId = "dual-lan-ts", altEndpoints = alts)
+        assertTrue(restoredLegacy.saveAndActivate(multiEndpointProfile, lanToken))
+
+        val reloadedStore = profiles(storage, vault)
+        val reloaded = requireNotNull(reloadedStore.state.value.active)
+        assertEquals("dual-lan-ts", reloaded.profileId)
+        assertEquals(alts, reloaded.altEndpoints)
+        assertTrue(reloaded.hasTailscaleCandidate)
+        assertEquals(
+            listOf(
+                EndpointCandidate("lan", "192.0.2.2", 8765),
+                EndpointCandidate("lan", "192.168.50.8", 8765),
+                EndpointCandidate("ts", "100.64.0.8", 8765),
+            ),
+            reloaded.buildDirectProbeTargets().map { it.candidate },
+        )
+    }
+
     private fun profiles(storage: TestStorage, vault: TestStorage) =
         ConnectionProfileStore(storage, SecureCredentialStore(vault, cipher))
 

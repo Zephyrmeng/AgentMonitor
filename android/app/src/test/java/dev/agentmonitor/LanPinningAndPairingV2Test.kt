@@ -80,6 +80,61 @@ class LanPinningAndPairingV2Test {
     }
 
     @Test
+    fun v2ParsesOptionalAltEndpointsInheritsDefaultPortDeduplicatesAndValidatesBounds() {
+        val withAlts = "$uri&alt=ts:100.64.0.8,lan:192.168.31.10:9000,lan:192.0.2.8:8765," +
+            "ts:100.64.0.8:8765,ts:[fd7a:115c:a1e0::1]:8766,ts:%5Bfd7a:115c:a1e0::2%5D"
+        val parsed = (PairingUriParser.parse(withAlts, now = now) as PairingParseResult.Success).draft as PairingDraft.Lan
+        assertEquals(
+            listOf(
+                EndpointCandidate("ts", "100.64.0.8", 8765),
+                EndpointCandidate("lan", "192.168.31.10", 9000),
+                EndpointCandidate("ts", "fd7a:115c:a1e0::1", 8766),
+                EndpointCandidate("ts", "fd7a:115c:a1e0::2", 8765),
+            ),
+            parsed.altEndpoints,
+        )
+        assertTrue(parsed.hasTailscaleCandidate)
+        // allCandidates keeps LAN candidates ahead of Tailscale candidates without duplicating primary endpoint.
+        assertEquals(
+            listOf(
+                EndpointCandidate("lan", "192.0.2.8", 8765),
+                EndpointCandidate("lan", "192.168.31.10", 9000),
+                EndpointCandidate("ts", "100.64.0.8", 8765),
+                EndpointCandidate("ts", "fd7a:115c:a1e0::1", 8766),
+                EndpointCandidate("ts", "fd7a:115c:a1e0::2", 8765),
+            ),
+            parsed.allCandidates(),
+        )
+
+        val maxSix = (1..6).joinToString(",") { "ts:100.64.0.$it" }
+        assertTrue(PairingUriParser.parse("$uri&alt=$maxSix", now = now) is PairingParseResult.Success)
+
+        val invalidAlts = listOf(
+            "$uri&alt=",
+            "$uri&alt=ts:100.64.0.1,",
+            "$uri&alt=,ts:100.64.0.1",
+            "$uri&alt=ts:100.64.0.1,,lan:192.168.1.2",
+            "$uri&alt=wg:100.64.0.1",
+            "$uri&alt=TS:100.64.0.1",
+            "$uri&alt=100.64.0.1:8765",
+            "$uri&alt=ts:",
+            "$uri&alt=ts::8765",
+            "$uri&alt=ts:100.64.0.1:0",
+            "$uri&alt=ts:100.64.0.1:65536",
+            "$uri&alt=ts:100.64.0.1:abc",
+            "$uri&alt=ts:fd7a:115c:a1e0::1:8765",
+            "$uri&alt=ts:[192.168.1.2]:8765",
+            "$uri&alt=ts:user%40100.64.0.1",
+            "$uri&alt=ts:100.64.0.1%20",
+            "$uri&alt=" + (1..7).joinToString(",") { "ts:100.64.0.$it" },
+            "$uri&alt=ts:100.64.0.1&alt=ts:100.64.0.2",
+        )
+        for (bad in invalidAlts) {
+            assertTrue("Expected failure for $bad", PairingUriParser.parse(bad, now = now) is PairingParseResult.Failure)
+        }
+    }
+
+    @Test
     fun v1StillParsesRemoteAndRejectsCollectorCredentials() {
         val remote = "agentmonitor://pair?v=1&url=https%3A%2F%2Frelay.example.test&label=Office+Relay&token="
         val accepted = (PairingUriParser.parse(remote + "link+viewer") as PairingParseResult.Success).draft
@@ -262,7 +317,7 @@ private class TestTlsServer(
     }
 }
 
-private class TestIdentity(
+internal class TestIdentity(
     deviceId: String,
     val pair: KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair(),
     digitalSignature: Boolean = true,

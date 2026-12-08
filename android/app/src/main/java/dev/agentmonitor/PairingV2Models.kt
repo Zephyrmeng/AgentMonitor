@@ -2,8 +2,31 @@ package dev.agentmonitor
 
 import androidx.compose.runtime.Immutable
 import java.time.Instant
+import java.util.Locale
+import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+@Serializable
+@Immutable
+internal data class EndpointCandidate(
+    val kind: String,
+    val host: String,
+    val port: Int,
+) {
+    val isLan: Boolean get() = kind == KIND_LAN
+    val isTailscale: Boolean get() = kind == KIND_TS
+    val channelLabel: String get() = if (isTailscale) "Tailscale" else "局域网"
+
+    fun toHttpUrl(): HttpUrl? = lanEndpoint(host, port)
+
+    companion object {
+        const val KIND_LAN = "lan"
+        const val KIND_TS = "ts"
+        const val MAX_ALT_ENDPOINTS = 6
+        val VALID_KINDS = setOf(KIND_LAN, KIND_TS)
+    }
+}
 
 @Immutable
 internal sealed interface PairingDraft {
@@ -27,10 +50,21 @@ internal sealed interface PairingDraft {
         val spkiFingerprint: String,
         val secret: String,
         val expiresAt: Long,
+        val altEndpoints: List<EndpointCandidate> = emptyList(),
     ) : PairingDraft {
         override val label get() = name
         override val hostDisplay get() = displayEndpoint(endpoint)
+        val hasTailscaleCandidate: Boolean
+            get() = altEndpoints.any { it.isTailscale } || isTailscaleHostLiteral(endpoint.host)
+
         fun isExpired(now: Instant = Instant.now()) = now.epochSecond >= expiresAt
+
+        fun allCandidates(): List<EndpointCandidate> {
+            val primaryKind = inferPrimaryEndpointKind(endpoint, altEndpoints)
+            val primary = EndpointCandidate(primaryKind, endpoint.host, endpoint.port)
+            return mergeDistinctCandidates(listOf(primary) + altEndpoints)
+        }
+
         override fun toString() = "LAN pairing for $hostDisplay"
     }
 }
@@ -40,8 +74,7 @@ internal val spkiFingerprint = Regex("sha256:[A-Za-z0-9_-]{43}")
 internal val lanViewerToken = Regex("amv_[A-Za-z0-9_-]{43}")
 private val offerSecret = Regex("[A-Za-z0-9_-]{43}")
 private val decimal = Regex("[0-9]+")
-private val lanKeys = setOf("v", "mode", "device_id", "name", "host", "port", "fp", "secret", "exp")
-private val collectorMarker = Regex("amc_|amc1-", RegexOption.IGNORE_CASE)
+private val lanRequiredKeys = setOf("v", "mode", "device_id", "name", "host", "port", "fp", "secret", "exp")
 
 internal fun isCollectorToken(token: String) =
     token.startsWith("amc_", ignoreCase = true) || token.startsWith("amc1-", ignoreCase = true)
@@ -73,19 +106,130 @@ internal fun validComputerName(name: String): Boolean =
                 it in 0x2066..0x2069
         }
 
+internal fun isTailscaleHostLiteral(host: String): Boolean {
+    val clean = host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+    if (clean.startsWith("fd7a:115c:a1e0:")) return true
+    val parts = clean.split('.')
+    if (parts.size == 4 && parts.all(decimal::matches)) {
+        val o0 = parts[0].toIntOrNull() ?: return false
+        val o1 = parts[1].toIntOrNull() ?: return false
+        val o2 = parts[2].toIntOrNull() ?: return false
+        val o3 = parts[3].toIntOrNull() ?: return false
+        return o0 == 100 && o1 in 64..127 && o2 in 0..255 && o3 in 0..255
+    }
+    return clean.endsWith(".ts.net")
+}
+
+internal fun inferPrimaryEndpointKind(
+    primaryEndpoint: HttpUrl,
+    altEndpoints: List<EndpointCandidate>,
+): String {
+    val primaryHost = primaryEndpoint.host.lowercase(Locale.ROOT)
+    val explicitMatch = altEndpoints.firstOrNull {
+        it.host.lowercase(Locale.ROOT) == primaryHost && it.port == primaryEndpoint.port
+    }
+    if (explicitMatch != null) return explicitMatch.kind
+    return if (isTailscaleHostLiteral(primaryHost)) EndpointCandidate.KIND_TS else EndpointCandidate.KIND_LAN
+}
+
+internal fun mergeDistinctCandidates(candidates: List<EndpointCandidate>): List<EndpointCandidate> {
+    if (candidates.isEmpty()) return emptyList()
+    val byAddress = LinkedHashMap<Pair<String, Int>, EndpointCandidate>(candidates.size)
+    for (candidate in candidates) {
+        val key = candidate.host.lowercase(Locale.ROOT) to candidate.port
+        val existing = byAddress[key]
+        if (existing == null) {
+            byAddress[key] = candidate
+        } else if (existing.isLan && candidate.isTailscale && isTailscaleHostLiteral(candidate.host)) {
+            byAddress[key] = candidate
+        }
+    }
+    val lanFirst = byAddress.values.filter { it.isLan }
+    val others = byAddress.values.filterNot { it.isLan }
+    return lanFirst + others
+}
+
+internal fun parseAltEndpoints(
+    rawAlt: String?,
+    defaultPort: Int,
+    primaryEndpoint: HttpUrl,
+): List<EndpointCandidate>? {
+    if (rawAlt == null) return emptyList()
+    if (rawAlt.isEmpty() || rawAlt.any { it.isWhitespace() || it.isISOControl() }) return null
+    val segments = rawAlt.split(',')
+    if (segments.size > EndpointCandidate.MAX_ALT_ENDPOINTS || segments.any { it.isEmpty() }) return null
+    val primaryKey = primaryEndpoint.host.lowercase(Locale.ROOT) to primaryEndpoint.port
+    val primaryDefaultKind = if (isTailscaleHostLiteral(primaryEndpoint.host)) {
+        EndpointCandidate.KIND_TS
+    } else {
+        EndpointCandidate.KIND_LAN
+    }
+    val seenAddresses = mutableSetOf<Pair<String, Int>>()
+    val parsed = ArrayList<EndpointCandidate>(segments.size)
+    for (segment in segments) {
+        val candidate = parseSingleAltEndpoint(segment, defaultPort) ?: return null
+        val key = candidate.host.lowercase(Locale.ROOT) to candidate.port
+        if (key == primaryKey && candidate.kind == primaryDefaultKind) continue
+        if (seenAddresses.add(key)) {
+            parsed += candidate
+        }
+    }
+    return parsed
+}
+
+private fun parseSingleAltEndpoint(segment: String, defaultPort: Int): EndpointCandidate? {
+    val kindSep = segment.indexOf(':')
+    if (kindSep <= 0) return null
+    val kind = segment.substring(0, kindSep)
+    if (kind !in EndpointCandidate.VALID_KINDS) return null
+    val target = segment.substring(kindSep + 1)
+    if (target.isEmpty()) return null
+    val (rawHost, port) = if (target.startsWith('[')) {
+        val closeIdx = target.indexOf(']')
+        if (closeIdx <= 1) return null
+        val ipv6Host = target.substring(1, closeIdx)
+        if (':' !in ipv6Host || '[' in ipv6Host || ']' in ipv6Host) return null
+        val tail = target.substring(closeIdx + 1)
+        val parsedPort = when {
+            tail.isEmpty() -> defaultPort
+            tail.startsWith(':') -> tail.substring(1).takeIf(decimal::matches)?.toIntOrNull()
+                ?.takeIf { it in 1..65535 } ?: return null
+            else -> return null
+        }
+        ipv6Host to parsedPort
+    } else {
+        if ('[' in target || ']' in target) return null
+        val colonCount = target.count { it == ':' }
+        if (colonCount > 1) return null
+        if (colonCount == 0) {
+            target to defaultPort
+        } else {
+            val hostPart = target.substringBefore(':')
+            val portPart = target.substringAfter(':')
+            if (hostPart.isEmpty()) return null
+            val parsedPort = portPart.takeIf(decimal::matches)?.toIntOrNull()
+                ?.takeIf { it in 1..65535 } ?: return null
+            hostPart to parsedPort
+        }
+    }
+    val validated = lanEndpoint(rawHost, port) ?: return null
+    return EndpointCandidate(kind = kind, host = validated.host, port = validated.port)
+}
+
 internal fun parseLanPairing(params: Map<String, String>, raw: String, now: Instant): PairingParseResult {
     fun invalid() = PairingParseResult.Failure("局域网配对码无效，请在电脑上重新生成。")
-    if (params.keys != lanKeys || params["mode"] != "lan" || raw.any { it.isISOControl() } ||
+    if ((params.keys - "alt") != lanRequiredKeys || params["mode"] != "lan" || raw.any { it.isISOControl() } ||
         params.values.any { value -> value.any(Char::isISOControl) }
     ) return invalid()
     val deviceId = params.getValue("device_id").takeIf(deviceUuid::matches) ?: return invalid()
     val name = params.getValue("name").takeIf(::validComputerName) ?: return invalid()
     val fp = params.getValue("fp").takeIf(spkiFingerprint::matches) ?: return invalid()
     val secret = params.getValue("secret").takeIf { offerSecret.matches(it) && !isCollectorToken(it) } ?: return invalid()
-    val port = params.getValue("port").takeIf(decimal::matches)?.toIntOrNull() ?: return invalid()
+    val port = params.getValue("port").takeIf(decimal::matches)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return invalid()
     val endpoint = lanEndpoint(params.getValue("host"), port) ?: return invalid()
+    val altEndpoints = parseAltEndpoints(params["alt"], port, endpoint) ?: return invalid()
     val expires = params.getValue("exp").takeIf(decimal::matches)?.toLongOrNull() ?: return invalid()
-    val draft = PairingDraft.Lan(deviceId, name, endpoint, fp, secret, expires)
+    val draft = PairingDraft.Lan(deviceId, name, endpoint, fp, secret, expires, altEndpoints)
     return if (draft.isExpired(now)) PairingParseResult.Failure("配对码已过期，请在电脑上重新生成。")
     else PairingParseResult.Success(draft)
 }

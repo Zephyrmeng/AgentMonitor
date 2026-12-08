@@ -170,7 +170,8 @@ internal fun OnboardingConnectSheet(
         current?.connectionHold == ConnectionPhase.AWAITING_AUTHORIZATION && current.deviceId == selected.deviceId
     val invalidSelection = draft is PairingDraft.Lan && selected != null && selected.deviceId != draft.deviceId
     val canPair = draft is PairingDraft.Remote ||
-        draft is PairingDraft.Lan && !invalidSelection && (!needsSystemSelection || selected != null)
+        draft is PairingDraft.Lan && !invalidSelection &&
+            (!needsSystemSelection || selected != null || draft.hasTailscaleCandidate)
 
     fun confirm() {
         if (state.busy || state.discovering) return
@@ -189,15 +190,17 @@ internal fun OnboardingConnectSheet(
                     canPair && draft is PairingDraft.Lan -> {
                         if (!runtime.beginPairing()) return@launch
                         try {
-                            val endpoint = selected?.endpoint ?: draft.endpoint
-                            when (val result = redeemPairingOffer(
-                                draft, endpoint.host, endpoint.port, selected?.network, selected?.address,
-                            )) {
+                            val session = raceRedeemPairingOffer(
+                                draft = draft,
+                                selection = selected,
+                                requireNsdForLan = needsSystemSelection && selected == null,
+                            )
+                            when (val result = session.result) {
                                 is RedeemResult.Success -> withContext(Dispatchers.IO + NonCancellable) {
-                                    runtime.saveLan(draft, selected, result)
+                                    runtime.saveLan(draft, selected, result, session.winningTarget)
                                 }
                                 else -> {
-                                    state.error = pairingFailureMessage(result)
+                                    state.error = pairingFailureMessage(result, draft.hasTailscaleCandidate)
                                     return@launch
                                 }
                             }
@@ -394,11 +397,15 @@ internal fun clipboardPairingText(context: Context): String =
     context.getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 }
         ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
 
-private fun pairingFailureMessage(result: RedeemResult): String = when (result) {
+private fun pairingFailureMessage(result: RedeemResult, hasTailscaleCandidate: Boolean = false): String = when (result) {
     RedeemResult.IdentityChanged -> "电脑身份校验失败。请在电脑上核对身份并重新生成配对码。"
     RedeemResult.ExpiredOrUsed -> "二维码已过期或已使用，请在电脑上重新生成。"
     is RedeemResult.RateLimited -> result.retryAfter?.let { "尝试过多，请在 $it 秒后重试。" } ?: "尝试过多，请稍后再试。"
-    RedeemResult.Unreachable -> "无法连接电脑。请确认手机与电脑在同一局域网。"
+    RedeemResult.Unreachable -> if (hasTailscaleCandidate) {
+        "无法连接电脑。请确认电脑端已开启监控，且手机与电脑在同一 Wi-Fi（放行防火墙）或均已开启 Tailscale。"
+    } else {
+        "无法连接电脑。请确认电脑端已开启监控，且手机与电脑在同一 Wi-Fi（关闭 AP 隔离并放行电脑防火墙）。"
+    }
     RedeemResult.InvalidResponse -> "电脑返回的配对结果无效，请检查电脑端版本。"
     is RedeemResult.Success -> error("Pairing succeeded")
 }

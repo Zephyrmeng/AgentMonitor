@@ -51,7 +51,7 @@ internal object PairingUriParser {
         }
 
         val uri = try {
-            URI(trimmed)
+            URI(encodeQueryBrackets(trimmed))
         } catch (_: URISyntaxException) {
             return PairingParseResult.Failure("配对码格式无效，需为 agentmonitor://pair?... 链接。")
         }
@@ -174,6 +174,33 @@ internal object PairingUriParser {
                 label = cleanLabel,
             ),
         )
+    }
+
+    // RFC 3986 allows IPv6 literals in query values (e.g. alt=ts:[fd7a:115c:a1e0::1]:8765),
+    // whereas java.net.URI follows RFC 2396 and rejects raw '[' / ']' in the query component.
+    private fun encodeQueryBrackets(raw: String): String {
+        val queryStart = raw.indexOf('?')
+        if (queryStart < 0) return raw
+        val queryEnd = raw.indexOf('#', queryStart + 1).let { if (it < 0) raw.length else it }
+        var needsEncoding = false
+        for (i in (queryStart + 1) until queryEnd) {
+            if (raw[i] == '[' || raw[i] == ']') {
+                needsEncoding = true
+                break
+            }
+        }
+        if (!needsEncoding) return raw
+        return buildString(raw.length + 8) {
+            append(raw, 0, queryStart + 1)
+            for (i in (queryStart + 1) until queryEnd) {
+                when (val ch = raw[i]) {
+                    '[' -> append("%5B")
+                    ']' -> append("%5D")
+                    else -> append(ch)
+                }
+            }
+            append(raw, queryEnd, raw.length)
+        }
     }
 
     private fun hasUnsafeLabelChar(raw: String): Boolean =

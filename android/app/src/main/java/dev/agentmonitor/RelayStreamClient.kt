@@ -103,6 +103,11 @@ internal class RelayStreamClient(
                     val hadConnection = runtime.connection.value == TransportState.CONNECTED
                     attempt.cancelAndJoin()
                     if (exit == AttemptExit.TERMINAL || runtime.phase.value.requiresPairingAction) break
+                    if (exit == AttemptExit.ROUTE_UPGRADE) {
+                        countReconnect = false
+                        waitMillis = 1_000L
+                        continue
+                    }
                     countReconnect = exit != AttemptExit.CATCHING_UP
                     if (exit == AttemptExit.CATCHING_UP) {
                         waitForRetry(1_000L)
@@ -114,6 +119,7 @@ internal class RelayStreamClient(
                             profile.mode,
                             runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
                             leftLan = lan && !hasLocalTransport(),
+                            hasTailscale = profile.hasTailscaleCandidate,
                         ))
                         AttemptExit.NETWORK_CHANGE, AttemptExit.MANUAL_RETRY -> runtime.setPhase(ConnectionPhase.RECONNECTING)
                         else -> Unit
@@ -129,6 +135,7 @@ internal class RelayStreamClient(
                 }
             } finally {
                 connectivity.unregisterNetworkCallback(networkCallback)
+                runtime.directRoutes.clearForProfile(profile.profileId)
                 runtime.setConnection(TransportState.DISCONNECTED)
             }
         }
@@ -150,27 +157,31 @@ internal class RelayStreamClient(
     }
 
     private enum class AttemptExit {
-        DISCONNECTED, NETWORK_CHANGE, MANUAL_RETRY, RESET, CATCHING_UP, TERMINAL,
+        DISCONNECTED, NETWORK_CHANGE, MANUAL_RETRY, RESET, CATCHING_UP, ROUTE_UPGRADE, TERMINAL,
     }
 
     private data class AttemptTransport(
         val config: RelayConfig,
         val pinned: LanPinningClient?,
         val serviceName: String?,
+        val routeKind: String? = null,
+        val usedNsdGrant: Boolean = false,
     )
 
     private suspend fun transport(): AttemptTransport {
-        val stored = profile.endpoint.toHttpUrlOrNull() ?: throw IOException("Invalid saved endpoint")
-        if (!lan) return AttemptTransport(RelayConfig(stored, token), null, null)
-        val found = runtime.lanDiscovery.rediscover(profile)
-        // API 37 grants apply only to the fresh addresses and Network returned by NSD.
-        val endpoint = found?.endpoint ?: stored.takeIf { Build.VERSION.SDK_INT < 37 }
-            ?: throw IOException("Approved desktop service is not reachable")
-        val pinned = LanPinningClient(
-            profile.profileId, requireNotNull(profile.deviceId), requireNotNull(profile.spkiFingerprint),
-            endpoint, found?.network, found?.address,
+        if (!lan) {
+            val stored = profile.endpoint.toHttpUrlOrNull() ?: throw IOException("Invalid saved endpoint")
+            runtime.directRoutes.clearForProfile(profile.profileId)
+            return AttemptTransport(RelayConfig(stored, token), null, null)
+        }
+        val resolved = resolveDirectAttemptTransport(runtime, profile, hasLocalTransport())
+        return AttemptTransport(
+            config = RelayConfig(resolved.endpoint, token),
+            pinned = resolved.pinned,
+            serviceName = resolved.serviceName,
+            routeKind = resolved.routeKind,
+            usedNsdGrant = resolved.usedNsdGrant,
         )
-        return AttemptTransport(RelayConfig(endpoint, token), pinned, found?.serviceName)
     }
 
     private suspend fun connectOnce(): AttemptExit {
@@ -186,6 +197,8 @@ internal class RelayStreamClient(
             consumeStream(active, subscription, page)
         } catch (failure: CancellationException) {
             throw failure
+        } catch (_: RouteUpgradeRequested) {
+            return AttemptExit.ROUTE_UPGRADE
         } catch (_: BaselineResetRequired) {
             return AttemptExit.RESET
         } catch (failure: IOException) {
@@ -194,13 +207,15 @@ internal class RelayStreamClient(
                     runtime.setPhase(it)
                     return AttemptExit.TERMINAL
                 }
-                try {
-                    if (!runtime.lanDiscovery.checkAuthorization(transport?.serviceName ?: profile.serviceName)) {
-                        runtime.setPhase(ConnectionPhase.AWAITING_AUTHORIZATION)
-                        return AttemptExit.TERMINAL
+                if (!profile.hasTailscaleCandidate || transport?.usedNsdGrant == true) {
+                    try {
+                        if (!runtime.lanDiscovery.checkAuthorization(transport?.serviceName ?: profile.serviceName)) {
+                            runtime.setPhase(ConnectionPhase.AWAITING_AUTHORIZATION)
+                            return AttemptExit.TERMINAL
+                        }
+                    } catch (_: IOException) {
+                        // Permission lookup can itself be unavailable while leaving the network.
                     }
-                } catch (_: IOException) {
-                    // Permission lookup can itself be unavailable while leaving the network.
                 }
             }
             runtime.record("连接中断或请求失败")
@@ -243,7 +258,7 @@ internal class RelayStreamClient(
         }
         val socket = openStream(transport.config, subscription, listener, transport.pinned?.client ?: wsHttp)
         val grant = launch {
-            if (lan && Build.VERSION.SDK_INT >= 37) {
+            if (lan && transport.usedNsdGrant && Build.VERSION.SDK_INT >= 37) {
                 while (true) {
                     delay(10_000L)
                     if (!runtime.lanDiscovery.checkAuthorization(transport.serviceName)) throw LanAuthorizationRequired()
@@ -263,6 +278,24 @@ internal class RelayStreamClient(
             val history = launch {
                 sync.keepLiveHistoryUpdated(historyRefresh, fetchPage, runtime::record)
             }
+            val lanUpgrade = launch {
+                if (lan && transport.routeKind == EndpointCandidate.KIND_TS && profile.hasLanCandidate) {
+                    drainManualRetryChannel(runtime.directRoutes.foregroundUpgradeSignal)
+                    while (true) {
+                        select<Unit> {
+                            onTimeout(LAN_UPGRADE_PROBE_INTERVAL_MS) {}
+                            runtime.directRoutes.foregroundUpgradeSignal.onReceive {}
+                        }
+                        if (!hasLocalTransport()) continue
+                        val upgraded = probeLanUpgradeForProfile(runtime, profile)
+                        if (upgraded != null) {
+                            runtime.record("检测到局域网直连可用，平滑切回局域网（${displayEndpoint(upgraded.endpoint)}）")
+                            runtime.directRoutes.stagePreferredUpgrade(profile.profileId, upgraded)
+                            throw RouteUpgradeRequested()
+                        }
+                    }
+                }
+            }
             try {
                 for (text in messages) {
                     val alert = sync.frame(decodeFrame(text))
@@ -270,6 +303,7 @@ internal class RelayStreamClient(
                     if (sync.hasUncoveredHistory()) historyRefresh.trySend(Unit)
                 }
             } finally {
+                lanUpgrade.cancel()
                 history.cancelAndJoin()
             }
         } finally {

@@ -289,6 +289,7 @@ internal fun OverviewSummary(
     onOpenAttention: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     activeProfile: ConnectionProfile? = null,
+    activeDirectRoute: ActiveDirectRoute? = null,
     onProfileClick: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     hasAttachedQuotaDock: Boolean = false,
@@ -296,7 +297,7 @@ internal fun OverviewSummary(
 ) {
     OverviewCommandDeck(
         snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics,
-        activeProfile = activeProfile, onProfileClick = onProfileClick,
+        activeProfile = activeProfile, activeDirectRoute = activeDirectRoute, onProfileClick = onProfileClick,
         onRetry = onRetry, hasAttachedQuotaDock = hasAttachedQuotaDock, modifier = modifier,
     )
 }

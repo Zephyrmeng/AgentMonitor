@@ -162,12 +162,20 @@ internal fun resolveDeckHostHeader(
     profile: ConnectionProfile?,
     link: LinkHealth,
     compactMode: Boolean = false,
+    activeDirectRoute: ActiveDirectRoute? = null,
 ): DeckHostHeaderModel {
     if (profile == null) {
         return DeckHostHeaderModel(title = link.overviewLabel(), modeLabel = null)
     }
+    val matchedDirect = activeDirectRoute?.takeIf {
+        profile.mode == ConnectionMode.LAN && it.profileId == profile.profileId
+    }
     val modeLabel = when (link) {
-        LinkHealth.ONLINE -> if (compactMode && profile.mode == ConnectionMode.REMOTE) "远程" else profile.mode.label
+        LinkHealth.ONLINE -> when {
+            profile.mode == ConnectionMode.REMOTE -> if (compactMode) "远程" else profile.mode.label
+            matchedDirect?.isTailscale == true -> if (compactMode) matchedDirect.compactChannelLabel() else matchedDirect.channelLabel
+            else -> profile.mode.label
+        }
         LinkHealth.COLLECTOR_STALE -> if (compactMode) "过期" else "心跳过期"
         LinkHealth.RELAY_DISCONNECTED -> if (compactMode) "已断开" else "连接断开"
         LinkHealth.UNSYNCED -> if (compactMode) "同步" else "同步中"
