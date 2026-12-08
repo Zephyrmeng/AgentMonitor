@@ -358,6 +358,7 @@ class SoftGlassSwitch(QCheckBox):
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setMinimumHeight(28)
         init = 1.0 if self.isChecked() else 0.0
         self._pos, self._stretch, self._color_t = init, 0.0, init
@@ -443,7 +444,11 @@ class SoftGlassSwitch(QCheckBox):
         text_rect = QRectF(tw + 11.0, 0.0, max(self.width() - tw - 13.0, 1.0), float(self.height()))
         painter.setPen(QColor(p.text_primary if self.isEnabled() else p.text_tertiary))
         painter.setFont(self.font())
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+        drawn = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width()))
+        tip = self.text() if drawn != self.text() else ""
+        if self.toolTip() != tip:
+            self.setToolTip(tip)
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, drawn)
         painter.end()
 
 

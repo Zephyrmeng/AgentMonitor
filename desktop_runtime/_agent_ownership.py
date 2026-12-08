@@ -6,7 +6,7 @@ from copy import deepcopy
 from datetime import datetime
 import json
 from pathlib import Path
-import shlex
+import re, shlex
 
 from ._agent_hooks import (
     _AG_GROUP, HookConflict, NAMES, codex_key, codex_state, digest, hook_groups, plain_file,
@@ -335,13 +335,15 @@ def is_instance_handler(agent: str, handler_or_cmd: object, state_file: Path, ex
         return False
     if raw == expected_cmd:
         return True
-    if "-EncodedCommand " in raw:
+    if "-EncodedCommand " in raw or "$ProgressPreference=" in raw:
         try:
-            b64 = raw.rsplit("-EncodedCommand ", 1)[1].strip().split()[0]
-            script = base64.b64decode(b64).decode("utf-16-le")
+            script = (
+                base64.b64decode(raw.rsplit("-EncodedCommand ", 1)[1].strip().split()[0]).decode("utf-16-le")
+                if "-EncodedCommand " in raw else raw
+            )
         except Exception:
             return False
-        escaped = state_str.replace("'", "''")
+        escaped = re.sub(r"['‘’‚‛]", lambda m: m[0] * 2, state_str)
         return f"'--state' '{escaped}'" in script and is_agent_monitor_command(script)
     try:
         argv = shlex.split(raw.split("||", 1)[0])

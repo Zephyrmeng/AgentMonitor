@@ -198,6 +198,9 @@ def windows_powershell(env=None):
     return root + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 
+_DSH_WIN_NATIVE_SOURCES = frozenset({"dsh", "deepseek", "deepseek_harness", "deepseek-harness"})
+
+
 def hook_command(args, state_file, source, platform, env=None):
     args = [*args, "--source", source, "--state", str(state_file)]
     if platform != "win32":
@@ -219,6 +222,8 @@ def hook_command(args, state_file, source, platform, env=None):
         + " 2>$null; if ($LASTEXITCODE -ne 0) { Write-Output '{}' } "
         "} catch { Write-Output '{}' }"
     )
+    if isinstance(source, str) and source.strip().lower() in _DSH_WIN_NATIVE_SOURCES:
+        return command
     encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
     ps = windows_powershell(env)
     return f'"{ps}" -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -EncodedCommand {encoded}'

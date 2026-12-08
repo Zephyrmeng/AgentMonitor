@@ -1,0 +1,220 @@
+"""Read-only loopback IPC fallback for sandboxed hooks (Codex / Claude / DSH workspace-write)."""
+from __future__ import annotations
+
+from contextlib import closing
+import http.client
+import json
+from pathlib import Path
+import re
+import sqlite3
+
+from collector.hook_cli import observe_record
+from collector.outbox import Outbox, profile_outbox_path
+from collector.redactor import Redactor
+from platform_adapters.process import is_pid_alive
+from shared.protocol import run_identity, validate_event
+
+from .profiles import _read_json, read_runtime_state, routing_lock
+
+_MAX_INGEST_EVENTS = 32
+_MAX_INGEST_SESSIONS = 32
+_ALLOWED_HOOK_STATES = frozenset({
+    "running", "idle", "approval_requested", "awaiting_reply",
+    "turn_ended", "completed", "failed", "cancelled", "deferred",
+})
+_SAFE_RAW_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_SAFE_TOKEN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
+
+
+def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> None:
+    if not outbox_file.is_file():
+        return
+    base_uri = outbox_file.resolve().as_uri()
+    rows = None
+    for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
+        try:
+            with closing(sqlite3.connect(base_uri + suffix, uri=True, timeout=0.08)) as ro_db:
+                rows = ro_db.execute(
+                    "SELECT run,identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions"
+                ).fetchall()
+            break
+        except Exception:
+            continue
+    if not rows:
+        return
+    with mem_queue.transaction():
+        mem_queue.db.executemany(
+            "INSERT OR REPLACE INTO hook_sessions"
+            "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
+            rows,
+        )
+
+
+def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
+    rows = queue.db.execute(
+        "SELECT run,identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions"
+    ).fetchall()
+    out: dict[str, dict] = {}
+    for run_id, raw_ident, turn, closed, active_at, state, raw_sid in rows:
+        try:
+            ident = json.loads(raw_ident)
+        except ValueError:
+            continue
+        out[run_id] = {
+            "run": run_id,
+            "identity": ident,
+            "turn": turn,
+            "closed": bool(closed),
+            "last_active_at": active_at,
+            "state": state,
+            "raw_session_id": raw_sid,
+        }
+    return out
+
+
+def deliver_hook_via_ipc(record: dict, source: str, state_path: Path, *, timeout: float = 0.8) -> bool:
+    """Transform and redact a hook record in-memory, then POST to local DesktopCore IPC."""
+    state = read_runtime_state(state_path)
+    if not state.collection_enabled or not state.active_profile_id or not is_pid_alive(state.core_pid):
+        return False
+    ipc_path = Path(state_path).with_name("ipc-runtime.json")
+    if not ipc_path.is_file():
+        return False
+    ipc = _read_json(ipc_path)
+    if not isinstance(ipc, dict):
+        return False
+    port, bearer = ipc.get("port"), ipc.get("bearer")
+    if (
+        type(port) is not int or not (1 <= port <= 65535)
+        or not isinstance(bearer, str) or not bearer
+        or ipc.get("pid") != state.core_pid
+        or ipc.get("launch_id") != state.launch_id
+    ):
+        return False
+    mapping = _read_json(state.mapping_path)
+    if not isinstance(mapping, dict):
+        return False
+    redactor = Redactor(mapping)
+    outbox_file = profile_outbox_path(state.profiles_root, state.active_profile_id)
+    with Outbox(
+        ":memory:", redactor.config.get("max_queue_size", 4096), producer_id="desktop-collector",
+    ) as mem_queue:
+        _preload_readonly_hook_sessions(outbox_file, mem_queue)
+        before_sessions = _dump_hook_sessions(mem_queue)
+        observe_record(record, source, redactor, mem_queue)
+        events = [
+            json.loads(body)
+            for (body,) in mem_queue.db.execute("SELECT body FROM queue ORDER BY position").fetchall()
+        ]
+        after_sessions = _dump_hook_sessions(mem_queue)
+    changed_sessions = [row for run_id, row in after_sessions.items() if before_sessions.get(run_id) != row]
+    if not events and not changed_sessions:
+        return True
+
+    payload_bytes = json.dumps(
+        {"events": events, "hook_sessions": changed_sessions}, separators=(",", ":"),
+    ).encode("utf-8")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request(
+            "POST",
+            "/ipc/v1/hooks/ingest",
+            body=payload_bytes,
+            headers={
+                "Host": f"127.0.0.1:{port}",
+                "Authorization": f"Bearer {bearer}",
+                "Content-Type": "application/json",
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        return 200 <= resp.status < 300
+    finally:
+        conn.close()
+
+
+def _validate_hook_session_entry(entry: object) -> tuple[str, str, str, int, str | None, str | None, str | None]:
+    if not isinstance(entry, dict):
+        raise ValueError("Invalid hook session entry.")
+    allowed_keys = {"run", "identity", "turn", "closed", "last_active_at", "state", "raw_session_id"}
+    if set(entry.keys()) - allowed_keys:
+        raise ValueError("Unexpected field in hook session entry.")
+    run_id = entry.get("run")
+    turn_id = entry.get("turn")
+    ident = entry.get("identity")
+    closed = entry.get("closed")
+    active_at = entry.get("last_active_at")
+    state = entry.get("state")
+    raw_sid = entry.get("raw_session_id")
+    if not isinstance(run_id, str) or not _SAFE_TOKEN_ID.fullmatch(run_id):
+        raise ValueError("Invalid hook session run_id.")
+    if not isinstance(turn_id, str) or not _SAFE_TOKEN_ID.fullmatch(turn_id):
+        raise ValueError("Invalid hook session turn_id.")
+    if not isinstance(ident, dict) or ident.get("run_id") != run_id:
+        raise ValueError("Invalid hook session identity.")
+    core_ident = run_identity(ident)
+    caps = ident.get("capabilities")
+    if not isinstance(caps, dict) or set(ident.keys()) != (set(core_ident.keys()) | {"capabilities"}):
+        raise ValueError("Invalid hook session frozen identity fields.")
+    if type(closed) is not bool:
+        raise ValueError("Invalid hook session closed flag.")
+    if active_at is not None and (not isinstance(active_at, str) or not (1 <= len(active_at) <= 64)):
+        raise ValueError("Invalid hook session timestamp.")
+    if state is not None and (not isinstance(state, str) or state not in _ALLOWED_HOOK_STATES):
+        raise ValueError("Invalid hook session state.")
+    if raw_sid is not None and (not isinstance(raw_sid, str) or not _SAFE_RAW_SESSION_ID.fullmatch(raw_sid)):
+        raise ValueError("Invalid hook session raw_session_id.")
+    return (
+        run_id, json.dumps(ident, separators=(",", ":"), sort_keys=True),
+        turn_id, int(closed), active_at, state, raw_sid,
+    )
+
+
+def ingest_sandbox_hook_payload(core, data: dict) -> dict:
+    """Validate V1 events from sandboxed hooks and append them to the active DesktopCore Outbox."""
+    if not isinstance(data, dict):
+        raise ValueError("Invalid hook ingest payload.")
+    events = data.get("events")
+    raw_sessions = data.get("hook_sessions", [])
+    if not isinstance(events, list) or len(events) > _MAX_INGEST_EVENTS:
+        raise ValueError("Invalid hook ingest events list.")
+    if not isinstance(raw_sessions, list) or len(raw_sessions) > _MAX_INGEST_SESSIONS:
+        raise ValueError("Invalid hook ingest sessions list.")
+    for ev in events:
+        if not isinstance(ev, dict):
+            raise ValueError("Hook event must be a JSON object.")
+        validate_event(ev)
+    validated_sessions = [_validate_hook_session_entry(item) for item in raw_sessions]
+
+    controller = getattr(core, "controller", None)
+    if not core.monitoring or controller is None or not controller.state.collection_enabled:
+        return {"accepted": 0, "monitoring": False}
+
+    accepted: list[dict] = []
+    with routing_lock(controller.state_path, timeout=0.5):
+        st = controller.state
+        if not st.collection_enabled or not st.active_profile_id:
+            return {"accepted": 0, "monitoring": False}
+        mapping = _read_json(st.mapping_path)
+        capacity = mapping.get("max_queue_size", 4096) if isinstance(mapping, dict) else 4096
+        outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
+        outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
+            for ev in events:
+                if queue.enqueue(ev):
+                    accepted.append(ev)
+            if validated_sessions:
+                with queue.transaction():
+                    queue.db.executemany(
+                        "INSERT OR REPLACE INTO hook_sessions"
+                        "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
+                        validated_sessions,
+                    )
+            try:
+                queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.Error:
+                pass
+
+    if accepted and hasattr(core, "_board_mirror") and core._board_mirror is not None:
+        core._board_mirror.observe_batch(accepted)
+    return {"accepted": len(accepted), "monitoring": True}

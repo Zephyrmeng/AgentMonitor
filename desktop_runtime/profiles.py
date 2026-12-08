@@ -260,7 +260,7 @@ def _retrieve_task_error(task):
 class ProfileController:
     def __init__(self, data_dir, mapping_path, *, local_ingest=None, secret_store=None,
                  remote_transport=http_transport, quota_settings=None,
-                 home_dir=None):
+                 home_dir=None, env=None, board_observer=None):
         from ._quota_settings import QuotaSettings
 
         self.profiles = ProfileStore(data_dir)
@@ -278,6 +278,8 @@ class ProfileController:
         self._remote_transport = remote_transport
         self._quota_settings = quota_settings if quota_settings is not None else QuotaSettings()
         self._home_dir = Path(home_dir).resolve() if home_dir is not None else None
+        self._env = env
+        self._board_observer = board_observer
 
     @property
     def quota_settings(self):
@@ -290,7 +292,8 @@ class ProfileController:
         if self._sender is not None:
             configure_sender_telemetry(
                 self._sender.sender, self.profiles.data_dir, quota_settings,
-                home_dir=self._home_dir, secret_store=self._secrets, invalidate_cache=invalidate_cache,
+                home_dir=self._home_dir, env=self._env, secret_store=self._secrets,
+                board_observer=self._board_observer, invalidate_cache=invalidate_cache,
             )
             self._sender.sender.next_heartbeat = monotonic()
 
@@ -328,7 +331,8 @@ class ProfileController:
             sender = Sender(queue, post, enable_telemetry=True)
             configure_sender_telemetry(
                 sender, self.profiles.data_dir, self._quota_settings,
-                home_dir=self._home_dir, secret_store=self._secrets,
+                home_dir=self._home_dir, env=self._env, secret_store=self._secrets,
+                board_observer=self._board_observer,
             )
             return _ProfileSender(sender, self._local_ingest if profile.mode == "lan" else None)
         except BaseException:

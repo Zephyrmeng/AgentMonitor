@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import inspect
+import json
+import os
 from pathlib import Path
 
 from collector.telemetry_loop import TelemetryLoop
 from collector.usage_probe_common import find_cli_binary
 
-from ._agent_hooks import HookConflict
+from ._agent_hooks import HookConflict, config_dir
+from ._agent_hooks_dsh import resolve_dsh_home
 from ._claude_bridge_ops import apply_claude_statusline_bridge, is_claude_statusline_bridge_active
 
 ONLINE_QUOTA_SOURCES = (
@@ -139,19 +142,86 @@ def probe_cli_installed(name: str, *, home_dir: Path | None = None, env: dict[st
     return bool(find_cli_binary(name, path_env=path_env, home=resolved_home))
 
 
+def _make_dsh_passive_callbacks(sender, resolved_data_dir: Path, board_observer=None):
+    manifest_path = resolved_data_dir / "managed-hooks.json"
+    cache: list = [None, False]  # [(mtime_ns, size), enabled]
+
+    def is_enabled() -> bool:
+        try:
+            st = manifest_path.stat()
+        except OSError:
+            cache[0], cache[1] = None, False
+            return False
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == cache[0]:
+            return bool(cache[1])
+        enabled = False
+        try:
+            if st.st_size <= 1024 * 1024:
+                doc = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+                agents = doc.get("agents") if isinstance(doc, dict) else None
+                rec = agents.get("deepseek_harness") if isinstance(agents, dict) else None
+                enabled = isinstance(rec, dict) and rec.get("corrupt_manifest") is not True
+        except Exception:
+            enabled = False
+        cache[0], cache[1] = sig, enabled
+        return enabled
+
+    def active_hook_sessions() -> set[str]:
+        outbox = getattr(sender, "outbox", None)
+        if outbox is None or not hasattr(outbox, "open_hook_sessions"):
+            return set()
+        try:
+            rows = outbox.open_hook_sessions(sources=("deepseek_harness",))
+        except Exception:
+            return set()
+        sids: set[str] = set()
+        for info in rows.values():
+            for key in ("raw_session_id", "session_id"):
+                val = info.get(key)
+                if isinstance(val, str) and val.strip():
+                    sids.add(val.strip())
+        return sids
+
+    def on_passive_events(events: list[dict]) -> None:
+        if not events:
+            return
+        outbox = getattr(sender, "outbox", None)
+        accepted: list[dict] = []
+        if outbox is not None and hasattr(outbox, "enqueue"):
+            for ev in events:
+                if outbox.enqueue(ev):
+                    accepted.append(ev)
+        else:
+            accepted = list(events)
+        if accepted and callable(board_observer):
+            try:
+                board_observer(accepted)
+            except Exception:
+                pass
+
+    return is_enabled, active_hook_sessions, on_passive_events
+
+
 def configure_sender_telemetry(
     sender,
     data_dir: Path,
     quota: QuotaSettings | None,
     *,
     home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
     secret_store=None,
+    board_observer=None,
     invalidate_cache: bool = False,
 ) -> TelemetryLoop:
-    """Build or hot-update a TelemetryLoop with locked online_quota_* settings and Kimi key provider."""
+    """Build or hot-update a TelemetryLoop with locked online_quota_* settings and DSH Track-A poller."""
     active_quota = quota if quota is not None else QuotaSettings()
     resolved_data_dir = Path(data_dir).resolve()
+    mapping_file = resolved_data_dir / "mapping.json"
     key_provider = (lambda store=secret_store: load_kimi_quota_key(store)) if secret_store is not None else None
+    dsh_enabled_cb, dsh_hooks_cb, dsh_events_cb = _make_dsh_passive_callbacks(
+        sender, resolved_data_dir, board_observer=board_observer,
+    )
     existing = getattr(sender, "telemetry", None)
     if (
         isinstance(existing, TelemetryLoop)
@@ -172,6 +242,13 @@ def configure_sender_telemetry(
         elif hasattr(getattr(existing, "online_quota", None), "kimi_api_key_provider"):
             existing.online_quota.kimi_api_key_provider = key_provider
         existing.configure_online_quota(**cfg_kw)
+        if hasattr(existing, "configure_dsh_passive"):
+            existing.configure_dsh_passive(
+                enabled=dsh_enabled_cb,
+                on_passive_events=dsh_events_cb,
+                active_hook_sessions=dsh_hooks_cb,
+                mapping_path=mapping_file,
+            )
         if invalidate_cache:
             if hasattr(existing, "online_quota") and hasattr(existing.online_quota, "invalidate"):
                 existing.online_quota.invalidate()
@@ -194,21 +271,26 @@ def configure_sender_telemetry(
         kwargs["stale_grace_seconds"] = existing.stale_grace_seconds
         if existing.codex_dir is not None:
             kwargs["codex_dir"] = existing.codex_dir
-    if home_dir is not None:
-        base = Path(home_dir).resolve()
-        qoder_primary = (base / ".qoder-cn") if (base / ".qoder-cn").is_dir() and not (base / ".qoder").is_dir() else (base / ".qoder")
-        dir_kwargs = {
-            "codex_dir": kwargs.get("codex_dir") or (base / ".codex"),
-            "antigravity_dir": base / ".gemini/antigravity",
-            "claude_dir": base / ".claude",
-            "kimi_dir": base / ".kimi-code",
-            "workbuddy_dir": base / ".workbuddy",
-            "zcode_dir": base / ".zcode",
-            "qwen_dir": base / ".qwen",
-            "qoder_dir": qoder_primary,
-            "qoder_dirs": (base / ".qoder", base / ".qoder-cn"),
-            "dsh_dir": base / ".dsh",
-        }
+    active_env = dict(os.environ if env is None else env)
+    if home_dir is not None or active_env:
+        base = Path(home_dir).resolve() if home_dir is not None else Path.home().resolve()
+        dsh_resolved = resolve_dsh_home(base, active_env, config_dir)
+        if home_dir is not None:
+            qoder_primary = (base / ".qoder-cn") if (base / ".qoder-cn").is_dir() and not (base / ".qoder").is_dir() else (base / ".qoder")
+            dir_kwargs = {
+                "codex_dir": kwargs.get("codex_dir") or (base / ".codex"),
+                "antigravity_dir": base / ".gemini/antigravity",
+                "claude_dir": base / ".claude",
+                "kimi_dir": base / ".kimi-code",
+                "workbuddy_dir": base / ".workbuddy",
+                "zcode_dir": base / ".zcode",
+                "qwen_dir": base / ".qwen",
+                "qoder_dir": qoder_primary,
+                "qoder_dirs": (base / ".qoder", base / ".qoder-cn"),
+                "dsh_dir": dsh_resolved,
+            }
+        else:
+            dir_kwargs = {"dsh_dir": dsh_resolved}
         for key, val in dir_kwargs.items():
             if takes_var_kw or key in accepted:
                 kwargs[key] = val
@@ -217,6 +299,10 @@ def configure_sender_telemetry(
         "online_quota_enabled": bool(active_quota.online_quota_enabled),
         "online_quota_sources": tuple(active_quota.online_quota_sources),
         "online_quota_interval_s": float(clamp_online_quota_interval(active_quota.online_quota_interval_s)),
+        "dsh_passive_enabled": dsh_enabled_cb,
+        "on_passive_events": dsh_events_cb,
+        "active_hook_sessions": dsh_hooks_cb,
+        "mapping_path": mapping_file,
     }
     if key_provider is not None:
         online_kwargs["kimi_api_key_provider"] = key_provider

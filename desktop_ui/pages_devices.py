@@ -356,7 +356,7 @@ class DevicesPage:
         raw, selected = list(data.get("interfaces", [])), (data.get("selected_ip") or "")
         clean = [
             i for i in raw
-            if not i.get("is_virtual") and not str(i.get("ip", "")).lower().startswith("fe80:")
+            if not i.get("is_virtual") and not str(i.get("ip", "")).lower().startswith(("fe80:", "169.254."))
         ]
         shown = list(clean or raw)
         if selected and all(i.get("ip") != selected for i in shown):

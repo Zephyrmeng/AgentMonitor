@@ -325,6 +325,7 @@ def test_tray_popover_readonly_and_segmented_switch_and_diagnostics_reveal(monke
     win = MainWindow()
     try:
         win.show()
+        app.processEvents()
         win._render_status({
             "monitoring": True,
             "mode": "lan",

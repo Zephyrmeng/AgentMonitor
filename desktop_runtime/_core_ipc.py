@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from ._hook_ipc_fallback import ingest_sandbox_hook_payload
 from .diagnostics import check_github_updates, export_sanitized_bundle
 from .pairing_uri import valid_name
 from .profiles import _json_object
@@ -31,14 +32,14 @@ _SETTINGS_FIELDS = {
 }
 
 
-async def _body(request, required=None, optional=None):
+async def _body(request, required=None, optional=None, *, max_bytes=16 * 1024):
     required = required or {}
     fields = {**required, **(optional or {})}
 
     async def receive():
         raw = bytearray()
         async for chunk in request.stream():
-            if len(raw) + len(chunk) > 16 * 1024:
+            if len(raw) + len(chunk) > max_bytes:
                 raise IPCError(413, "body_too_large", "The request body is too large.",
                                "Reduce the size of the request.", False)
             raw.extend(chunk)
@@ -232,5 +233,10 @@ def create_ipc_app(core, port, bearer):
     @app.get(path + "/updates/check")
     async def updates():
         return await asyncio.to_thread(check_github_updates)
+
+    @app.post(path + "/hooks/ingest")
+    async def hooks_ingest(request: Request):
+        data = await _body(request, {"events": list}, {"hook_sessions": list}, max_bytes=64 * 1024)
+        return await locked(ingest_sandbox_hook_payload, core, data)
 
     return app

@@ -41,9 +41,9 @@ GUIDANCE = {
 
 
 def _resolve_guidance(agent: dict, meta) -> str:
-    status = agent.get("status")
-    if status == "awaiting_trust" and meta.awaiting_trust_guidance:
-        return meta.awaiting_trust_guidance
+    status, custom = agent.get("status"), str(agent.get("guidance") or "").strip()
+    if status == "awaiting_trust" and meta.awaiting_trust_guidance: return meta.awaiting_trust_guidance
+    if status in ("connected_idle", "connected_active") and custom: return custom
     if status == "error":
         can_repair, can_disable = agent.get("can_repair") is True, agent.get("can_disable") is True
         if can_repair and can_disable:
@@ -234,8 +234,10 @@ class AgentCardWidget(SoftGlassCard):
             self._err_config_path = str(err_cfg or agent.get("config_path") or "").strip()
             self.open_config_btn.setVisible(bool(self._err_config_path))
         else:
-            self._fix_cmd = ""; self._err_config_path = ""
-            self.error_label.setText(""); self.error_label.hide(); self.fix_cmd_wrap.hide(); self.open_config_btn.hide()
+            opt_cmd = str(agent.get("optional_command") or "").strip() if status in ("connected_idle", "connected_active") else ""
+            self._fix_cmd = opt_cmd; self._err_config_path = ""
+            self.error_label.setText(""); self.error_label.hide(); self.open_config_btn.hide()
+            self.fix_cmd_label.setText(opt_cmd); self.fix_cmd_wrap.setVisible(bool(opt_cmd))
 
         if agent.get("last_signal_at"):
             self.meta_line.setText(f"最近活动 · {time_label(agent['last_signal_at'])}"); self.meta_line.show()

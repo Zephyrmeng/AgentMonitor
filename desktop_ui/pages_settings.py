@@ -1,4 +1,6 @@
 """Desktop settings page with optimistic toggles, field shake validation, and Soft Glass dialogs."""
+import sys
+
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -187,7 +189,12 @@ class SettingsPage:
         self.diag_collapse.progressChanged.connect(self.drawer.set_progress)
         maint_box.addWidget(self.diag_collapse)
 
-        maint_box.addWidget(label("在 macOS 上，直接把应用移到废纸篓不会清理 Agent 接入。", style="muted"))
+        uninstall_note = (
+            "卸载应用前，可在此一键清理已写入的 Agent 接入与开机自启配置。"
+            if sys.platform == "win32"
+            else "在 macOS 上，直接把应用移到废纸篓不会清理 Agent 接入。"
+        )
+        maint_box.addWidget(label(uninstall_note, style="muted"))
         self.cleanup_btn = button("卸载前清理接入与后台配置", self.cleanup, danger=True)
         maint_box.addWidget(self.cleanup_btn)
         layout.addWidget(maint_card)

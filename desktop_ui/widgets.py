@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from desktop_ui.collapsible import WordWrapLabel
 from desktop_ui.controls import SoftGlassButton, _is_keyboard_focus, _round_pen
 from desktop_ui.motion import AmbientCanvasWidget, prefers_reduced_motion
 from desktop_ui.motion_engine import (
@@ -31,9 +32,7 @@ def _tone_colors(tone: str) -> tuple[QColor, QColor]:
     bg, fg = table.get(tone, (p.stale_soft, p.stale))
     return QColor(bg), QColor(fg)
 
-
 _parse_rgba = parse_color
-
 
 class SoftGlassCard(QFrame):
     """QPainter glass card with top specular rim and soft edge shadow (zero QGraphicsEffect)."""
@@ -442,7 +441,9 @@ class SoftGlassConfirmDialog(SoftGlassModalDialog):
 
 def label(text="", *, style=None, mono=False):
     if style == "pill": return AnimatedStatusPill(text, "neutral")
-    widget = QLabel(text); widget.setTextFormat(Qt.TextFormat.PlainText); widget.setWordWrap(style not in ("chip", "brand"))
+    wrap = style not in ("chip", "brand")
+    widget = WordWrapLabel(text) if wrap else QLabel(text)
+    if not wrap: widget.setTextFormat(Qt.TextFormat.PlainText); widget.setWordWrap(False)
     if style: widget.setProperty(style, True)
     if mono: widget.setProperty("mono", True)
     return widget
@@ -484,7 +485,6 @@ def page(title, description, *, chip_text: str | None = None):
     if description: layout.addWidget(label(description, style="muted"))
     return widget, layout
 
-
 def time_label(value):
     if isinstance(value, str):
         try: return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone().strftime("%m-%d %H:%M")
@@ -493,7 +493,6 @@ def time_label(value):
         try: return datetime.fromtimestamp(value).strftime("%m-%d %H:%M")
         except (ValueError, OverflowError, OSError): pass
     return "暂无记录"
-
 
 def diagnostic_text(value):
     text = re.sub(r"(?i)agentmonitor://\S+", "[配对串已隐藏]", str(value)[:4000])

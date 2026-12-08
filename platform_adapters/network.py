@@ -8,15 +8,39 @@ import sys
 _VIRTUAL = re.compile(
     r"^(?:lo\d*$|utun|wg|tun|tap|tailscale|docker|veth|bridge|br-|virbr|vmnet|vbox|"
     r"awdl|llw|nan|gif|stf|ipsec|ppp|hamachi|zerotier|vnic|vEthernet|vpn|loopback)|"
-    r"\b(?:virtual|vpn|tunnel|loopback|wi-fi direct|wireguard|hyper-v|teredo)\b", re.I,
+    r"(?:蓝牙|本地连接\s*\*|local area connection\s*\*)|"
+    r"\b(?:virtual|vpn|tunnel|loopback|wi-fi direct|wireguard|hyper-v|teredo|bluetooth)\b", re.I,
 )
-_PHYSICAL = re.compile(r"^(?:en|eth|wlan|wlp|wi-fi|wifi|ethernet)", re.I)
+_PHYSICAL = re.compile(
+    r"^(?:en|eth|wlan|wlp|wi-fi|wifi|ethernet|以太网|无线网络连接)|"
+    r"\b(?:gigabit|gbe|802\.11|wi-fi\s*\d)\b", re.I,
+)
+_GUID_NAME = re.compile(r"^\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?$")
+_WIRELESS_DESC = re.compile(r"(?:wi-?fi|wireless|wlan|802\.11|无线)", re.I)
+_ETHERNET_DESC = re.compile(r"(?:ethernet|gigabit|gbe|realtek.*controller|intel.*connection|lan|以太网)", re.I)
 _FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def resolve_interface_display_name(name: str, description: str = "", friendly_name: str = "") -> str:
+    clean_friendly = (friendly_name or "").strip()
+    if clean_friendly and not _GUID_NAME.match(clean_friendly):
+        return clean_friendly
+    raw_name = (name or "").strip()
+    if not _GUID_NAME.match(raw_name):
+        return raw_name or "LAN"
+    desc = re.sub(r"\((?:R|TM|C)\)", "", (description or ""), flags=re.I).strip()
+    if _WIRELESS_DESC.search(desc):
+        return "Wi-Fi"
+    if _ETHERNET_DESC.search(desc):
+        return "Ethernet"
+    if desc:
+        return desc[:22].rstrip()
+    return "LAN"
 
 
 def is_virtual_address(address) -> bool:
     parsed = ipaddress.ip_address(address) if isinstance(address, str) else address
-    return isinstance(parsed, ipaddress.IPv4Address) and parsed in _FAKE_IP_NET
+    return isinstance(parsed, ipaddress.IPv4Address) and (parsed in _FAKE_IP_NET or parsed.is_link_local)
 
 
 @dataclass(frozen=True)
@@ -50,9 +74,17 @@ def list_lan_interfaces(*, include_virtual=False, adapters=None):
         name, description = adapter.name, adapter.nice_name or ""
         if active is not None and name not in active:
             continue
-        kind, ipv6_index = active.get(name, (None, None)) if active is not None else (None, None)
+        meta = active.get(name) if active is not None else None
+        if isinstance(meta, tuple) and len(meta) >= 3:
+            kind, ipv6_index, friendly = meta[0], meta[1], meta[2] or ""
+        elif isinstance(meta, tuple) and len(meta) == 2:
+            kind, ipv6_index, friendly = meta[0], meta[1], ""
+        else:
+            kind, ipv6_index, friendly = None, None, ""
+        display_name = resolve_interface_display_name(name, description, friendly)
+        labels = (name, friendly, display_name, description)
         if not include_virtual and (
-            kind in (23, 24, 131) or any(_VIRTUAL.search(label) for label in (name, description))
+            kind in (23, 24, 131) or any(lbl and _VIRTUAL.search(lbl) for lbl in labels)
         ):
             continue
         for item in adapter.ips:
@@ -64,7 +96,7 @@ def list_lan_interfaces(*, include_virtual=False, adapters=None):
                 continue
             scope = item.ip[2] if isinstance(item.ip, tuple) else 0
             index = (ipv6_index or adapter.index) if address.version == 6 else adapter.index
-            result.append(LanInterface(name, str(address), scope or index or 0, description))
+            result.append(LanInterface(display_name, str(address), scope or index or 0, description))
     return result
 
 

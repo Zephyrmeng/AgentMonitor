@@ -33,6 +33,10 @@ ERROR_DETAILS: dict[str, str] = {
     "Agent Monitor hooks are disabled in Codex. Enable them in Codex Hooks settings.": "Codex 中已禁用 AgentMonitor Hook，请在 Codex Hooks 设置中重新启用",
     "DeepSeek Harness hook bridge '@deepseek-ai/dsh-hooks-claude-code' is not installed. Run: dsh plugin --profile default add @deepseek-ai/dsh-hooks-claude-code":
         "未检测到桥接插件 @deepseek-ai/dsh-hooks-claude-code，请先执行：dsh plugin --profile default add @deepseek-ai/dsh-hooks-claude-code",
+    "DeepSeek Harness hook bridge '@deepseek-ai/dsh-hooks-claude-code' is not installed. Run: dsh plugin --profile web add @deepseek-ai/dsh-hooks-claude-code@<dsh-version>":
+        "当前 Profile 缺少桥接插件 @deepseek-ai/dsh-hooks-claude-code，可点击「修复」自动切换为免插件只读监控，或执行：dsh plugin --profile web add @deepseek-ai/dsh-hooks-claude-code@<你的dsh版本号>",
+    "DeepSeek Harness hook bridge '@deepseek-ai/dsh-hooks-claude-code' 0.0.1 is incompatible with DSH 0.2.x. Upgrade the plugin to match your dsh version or click Repair to switch to plugin-free monitoring.":
+        "检测到不兼容的旧版桥接插件 0.0.1（在 DSH 0.2.x 下会触发 cordis 崩溃），请点击「修复」清理旧补丁并切回免插件监控，或将插件升级至与 dsh 一致的版本",
     "The managed DeepSeek Harness block in cordis.patch.yml was edited. Restore it before retrying.":
         "cordis.patch.yml 中的托管块（id: agent-monitor-hooks）已被外部修改",
     "A managed DeepSeek Harness patch block was duplicated in cordis.patch.yml. Restore it before retrying.":

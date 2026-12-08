@@ -23,7 +23,7 @@ def _active_posix():
             node = current.contents
             # IFF_UP | IFF_RUNNING on Darwin and Linux.
             if node.flags & 0x41 == 0x41:
-                result[os.fsdecode(node.name)] = (None, None)
+                result[os.fsdecode(node.name)] = (None, None, "")
             current = node.next
         return result
     finally:
@@ -65,7 +65,9 @@ def _active_windows():
     while current:
         node = current.contents
         if node.status == 1:  # IfOperStatusUp
-            result[node.name.decode("ascii")] = (node.kind, node.ipv6_index)
+            result[node.name.decode("ascii", errors="replace")] = (
+                node.kind, node.ipv6_index, node.friendly_name or "",
+            )
         current = node.next
     return result
 

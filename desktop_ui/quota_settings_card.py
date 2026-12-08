@@ -1,6 +1,8 @@
 """Soft Glass '配额同步（只读）' card for SettingsPage (6-source opt-in, agy guide & Kimi SecretStore key)."""
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QSizePolicy, QVBoxLayout, QWidget,
@@ -14,6 +16,21 @@ from desktop_ui.motion_engine import FieldShakeHelper
 from desktop_ui.widgets import button, card, label, section_header
 
 AGY_INSTALL_CMD = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+
+
+def agy_platform_texts(platform: str | None = None) -> tuple[str, str, str]:
+    plat = sys.platform if platform is None else platform
+    if plat == "win32":
+        return (
+            "✓ 已检测到 agy CLI（与 Antigravity 桌面端自动共享本地登录态，无需重新登录）。",
+            "未检测到 agy CLI（在 Antigravity 桌面端命令面板执行 Install 'agy' command in PATH 后自动共享登录态）。",
+            "",
+        )
+    return (
+        "✓ 已检测到 agy CLI（与 Antigravity.app 自动共享系统登录态，无需重新登录）。",
+        "未检测到 agy CLI（安装后与 Antigravity.app 自动共享登录态，无需重登）：",
+        AGY_INSTALL_CMD,
+    )
 QUOTA_SOURCE_LABELS: tuple[tuple[str, str], ...] = (
     ("codex_cli", "Codex 实时同步（app-server）"),
     ("antigravity", "Antigravity（agy CLI）"),
@@ -100,11 +117,10 @@ class QuotaSettingsSection:
             grid.addWidget(sw, idx // 2, idx % 2)
         online_box.addLayout(grid)
 
-        # Antigravity `agy` CLI readiness or 1-line official install command
-        self.agy_ready_label = label(
-            "✓ 已检测到 agy CLI（与 Antigravity.app 自动共享系统登录态，无需重新登录）。",
-            style="caption",
-        )
+        # Antigravity `agy` CLI readiness or platform-appropriate install guidance
+        ready_txt, guide_txt, install_cmd = agy_platform_texts()
+        self._agy_install_cmd = install_cmd
+        self.agy_ready_label = label(ready_txt, style="caption")
         self.agy_ready_label.hide()
         online_box.addWidget(self.agy_ready_label)
 
@@ -112,22 +128,22 @@ class QuotaSettingsSection:
         agy_guide_box = QVBoxLayout(self.agy_guide_wrap)
         agy_guide_box.setContentsMargins(2, 2, 2, 2)
         agy_guide_box.setSpacing(4)
-        agy_guide_box.addWidget(label(
-            "未检测到 agy CLI（安装后与 Antigravity.app 自动共享登录态，无需重登）：",
-            style="caption",
-        ))
-        agy_cmd_row = QHBoxLayout()
+        self.agy_guide_label = label(guide_txt, style="caption")
+        agy_guide_box.addWidget(self.agy_guide_label)
+        self.agy_cmd_row_wrap = QWidget()
+        agy_cmd_row = QHBoxLayout(self.agy_cmd_row_wrap)
         agy_cmd_row.setContentsMargins(0, 0, 0, 0)
         agy_cmd_row.setSpacing(8)
-        self.agy_cmd_label = ElidedCaptionLabel(AGY_INSTALL_CMD)
+        self.agy_cmd_label = ElidedCaptionLabel(install_cmd)
         self.agy_cmd_label.setProperty("mono", True)
         self.agy_copy_btn = AnimatedCopyButton(
             "复制命令", "✓ 已复制",
-            lambda: QApplication.clipboard().setText(AGY_INSTALL_CMD),
+            lambda: QApplication.clipboard().setText(self._agy_install_cmd) if self._agy_install_cmd else None,
         )
         agy_cmd_row.addWidget(self.agy_cmd_label, stretch=1)
         agy_cmd_row.addWidget(self.agy_copy_btn)
-        agy_guide_box.addLayout(agy_cmd_row)
+        self.agy_cmd_row_wrap.setVisible(bool(install_cmd))
+        agy_guide_box.addWidget(self.agy_cmd_row_wrap)
         online_box.addWidget(self.agy_guide_wrap)
 
         interval_row = QHBoxLayout()

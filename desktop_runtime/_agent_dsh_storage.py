@@ -1,0 +1,236 @@
+"""Disk mutation helpers and CLI installer bridge for DeepSeek Harness Cordis patches."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+from platform_adapters.atomic_fs import atomic_write, timestamped_backup
+
+from ._agent_dsh_profiles import clean_legacy_root_cordis_patch
+from ._agent_hooks_dsh import (
+    DSH_BRIDGE_MISSING_DETAIL,
+    DSH_EVENTS,
+    DSH_HOOKS_FILENAME,
+    DSH_MATCHERS,
+    DSH_PATCH_FILENAME,
+    DshHookError,
+    has_dsh_hook_bridge,
+    inspect_dsh_cordis_patch,
+    is_empty_cordis_seq,
+    rewrite_dsh_cordis_patch,
+)
+
+DSH_PATCH_PLAN: dict = {
+    "agent": "deepseek_harness",
+    "source": "deepseek_harness",
+    "format": "dsh_cordis_dual",
+    "marker": "collector/hook_cli.py",
+    "events": list(DSH_EVENTS),
+    "matcher_events": sorted(DSH_MATCHERS),
+    "flat_group": {"hooks": [{"type": "command", "command": "", "timeout": 2}]},
+    "matcher_group": {"matcher": "*", "hooks": [{"type": "command", "command": "", "timeout": 2}]},
+}
+
+
+def digest_bytes(data: bytes | None) -> str | None:
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def remove_profile_patch_entry(
+    prof_patch: Path, hooks_path: Path, *, existed_before: bool = True,
+    empty_seq: bool = False, allow_tampered: bool = False,
+) -> None:
+    from ._agent_hooks import read_raw_file
+
+    raw = read_raw_file(prof_patch)
+    if raw is None:
+        return
+    st, _ = inspect_dsh_cordis_patch(raw, hooks_path)
+    if st == "missing":
+        return
+    new_bytes, changed = rewrite_dsh_cordis_patch(
+        raw, hooks_path, install=False,
+        allow_replace_tampered=(allow_tampered or st == "duplicated"),
+        restore_empty_seq=empty_seq,
+    )
+    if not changed:
+        return
+    if not new_bytes.strip() and not existed_before:
+        prof_patch.unlink(missing_ok=True)
+        return
+    timestamped_backup(prof_patch)
+    prev_mode = stat.S_IMODE(prof_patch.stat().st_mode) if prof_patch.exists() else 0o600
+    atomic_write(prof_patch, new_bytes)
+    os.chmod(prof_patch, prev_mode)
+
+
+def cleanup_all_dsh_hook_artifacts(
+    dsh_home: Path, root_patch: Path, hooks_path: Path, record: dict | None, *, allow_tampered: bool = False,
+) -> None:
+    from ._agent_hooks import plain_file
+
+    clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=record, allow_tampered=allow_tampered)
+    recorded_meta: dict[Path, tuple[bool, bool]] = {}
+    if isinstance(record, dict) and isinstance(record.get("managed_patches"), list):
+        for item in record["managed_patches"]:
+            if isinstance(item, dict) and isinstance(item.get("patch_path"), str):
+                recorded_meta[Path(item["patch_path"]).resolve()] = (
+                    bool(item.get("patch_existed_before", True)),
+                    bool(item.get("patch_empty_seq", False)),
+                )
+    targets = set(recorded_meta.keys())
+    profiles_dir = dsh_home / "profiles"
+    if allow_tampered and profiles_dir.is_dir():
+        for prof in profiles_dir.iterdir():
+            cand = (prof / DSH_PATCH_FILENAME).resolve()
+            if prof.is_dir() and plain_file(cand):
+                targets.add(cand)
+    for prof_patch in sorted(targets, key=str):
+        existed, empty_seq = recorded_meta.get(prof_patch, (True, False))
+        remove_profile_patch_entry(
+            prof_patch, hooks_path, existed_before=existed, empty_seq=empty_seq, allow_tampered=allow_tampered,
+        )
+    if plain_file(hooks_path):
+        if isinstance(record, dict) and record.get("hooks_existed_before"):
+            timestamped_backup(hooks_path)
+        hooks_path.unlink(missing_ok=True)
+
+
+def commit_profile_hooks(
+    mgr, journal: dict, root_patch: Path, hooks_path: Path, command: str, desired: dict,
+    desired_hooks_bytes: bytes, target_profiles: tuple[tuple[str, Path], ...],
+    prev_record: dict | None, *, allow_tampered: bool = False, force_manifest: bool = False,
+) -> dict:
+    from ._agent_hooks import plain_file, read_raw_file
+
+    prev_map: dict[str, dict] = {}
+    if isinstance(prev_record, dict) and isinstance(prev_record.get("managed_patches"), list):
+        for it in prev_record["managed_patches"]:
+            if isinstance(it, dict) and isinstance(it.get("profile"), str):
+                prev_map[it["profile"]] = it
+
+    active_names = {name for name, _ in target_profiles}
+    for old_name, old_item in prev_map.items():
+        if old_name not in active_names and isinstance(old_item.get("patch_path"), str):
+            remove_profile_patch_entry(
+                Path(old_item["patch_path"]), hooks_path,
+                existed_before=bool(old_item.get("patch_existed_before", True)),
+                empty_seq=bool(old_item.get("patch_empty_seq", False)),
+                allow_tampered=allow_tampered,
+            )
+
+    hooks_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    hooks_raw = read_raw_file(hooks_path)
+    if digest_bytes(hooks_raw) != digest_bytes(desired_hooks_bytes):
+        if hooks_raw is not None:
+            timestamped_backup(hooks_path)
+        atomic_write(hooks_path, desired_hooks_bytes)
+        os.chmod(hooks_path, 0o600)
+
+    managed_patches: list[dict] = []
+    for prof_name, prof_patch in target_profiles:
+        prof_patch.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = read_raw_file(prof_patch)
+        old_meta = prev_map.get(prof_name)
+        was_empty = bool(old_meta.get("patch_empty_seq")) if old_meta else is_empty_cordis_seq(raw)
+        existed = bool(old_meta.get("patch_existed_before")) if old_meta else (raw is not None)
+        new_patch, p_changed = rewrite_dsh_cordis_patch(
+            raw, hooks_path, install=True, allow_replace_tampered=allow_tampered,
+        )
+        if p_changed or raw is None:
+            if raw is not None and plain_file(prof_patch):
+                timestamped_backup(prof_patch)
+            prev_mode = stat.S_IMODE(prof_patch.stat().st_mode) if raw is not None and prof_patch.exists() else 0o600
+            atomic_write(prof_patch, new_patch)
+            os.chmod(prof_patch, prev_mode)
+        managed_patches.append({
+            "profile": prof_name,
+            "patch_path": str(prof_patch),
+            "patch_digest": digest_bytes(new_patch),
+            "patch_existed_before": existed,
+            "patch_empty_seq": was_empty,
+        })
+
+    slots = {ev: {"index": 0, "group": grp} for ev, grp in desired.items()}
+    new_rec = {
+        "mode": "profile_hooks",
+        "path": str(root_patch),
+        "hooks_path": str(hooks_path),
+        "command": command,
+        "digest": digest_bytes(command.encode()),
+        "hooks_digest": digest_bytes(desired_hooks_bytes),
+        "managed_patches": managed_patches,
+        "slots": slots,
+        "registered_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if force_manifest or journal["agents"].get("deepseek_harness") != new_rec:
+        mgr._write_manifest_only(journal, "deepseek_harness", new_rec)
+    return new_rec
+
+
+def run_dsh_installer_action(
+    action: str, target: Path, command: str | dict | None, *, apply: bool,
+    reject_fn, read_fn, backup_fn, write_fn, result_cls, plan_install_fn, plan_uninstall_fn,
+):
+    """Bridge collector.hook_installer install/uninstall for explicit single-target CLI operations."""
+    hooks_target = target.with_name(DSH_HOOKS_FILENAME)
+    p_st = reject_fn(target, allow_missing=True)
+    h_st = reject_fn(hooks_target, allow_missing=True)
+    if action == "uninstall" and p_st is None and h_st is None:
+        return result_cls("uninstall", target, False, False, None, (), None)
+    p_orig = read_fn(target)[0] if p_st is not None else None
+    h_orig = read_fn(hooks_target)[0] if h_st is not None else None
+    h_doc = json.loads(h_orig.decode("utf-8-sig")) if h_orig is not None else {}
+    if not isinstance(h_doc, dict):
+        raise ValueError(f"Target hooks file must contain a JSON object: {hooks_target}")
+    try:
+        if action == "install":
+            probe_root = target.parent.parent.parent if target.parent.parent.name == "profiles" else target.parent
+            if not has_dsh_hook_bridge(probe_root, Path.home(), os.environ, platform=sys.platform):
+                raise DshHookError(DSH_BRIDGE_MISSING_DETAIL)
+            planned_hooks, ev_touched = plan_install_fn(
+                h_doc, str(command), plan=DSH_PATCH_PLAN, default_source="deepseek_harness",
+            )
+            new_patch, p_changed = rewrite_dsh_cordis_patch(p_orig, hooks_target, install=True)
+            touched = ev_touched or ((DSH_PATCH_FILENAME,) if p_changed else ())
+            if not touched or not apply:
+                return result_cls("install", target, False, bool(touched), None, touched, new_patch.decode("utf-8"))
+            h_bytes = (json.dumps(planned_hooks, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            if h_orig != h_bytes:
+                if h_orig is not None:
+                    backup_fn(hooks_target, h_orig)
+                write_fn(hooks_target, h_bytes, mode=0o600)
+            p_bak = backup_fn(target, p_orig) if (p_orig is not None and p_changed) else None
+            if p_changed or p_orig is None:
+                write_fn(target, new_patch, mode=stat.S_IMODE(p_st.st_mode) if p_st else 0o600)
+            return result_cls("install", target, True, True, p_bak, touched, new_patch.decode("utf-8"))
+
+        planned_hooks, ev_touched = plan_uninstall_fn(
+            h_doc, command=command if isinstance(command, str) else None,
+            plan=DSH_PATCH_PLAN, default_source="deepseek_harness",
+        )
+        new_patch, p_changed = rewrite_dsh_cordis_patch(p_orig, hooks_target, install=False)
+        touched = ev_touched or ((DSH_PATCH_FILENAME,) if p_changed else ())
+        if not touched or not apply:
+            return result_cls("uninstall", target, False, bool(touched), None, touched, new_patch.decode("utf-8"))
+        p_bak = backup_fn(target, p_orig) if (p_orig is not None and p_changed) else None
+        if p_changed:
+            write_fn(target, new_patch, mode=stat.S_IMODE(p_st.st_mode) if p_st else 0o600)
+        if h_orig is not None:
+            backup_fn(hooks_target, h_orig)
+            if not planned_hooks.get("hooks"):
+                hooks_target.unlink(missing_ok=True)
+            else:
+                write_fn(
+                    hooks_target,
+                    (json.dumps(planned_hooks, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+                    mode=0o600,
+                )
+        return result_cls("uninstall", target, True, True, p_bak, touched, new_patch.decode("utf-8"))
+    except DshHookError as exc:
+        raise ValueError(str(exc)) from exc

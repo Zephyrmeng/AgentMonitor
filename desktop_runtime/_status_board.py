@@ -151,9 +151,6 @@ class BoardMirror:
         lan_app = getattr(getattr(core, "lan", None), "app", None)
         live_relay = getattr(getattr(lan_app, "state", None), "relay", None)
         live_snap = getattr(live_relay, "_snapshot", None) if live_relay is not None else None
-        live_cursor = len(getattr(getattr(live_relay, "reducer", None), "_timeline", ()))
-        if mode == "lan" and isinstance(live_snap, dict) and live_snap.get("cursor_seq") == live_cursor:
-            return live_snap
         with self._lock:
             if self._dirty or (self._snapshot is None and (self._reducer._runs or self._reducer._usage_summary)):
                 try:

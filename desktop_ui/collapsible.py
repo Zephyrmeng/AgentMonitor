@@ -258,6 +258,20 @@ def make_stable_scroll_area(content_widget: QWidget) -> QScrollArea:
     return scroll
 
 
+class WordWrapLabel(QLabel):
+    """Multi-line plain-text label whose minimum width is 0 so CJK paragraphs never force horizontal overflow."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+
+    def minimumSizeHint(self) -> QSize:
+        if not self.wordWrap():
+            return super().minimumSizeHint()
+        return QSize(0, max(self.fontMetrics().height(), 18))
+
+
 class ElidedCaptionLabel(QLabel):
     """Single-line Ignored-width caption that elides with ellipsis and exposes full tooltip."""
 

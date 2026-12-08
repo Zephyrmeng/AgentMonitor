@@ -1,50 +1,73 @@
-"""Dual-file ownership transaction, corrupt-manifest recovery, and installer bridge for DeepSeek Harness."""
+"""Dual-track (passive projcache + profile-isolated Cordis hooks) lifecycle for DeepSeek Harness."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
-import json
-import os
 from pathlib import Path
-import stat
-import sys
 
-from platform_adapters.atomic_fs import atomic_write, timestamped_backup
-
+from ._agent_dsh_profiles import (
+    DshBridgeScan,
+    clean_legacy_root_cordis_patch,
+    format_dsh_connected_guidance,
+    scan_dsh_profiles,
+)
+from ._agent_dsh_storage import (
+    DSH_PATCH_PLAN,
+    cleanup_all_dsh_hook_artifacts,
+    commit_profile_hooks,
+    digest_bytes,
+    run_dsh_installer_action,
+)
 from ._agent_hooks_dsh import (
+    DSH_BRIDGE_INCOMPATIBLE_DETAIL,
     DSH_BRIDGE_MISSING_DETAIL,
-    DSH_EVENTS,
     DSH_HOOKS_FILENAME,
     DSH_HOOKS_UNOWNED_DETAIL,
-    DSH_MATCHERS,
     DSH_PATCH_DUPLICATED_DETAIL,
     DSH_PATCH_EDITED_DETAIL,
     DSH_PATCH_FILENAME,
     DSH_PATCH_UNOWNED_DETAIL,
     DshHookError,
-    has_dsh_hook_bridge,
     inspect_dsh_cordis_patch,
-    is_empty_cordis_seq,
-    rewrite_dsh_cordis_patch,
 )
 
-DSH_PATCH_PLAN: dict = {
-    "agent": "deepseek_harness",
-    "source": "deepseek_harness",
-    "format": "dsh_cordis_dual",
-    "marker": "collector/hook_cli.py",
-    "events": list(DSH_EVENTS),
-    "matcher_events": sorted(DSH_MATCHERS),
-    "flat_group": {"hooks": [{"type": "command", "command": "", "timeout": 2}]},
-    "matcher_group": {"matcher": "*", "hooks": [{"type": "command", "command": "", "timeout": 2}]},
-}
+__all__ = [
+    "DSH_HOOKS_FILENAME",
+    "DSH_PATCH_FILENAME",
+    "DSH_PATCH_PLAN",
+    "apply_dsh_agent",
+    "has_live_dsh_instance_hooks",
+    "run_dsh_installer_action",
+    "validate_dsh_ownership_record",
+]
 
 
-def _digest(data: bytes | None) -> str | None:
-    return hashlib.sha256(data).hexdigest() if data is not None else None
+def _valid_iso(reg: object) -> bool:
+    if not isinstance(reg, str) or not reg:
+        return False
+    try:
+        datetime.fromisoformat(reg.removesuffix("Z") + ("+00:00" if reg.endswith("Z") else ""))
+        return True
+    except ValueError:
+        return False
+
+
+def _valid_slots(slots: object, cmd: str) -> bool:
+    if not isinstance(slots, dict) or not slots:
+        return False
+    for ev, entry in slots.items():
+        if not isinstance(ev, str) or not isinstance(entry, dict) or entry.get("index") != 0:
+            return False
+        grp = entry.get("group")
+        sub = grp.get("hooks") if isinstance(grp, dict) else None
+        if not isinstance(sub, list) or len(sub) != 1 or not isinstance(sub[0], dict):
+            return False
+        if sub[0].get("type") != "command" or sub[0].get("command") != cmd:
+            return False
+    return True
 
 
 def validate_dsh_ownership_record(patch_path: Path, hooks_path: Path, record: object) -> str:
+    """Return 'none' | 'valid_passive' | 'valid_profile_hooks' | 'legacy_v101' | 'corrupt'."""
     if record is None:
         return "none"
     if not isinstance(record, dict):
@@ -54,27 +77,41 @@ def validate_dsh_ownership_record(patch_path: Path, hooks_path: Path, record: ob
         return "corrupt"
     if rec_path != str(patch_path):
         raise DshHookError("Agent config directory changed. Restore the recorded path before editing hooks.")
+    if not _valid_iso(record.get("registered_at")):
+        return "corrupt"
+
+    mode = record.get("mode")
+    if mode == "passive_projcache":
+        dsh_home = record.get("dsh_home")
+        if dsh_home is not None and dsh_home != str(patch_path.parent):
+            return "corrupt"
+        return "valid_passive"
+
     if record.get("hooks_path") != str(hooks_path):
         return "corrupt"
-    cmd, rec_digest, slots = record.get("command"), record.get("digest"), record.get("slots")
-    reg = record.get("registered_at")
-    if (not isinstance(cmd, str) or not cmd or rec_digest != _digest(cmd.encode())
-            or not isinstance(slots, dict) or not slots or not isinstance(reg, str)):
+    cmd, rec_digest = record.get("command"), record.get("digest")
+    if (
+        not isinstance(cmd, str) or not cmd or rec_digest != digest_bytes(cmd.encode())
+        or not _valid_slots(record.get("slots"), cmd)
+    ):
         return "corrupt"
-    try:
-        datetime.fromisoformat(reg.removesuffix("Z") + ("+00:00" if reg.endswith("Z") else ""))
-    except ValueError:
-        return "corrupt"
-    for ev, entry in slots.items():
-        if not isinstance(ev, str) or not isinstance(entry, dict) or entry.get("index") != 0:
+
+    if mode == "profile_hooks":
+        patches = record.get("managed_patches")
+        if not isinstance(patches, list) or not patches:
             return "corrupt"
-        grp = entry.get("group")
-        sub = grp.get("hooks") if isinstance(grp, dict) else None
-        if not isinstance(sub, list) or len(sub) != 1 or not isinstance(sub[0], dict):
-            return "corrupt"
-        if sub[0].get("type") != "command" or sub[0].get("command") != cmd:
-            return "corrupt"
-    return "valid"
+        profiles_root = (patch_path.parent / "profiles").resolve()
+        for item in patches:
+            if not isinstance(item, dict):
+                return "corrupt"
+            prof, p_str = item.get("profile"), item.get("patch_path")
+            if not isinstance(prof, str) or not prof or not isinstance(p_str, str):
+                return "corrupt"
+            if Path(p_str).resolve() != (profiles_root / prof / DSH_PATCH_FILENAME).resolve():
+                return "corrupt"
+        return "valid_profile_hooks"
+
+    return "legacy_v101" if mode is None else "corrupt"
 
 
 def has_live_dsh_instance_hooks(patch_path: Path, state_file: Path, expected_cmd: str) -> bool:
@@ -94,96 +131,91 @@ def has_live_dsh_instance_hooks(patch_path: Path, state_file: Path, expected_cmd
     return False
 
 
+def _is_clean_instance_dsh_group(ev: str, grp: object, desired: dict, state_file: Path, command: str) -> bool:
+    from ._agent_hooks_dsh import DSH_MATCHERS
+    from ._agent_ownership import is_instance_handler
+
+    if not isinstance(grp, dict):
+        return False
+    allowed_keys = {"hooks", "matcher"} if ev in DSH_MATCHERS else {"hooks"}
+    if set(grp.keys()) != allowed_keys:
+        return False
+    if ev in DSH_MATCHERS and grp.get("matcher") != "*":
+        return False
+    sub = grp.get("hooks")
+    if not isinstance(sub, list) or len(sub) != 1 or not isinstance(sub[0], dict):
+        return False
+    handler = sub[0]
+    if set(handler.keys()) != {"type", "command", "timeout"}:
+        return False
+    if handler.get("type") != "command" or handler.get("timeout") != 2:
+        return False
+    return is_instance_handler("deepseek_harness", handler, state_file, command)
+
+
 def _inspect_hooks_file(
     hooks_path: Path, desired: dict, *, owned: bool, state_file: Path, command: str,
+    recorded_slots: dict | None = None,
 ) -> tuple[bytes | None, list[str], bool]:
+    """Return (raw_bytes, missing_events, upgradable_drift)."""
     from ._agent_hooks import hook_groups, read_document
-    from ._agent_ownership import is_instance_handler
 
     raw, doc = read_document(hooks_path)
     if raw is None:
-        return None, list(desired.keys()), True
+        return None, list(desired.keys()), False
     if set(doc.keys()) - {"hooks"}:
         if owned:
             raise DshHookError("A managed hook was edited, moved, or duplicated. Restore it before retrying.")
         raise DshHookError(DSH_HOOKS_UNOWNED_DETAIL)
     groups = hook_groups(doc, "deepseek_harness")
-    only_ours = True
-    for items in groups.values():
-        if not isinstance(items, list):
-            only_ours = False
-            continue
-        for grp in items:
-            sub = grp.get("hooks") if isinstance(grp, dict) else None
-            if not (isinstance(sub, list) and len(sub) == 1 and is_instance_handler("deepseek_harness", sub[0], state_file, command)):
-                only_ours = False
     if not owned:
         if groups:
             raise DshHookError(DSH_HOOKS_UNOWNED_DETAIL)
-        return raw, list(desired.keys()), True
-    if set(groups.keys()) - set(desired.keys()):
+        return raw, list(desired.keys()), False
+
+    rec_slots = recorded_slots if isinstance(recorded_slots, dict) else {}
+    upgradable = False
+    for ev, items in groups.items():
+        if not items:
+            continue
+        exp_grp = desired.get(ev)
+        if exp_grp is not None and items == [exp_grp]:
+            continue
+        rec_entry = rec_slots.get(ev)
+        rec_grp = rec_entry.get("group") if isinstance(rec_entry, dict) else None
+        if (rec_grp is not None and items == [rec_grp]) or (
+            len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], desired, state_file, command)
+        ):
+            upgradable = True
+            continue
         raise DshHookError("A managed hook was edited, moved, or duplicated. Restore it before retrying.")
-    missing: list[str] = []
-    for ev, exp_grp in desired.items():
-        if ev not in groups or not groups[ev]:
-            missing.append(ev)
-        elif groups[ev] != [exp_grp]:
-            raise DshHookError("A managed hook was edited, moved, or duplicated. Restore it before retrying.")
-    return raw, missing, only_ours
+
+    missing = [ev for ev in desired if ev not in groups or not groups[ev]]
+    return raw, missing, upgradable
 
 
-def _write_dsh_files(
-    mgr, journal: dict, patch_path: Path, hooks_path: Path, patch_raw: bytes | None,
-    new_patch_bytes: bytes | None, hooks_raw: bytes | None, new_hooks_bytes: bytes | None,
-    record: dict | None, *, force_manifest: bool = False,
-) -> None:
-    from ._agent_hooks import json_bytes, plain_file, read_raw_file
-
-    patch_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if read_raw_file(patch_path) != patch_raw or read_raw_file(hooks_path) != hooks_raw:
-        raise DshHookError("Hook configuration changed during the update. Retry after the agent finishes editing.")
-
-    patch_changed = (new_patch_bytes is None and patch_raw is not None) or (
-        new_patch_bytes is not None and _digest(patch_raw) != _digest(new_patch_bytes)
-    )
-    hooks_changed = (new_hooks_bytes is None and hooks_raw is not None) or (
-        new_hooks_bytes is not None and _digest(hooks_raw) != _digest(new_hooks_bytes)
-    )
-    if not patch_changed and not hooks_changed:
-        if force_manifest or journal["agents"].get("deepseek_harness") != record:
-            mgr._write_manifest_only(journal, "deepseek_harness", record)
-        return
-
-    if new_hooks_bytes is not None and hooks_changed:
-        if hooks_raw is not None:
-            timestamped_backup(hooks_path)
-        atomic_write(hooks_path, new_hooks_bytes)
-        os.chmod(hooks_path, 0o600)
-
-    if plain_file(mgr.manifest):
-        timestamped_backup(mgr.manifest)
-    clean_journal = {"agents": journal["agents"]}
-    pending = {
-        "agent": "deepseek_harness", "path": str(patch_path),
-        "before": _digest(patch_raw), "after": _digest(new_patch_bytes), "record": record,
-    }
-    atomic_write(mgr.manifest, json_bytes({**clean_journal, "pending": pending}))
-
-    if patch_changed:
-        if new_patch_bytes is None:
-            patch_path.unlink(missing_ok=True)
-        else:
-            if patch_raw is not None:
-                timestamped_backup(patch_path)
-            prev_mode = stat.S_IMODE(patch_path.stat().st_mode) if patch_raw is not None and patch_path.exists() else 0o600
-            atomic_write(patch_path, new_patch_bytes)
-            os.chmod(patch_path, prev_mode)
-
-    if new_hooks_bytes is None and hooks_raw is not None:
-        hooks_path.unlink(missing_ok=True)
-
-    mgr._record(clean_journal["agents"], "deepseek_harness", record)
-    atomic_write(mgr.manifest, json_bytes(clean_journal))
+def _finish_dsh_status(
+    mgr, record: dict, installed: bool, scan: DshBridgeScan, *, can_repair: bool = False,
+) -> dict:
+    agent = "deepseek_harness"
+    mode = record.get("mode", "passive_projcache")
+    status_dict = mgr._finish_connected_status(agent, mgr.paths[agent], {}, record, installed)
+    recent = status_dict["status"] == "connected_active"
+    guidance, optional_cmd = format_dsh_connected_guidance(mode, scan, recent=recent)
+    status_dict["guidance"] = guidance
+    status_dict["dsh_mode"] = mode
+    if mode == "passive_projcache":
+        status_dict["detail"] = (
+            "Recent agent signal observed." if recent else "Plugin-free session_projcache monitoring enabled."
+        )
+        status_dict["config_path"] = str(mgr.paths[agent].parent)
+    elif record.get("managed_patches"):
+        status_dict["config_path"] = str(record["managed_patches"][0]["patch_path"])
+    if can_repair:
+        status_dict["can_repair"] = True
+    if optional_cmd:
+        status_dict["optional_command"] = optional_cmd
+    return status_dict
 
 
 def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, record: object, installed: bool) -> dict:
@@ -192,193 +224,208 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
     from ._agent_ownership import CORRUPT_MANIFEST_DETAIL, CORRUPT_RECORD_DETAIL, schema_drifted
 
     agent = "deepseek_harness"
-    patch_path = mgr.paths[agent]
-    hooks_path = patch_path.with_name(DSH_HOOKS_FILENAME)
+    root_patch = mgr.paths[agent]
+    dsh_home = root_patch.parent
+    hooks_path = root_patch.with_name(DSH_HOOKS_FILENAME)
     command, desired = mgr._command_and_desired(agent)
     desired_hooks_bytes = json_bytes({"hooks": {ev: [grp] for ev, grp in desired.items()}})
+    scan = scan_dsh_profiles(dsh_home, mgr.home, mgr.env, platform=mgr.platform)
 
     try:
-        rec_state = validate_dsh_ownership_record(patch_path, hooks_path, record)
-        patch_raw = read_raw_file(patch_path)
+        rec_state = validate_dsh_ownership_record(root_patch, hooks_path, record)
 
         if rec_state == "corrupt":
-            has_live = has_live_dsh_instance_hooks(patch_path, mgr.state_file, command)
-            patch_state, _ = inspect_dsh_cordis_patch(patch_raw, hooks_path)
+            has_live = has_live_dsh_instance_hooks(root_patch, mgr.state_file, command)
+            root_state, _ = inspect_dsh_cordis_patch(read_raw_file(root_patch), hooks_path)
             from_manifest = manifest_corrupt or (isinstance(record, dict) and record.get("corrupt_manifest") is True)
             detail = CORRUPT_MANIFEST_DETAIL if from_manifest else CORRUPT_RECORD_DETAIL
             if action in ("check", "enable"):
                 return mgr._status(
                     agent, installed, "error", detail,
                     "Choose Repair to rebuild ownership metadata, or Disable to remove managed hooks.",
-                    owned=bool(has_live or patch_state == "exact" or record is not None), repair=True,
+                    owned=bool(has_live or root_state == "exact" or record is not None), repair=True,
                 )
-            hooks_raw = read_raw_file(hooks_path)
             if action == "disable":
-                new_patch, p_changed = rewrite_dsh_cordis_patch(
-                    patch_raw, hooks_path, install=False, allow_replace_tampered=(patch_state == "duplicated"),
+                cleanup_all_dsh_hook_artifacts(
+                    dsh_home, root_patch, hooks_path, record if isinstance(record, dict) else None,
+                    allow_tampered=has_live,
                 )
-                existed_before = record.get("patch_existed_before", True) if isinstance(record, dict) else True
-                patch_target = None if (p_changed and not new_patch.strip() and not existed_before) else (
-                    new_patch if p_changed else patch_raw
-                )
-                _write_dsh_files(
-                    mgr, journal, patch_path, hooks_path, patch_raw, patch_target,
-                    hooks_raw, None if (hooks_raw is not None and has_live) else hooks_raw, None, force_manifest=True,
-                )
+                mgr._write_manifest_only(journal, agent, None)
                 return mgr._inactive(agent, mgr._installed(agent))
-            if not mgr._helper_ready():
-                raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
             if not installed and not has_live:
                 mgr._write_manifest_only(journal, agent, None)
                 return mgr._inactive(agent, False)
-            if not has_dsh_hook_bridge(patch_path.parent, mgr.home, mgr.env, platform=mgr.platform):
-                raise HookConflict(DSH_BRIDGE_MISSING_DETAIL)
-            new_patch, _ = rewrite_dsh_cordis_patch(patch_raw, hooks_path, install=True, allow_replace_tampered=True)
-            slots = {ev: {"index": 0, "group": grp} for ev, grp in desired.items()}
-            prev_existed = (
-                record.get("patch_existed_before")
-                if isinstance(record, dict) and isinstance(record.get("patch_existed_before"), bool)
-                else (patch_raw is not None and patch_state == "missing")
+            clean_legacy_root_cordis_patch(
+                root_patch, hooks_path,
+                legacy_record=record if isinstance(record, dict) else None,
+                allow_tampered=True,
             )
-            new_rec = {
-                "path": str(patch_path), "hooks_path": str(hooks_path), "command": command,
-                "digest": _digest(command.encode()), "patch_digest": _digest(new_patch),
-                "hooks_digest": _digest(desired_hooks_bytes), "patch_existed_before": bool(prev_existed),
-                "slots": slots, "registered_at": datetime.now(timezone.utc).isoformat(),
-            }
-            _write_dsh_files(
-                mgr, journal, patch_path, hooks_path, patch_raw, new_patch,
-                hooks_raw, desired_hooks_bytes, new_rec, force_manifest=True,
-            )
-            return mgr._finish_connected_status(agent, patch_path, {}, new_rec, True)
+            if scan.compatible_profiles:
+                if not mgr._helper_ready():
+                    raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
+                new_rec = commit_profile_hooks(
+                    mgr, journal, root_patch, hooks_path, command, desired, desired_hooks_bytes,
+                    scan.compatible_profiles, record if isinstance(record, dict) else None,
+                    allow_tampered=True, force_manifest=True,
+                )
+            else:
+                cleanup_all_dsh_hook_artifacts(
+                    dsh_home, root_patch, hooks_path, record if isinstance(record, dict) else None,
+                    allow_tampered=has_live,
+                )
+                new_rec = {
+                    "mode": "passive_projcache", "path": str(root_patch), "dsh_home": str(dsh_home),
+                    "registered_at": datetime.now(timezone.utc).isoformat(),
+                }
+                mgr._write_manifest_only(journal, agent, new_rec)
+            return _finish_dsh_status(mgr, new_rec, True, scan)
 
-        owned = rec_state == "valid"
-        if action == "disable" and not owned:
-            return mgr._inactive(agent, installed)
-        if not installed and not owned:
-            return mgr._inactive(agent, installed)
+        migrating_v101 = False
+        legacy_v101_rec: dict | None = None
+        if rec_state == "legacy_v101":
+            assert isinstance(record, dict)
+            if action == "check":
+                return mgr._needs_repair(agent, installed, [], upgrade=True)
+            if action == "disable":
+                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
+                mgr._write_manifest_only(journal, agent, None)
+                return mgr._inactive(agent, mgr._installed(agent))
+            # Defer mutating root cordis.patch.yml until all read-only preflight checks succeed!
+            root_st, _ = inspect_dsh_cordis_patch(read_raw_file(root_patch), hooks_path)
+            if root_st == "duplicated":
+                raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
+            if root_st == "tampered":
+                raise HookConflict(DSH_PATCH_EDITED_DETAIL)
+            migrating_v101 = True
+            legacy_v101_rec = record
+            rec_state = "none"
 
-        patch_state, _ = inspect_dsh_cordis_patch(patch_raw, hooks_path)
-        if patch_state == "duplicated":
-            raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
-        if patch_state == "tampered":
-            raise HookConflict(DSH_PATCH_EDITED_DETAIL if owned else DSH_PATCH_UNOWNED_DETAIL)
-        if not owned and patch_state == "exact":
-            raise HookConflict(DSH_PATCH_UNOWNED_DETAIL)
-
-        hooks_raw, missing_hooks, _ = _inspect_hooks_file(
-            hooks_path, desired, owned=owned, state_file=mgr.state_file, command=command,
-        )
-        missing = list(missing_hooks)
-        if owned and patch_state == "missing":
-            missing.append(DSH_PATCH_FILENAME)
-        drifted = owned and schema_drifted(record, command, desired)
-
+        owned = rec_state in ("valid_passive", "valid_profile_hooks")
         if action == "disable":
-            new_patch, p_changed = rewrite_dsh_cordis_patch(
-                patch_raw, hooks_path, install=False, restore_empty_seq=bool(record.get("patch_empty_seq")),
-            )
-            existed_before = bool(record.get("patch_existed_before", True))
-            patch_target = None if (not new_patch.strip() and not existed_before) else (
-                new_patch if p_changed else patch_raw
-            )
-            _write_dsh_files(mgr, journal, patch_path, hooks_path, patch_raw, patch_target, hooks_raw, None, None)
+            if owned and isinstance(record, dict):
+                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
+                mgr._write_manifest_only(journal, agent, None)
+            else:
+                clean_legacy_root_cordis_patch(root_patch, hooks_path)
             return mgr._inactive(agent, mgr._installed(agent))
+        if not installed and not owned and not migrating_v101:
+            return mgr._inactive(agent, installed)
+
+        managed_prof_map: dict[str, dict] = {}
+        if rec_state == "valid_profile_hooks" and isinstance(record, dict):
+            for item in record["managed_patches"]:
+                managed_prof_map[item["profile"]] = item
+
+        compat_map = dict(scan.compatible_profiles)
+        incompat_map = dict(scan.incompatible_profiles)
+
+        for prof_name, prof_patch in scan.compatible_profiles:
+            p_state, _ = inspect_dsh_cordis_patch(read_raw_file(prof_patch), hooks_path)
+            is_managed_prof = prof_name in managed_prof_map
+            if p_state == "duplicated":
+                raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
+            if p_state == "tampered":
+                raise HookConflict(DSH_PATCH_EDITED_DETAIL if is_managed_prof else DSH_PATCH_UNOWNED_DETAIL)
+            if not is_managed_prof and p_state == "exact":
+                raise HookConflict(DSH_PATCH_UNOWNED_DETAIL)
+
+        missing: list[str] = []
+        drifted = False
+        stale_bridge_err: str | None = None
+        if rec_state == "valid_profile_hooks" and isinstance(record, dict):
+            _, missing_hooks, upgradable_hooks = _inspect_hooks_file(
+                hooks_path, desired, owned=True, state_file=mgr.state_file, command=command,
+                recorded_slots=record.get("slots"),
+            )
+            missing.extend(missing_hooks)
+            drifted = schema_drifted(record, command, desired) or upgradable_hooks
+            for prof_name, item in managed_prof_map.items():
+                prof_patch = Path(item["patch_path"])
+                p_state, _ = inspect_dsh_cordis_patch(read_raw_file(prof_patch), hooks_path)
+                if p_state == "duplicated":
+                    raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
+                if p_state == "tampered":
+                    raise HookConflict(DSH_PATCH_EDITED_DETAIL)
+                if p_state == "missing":
+                    missing.append(f"{prof_name}/{DSH_PATCH_FILENAME}")
+                if prof_name in incompat_map:
+                    stale_bridge_err = DSH_BRIDGE_INCOMPATIBLE_DETAIL
+                elif prof_name not in compat_map:
+                    stale_bridge_err = stale_bridge_err or DSH_BRIDGE_MISSING_DETAIL
+        elif scan.compatible_profiles:
+            _inspect_hooks_file(
+                hooks_path, desired, owned=migrating_v101, state_file=mgr.state_file, command=command,
+                recorded_slots=legacy_v101_rec.get("slots") if legacy_v101_rec else None,
+            )
 
         if action in ("enable", "repair"):
-            if not mgr._helper_ready():
+            if scan.compatible_profiles and not mgr._helper_ready():
                 raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
-            if owned and action == "enable" and (missing or drifted):
+            clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=legacy_v101_rec)
+            if rec_state == "valid_profile_hooks" and action == "enable" and (missing or drifted or stale_bridge_err):
+                if stale_bridge_err:
+                    return mgr._status(
+                        agent, installed, "error", stale_bridge_err,
+                        "Click Repair to clean up stale Cordis patches and continue monitoring.",
+                        owned=True, repair=True,
+                    )
                 return mgr._needs_repair(agent, installed, missing, upgrade=drifted and record["command"] == command)
-            if not has_dsh_hook_bridge(patch_path.parent, mgr.home, mgr.env, platform=mgr.platform):
-                raise HookConflict(DSH_BRIDGE_MISSING_DETAIL)
-            if not owned or missing or drifted:
-                was_empty_seq = bool(record.get("patch_empty_seq")) if owned else is_empty_cordis_seq(patch_raw)
-                new_patch, _ = rewrite_dsh_cordis_patch(patch_raw, hooks_path, install=True)
-                existed_before = bool(record.get("patch_existed_before")) if owned else (patch_raw is not None)
-                slots = {ev: {"index": 0, "group": grp} for ev, grp in desired.items()}
-                record = {
-                    "path": str(patch_path), "hooks_path": str(hooks_path), "command": command,
-                    "digest": _digest(command.encode()), "patch_digest": _digest(new_patch),
-                    "hooks_digest": _digest(desired_hooks_bytes), "patch_existed_before": existed_before,
-                    "patch_empty_seq": was_empty_seq,
-                    "slots": slots, "registered_at": datetime.now(timezone.utc).isoformat(),
-                }
-                _write_dsh_files(
-                    mgr, journal, patch_path, hooks_path, patch_raw, new_patch,
-                    hooks_raw, desired_hooks_bytes, record,
+
+            if scan.compatible_profiles:
+                if not mgr._helper_ready():
+                    raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
+                need_write = (
+                    rec_state != "valid_profile_hooks"
+                    or missing
+                    or drifted
+                    or set(managed_prof_map.keys()) != set(compat_map.keys())
                 )
-                owned = True
-                missing, drifted = [], False
+                if need_write:
+                    record = commit_profile_hooks(
+                        mgr, journal, root_patch, hooks_path, command, desired, desired_hooks_bytes,
+                        scan.compatible_profiles, record if isinstance(record, dict) else None,
+                    )
+                return _finish_dsh_status(mgr, record, installed, scan)
+
+            if (rec_state == "valid_profile_hooks" or migrating_v101) and isinstance(record, dict):
+                cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record)
+            if rec_state != "valid_passive" or not isinstance(record, dict):
+                record = {
+                    "mode": "passive_projcache",
+                    "path": str(root_patch),
+                    "dsh_home": str(dsh_home),
+                    "registered_at": datetime.now(timezone.utc).isoformat(),
+                }
+                mgr._write_manifest_only(journal, agent, record)
+            return _finish_dsh_status(mgr, record, installed, scan)
 
         if not owned:
+            root_raw = read_raw_file(root_patch)
+            if root_raw is not None:
+                r_state, _ = inspect_dsh_cordis_patch(root_raw, hooks_path)
+                if r_state == "duplicated":
+                    raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
+                if r_state == "tampered":
+                    raise HookConflict(DSH_PATCH_UNOWNED_DETAIL)
             return mgr._inactive(agent, installed)
-        if missing and action == "check":
-            return mgr._needs_repair(agent, installed, missing)
-        if drifted or not mgr._helper_ready():
-            return mgr._needs_repair(
-                agent, installed, [], upgrade=drifted and record["command"] == command and mgr._helper_ready(),
-            )
-        if not has_dsh_hook_bridge(patch_path.parent, mgr.home, mgr.env, platform=mgr.platform):
-            raise HookConflict(DSH_BRIDGE_MISSING_DETAIL)
-        return mgr._finish_connected_status(agent, patch_path, {}, record, installed)
+
+        assert isinstance(record, dict)
+        if rec_state == "valid_profile_hooks":
+            if stale_bridge_err:
+                return mgr._status(
+                    agent, installed, "error", stale_bridge_err,
+                    "Click Repair to clean up stale Cordis patches and continue monitoring.",
+                    owned=True, repair=True,
+                )
+            if missing:
+                return mgr._needs_repair(agent, installed, missing)
+            if drifted or not mgr._helper_ready():
+                return mgr._needs_repair(
+                    agent, installed, [], upgrade=drifted and record["command"] == command and mgr._helper_ready(),
+                )
+            extra_profiles = bool(set(compat_map.keys()) - set(managed_prof_map.keys()))
+            return _finish_dsh_status(mgr, record, installed, scan, can_repair=extra_profiles)
+
+        return _finish_dsh_status(mgr, record, installed, scan, can_repair=bool(scan.compatible_profiles))
     except DshHookError as exc:
         raise HookConflict(str(exc)) from exc
-
-
-def run_dsh_installer_action(
-    action: str, target: Path, command: str | dict | None, *, apply: bool,
-    reject_fn, read_fn, backup_fn, write_fn, result_cls, plan_install_fn, plan_uninstall_fn,
-):
-    """Bridge collector.hook_installer install/uninstall for DeepSeek Harness dual-file setup."""
-    hooks_target = target.with_name(DSH_HOOKS_FILENAME)
-    p_st = reject_fn(target, allow_missing=True)
-    h_st = reject_fn(hooks_target, allow_missing=True)
-    if action == "uninstall" and p_st is None and h_st is None:
-        return result_cls("uninstall", target, False, False, None, (), None)
-    p_orig = read_fn(target)[0] if p_st is not None else None
-    h_orig = read_fn(hooks_target)[0] if h_st is not None else None
-    h_doc = json.loads(h_orig.decode("utf-8-sig")) if h_orig is not None else {}
-    if not isinstance(h_doc, dict):
-        raise ValueError(f"Target hooks file must contain a JSON object: {hooks_target}")
-    try:
-        if action == "install":
-            if not has_dsh_hook_bridge(target.parent, Path.home(), os.environ, platform=sys.platform):
-                raise DshHookError(DSH_BRIDGE_MISSING_DETAIL)
-            planned_hooks, ev_touched = plan_install_fn(
-                h_doc, str(command), plan=DSH_PATCH_PLAN, default_source="deepseek_harness",
-            )
-            new_patch, p_changed = rewrite_dsh_cordis_patch(p_orig, hooks_target, install=True)
-            touched = ev_touched or ((DSH_PATCH_FILENAME,) if p_changed else ())
-            if not touched or not apply:
-                return result_cls("install", target, False, bool(touched), None, touched, new_patch.decode("utf-8"))
-            h_bytes = (json.dumps(planned_hooks, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-            if h_orig != h_bytes:
-                if h_orig is not None:
-                    backup_fn(hooks_target, h_orig)
-                write_fn(hooks_target, h_bytes, mode=0o600)
-            p_bak = backup_fn(target, p_orig) if (p_orig is not None and p_changed) else None
-            if p_changed or p_orig is None:
-                write_fn(target, new_patch, mode=stat.S_IMODE(p_st.st_mode) if p_st else 0o600)
-            return result_cls("install", target, True, True, p_bak, touched, new_patch.decode("utf-8"))
-
-        planned_hooks, ev_touched = plan_uninstall_fn(
-            h_doc, command=command if isinstance(command, str) else None,
-            plan=DSH_PATCH_PLAN, default_source="deepseek_harness",
-        )
-        new_patch, p_changed = rewrite_dsh_cordis_patch(p_orig, hooks_target, install=False)
-        touched = ev_touched or ((DSH_PATCH_FILENAME,) if p_changed else ())
-        if not touched or not apply:
-            return result_cls("uninstall", target, False, bool(touched), None, touched, new_patch.decode("utf-8"))
-        p_bak = backup_fn(target, p_orig) if (p_orig is not None and p_changed) else None
-        if p_changed:
-            write_fn(target, new_patch, mode=stat.S_IMODE(p_st.st_mode) if p_st else 0o600)
-        if h_orig is not None:
-            backup_fn(hooks_target, h_orig)
-            if not planned_hooks.get("hooks"):
-                hooks_target.unlink(missing_ok=True)
-            else:
-                write_fn(hooks_target, (json.dumps(planned_hooks, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), mode=0o600)
-        return result_cls("uninstall", target, True, True, p_bak, touched, new_patch.decode("utf-8"))
-    except DshHookError as exc:
-        raise ValueError(str(exc)) from exc

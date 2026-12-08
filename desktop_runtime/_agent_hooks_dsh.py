@@ -26,7 +26,11 @@ _MAX_YAML_BYTES = 1024 * 1024
 
 DSH_BRIDGE_MISSING_DETAIL = (
     "DeepSeek Harness hook bridge '@deepseek-ai/dsh-hooks-claude-code' is not installed. "
-    "Run: dsh plugin --profile default add @deepseek-ai/dsh-hooks-claude-code"
+    "Run: dsh plugin --profile web add @deepseek-ai/dsh-hooks-claude-code@<dsh-version>"
+)
+DSH_BRIDGE_INCOMPATIBLE_DETAIL = (
+    "DeepSeek Harness hook bridge '@deepseek-ai/dsh-hooks-claude-code' 0.0.1 is incompatible with DSH 0.2.x. "
+    "Upgrade the plugin to match your dsh version or click Repair to switch to plugin-free monitoring."
 )
 DSH_PATCH_EDITED_DETAIL = (
     "The managed DeepSeek Harness block in cordis.patch.yml was edited. Restore it before retrying."
@@ -67,8 +71,17 @@ def resolve_dsh_home(home: Path, env: dict[str, str], resolver=None) -> Path:
 
 def _bridge_dir_valid(candidate: Path) -> bool:
     try:
-        return (candidate / "package.json").is_file() or candidate.is_dir()
-    except OSError:
+        pkg_file = candidate / "package.json"
+        if pkg_file.is_file():
+            raw = pkg_file.read_bytes()
+            if len(raw) <= 256 * 1024:
+                doc = json.loads(raw.decode("utf-8-sig"))
+                ver = doc.get("version") if isinstance(doc, dict) else None
+                if isinstance(ver, str) and re.match(r"^v?0\.0\.1(?:$|[-.+])", ver.strip()):
+                    return False
+            return True
+        return candidate.is_dir()
+    except Exception:
         return False
 
 
@@ -89,29 +102,42 @@ def has_dsh_hook_bridge(
         pass
 
     search_path = env.get("PATH", os.defpath)
-    for binary in ("dsh", "deepseek-harness"):
+    for binary in ("dsh", "deepseek-harness", "dsh.cmd", "dsh.bat", "dsh.exe"):
         found = shutil.which(binary, path=search_path)
         if not found:
             continue
+        start = Path(found)
         try:
-            resolved = Path(found).resolve()
+            resolved = start.resolve()
         except OSError:
-            resolved = Path(found)
-        anc = resolved.parent
-        for _ in range(6):
-            for sub in (
-                rel,
-                Path("@deepseek-ai/dsh-hooks-claude-code") if anc.name == "node_modules" else rel,
-                Path("lib") / rel,
-                Path("lib/node_modules/@deepseek-ai/dsh") / rel,
-                Path("experimental/hooks-claude-code"),
-                Path("packages/experimental/hooks-claude-code"),
-            ):
-                if _bridge_dir_valid(anc / sub):
-                    return True
-            if anc.parent == anc:
-                break
-            anc = anc.parent
+            resolved = start
+        anchors = [resolved.parent]
+        try:
+            if start.is_file() and start.stat().st_size <= 32 * 1024:
+                txt = start.read_bytes().decode("utf-8-sig", errors="replace")
+                dp0 = str(start.parent)
+                txt = txt.replace("%~dp0", dp0).replace("%dp0%", dp0)
+                for m in re.finditer(r'["\']?([^\r\n"\']*?node_modules[/\\]@deepseek-ai[/\\][^"\'\s\r\n]+)["\']?', txt, re.I):
+                    cand = Path(m.group(1).strip())
+                    anchors.append((cand if cand.is_absolute() else (start.parent / cand)).parent)
+        except Exception:
+            pass
+        for anchor in anchors:
+            anc = anchor
+            for _ in range(6):
+                for sub in (
+                    rel,
+                    Path("@deepseek-ai/dsh-hooks-claude-code") if anc.name == "node_modules" else rel,
+                    Path("lib") / rel,
+                    Path("lib/node_modules/@deepseek-ai/dsh") / rel,
+                    Path("experimental/hooks-claude-code"),
+                    Path("packages/experimental/hooks-claude-code"),
+                ):
+                    if _bridge_dir_valid(anc / sub):
+                        return True
+                if anc.parent == anc:
+                    break
+                anc = anc.parent
 
     if platform == "darwin":
         roots = app_roots if app_roots is not None else (Path("/Applications"), home / "Applications")

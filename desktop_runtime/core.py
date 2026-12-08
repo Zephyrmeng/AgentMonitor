@@ -155,6 +155,7 @@ class DesktopCore:
             self.data_dir, self.mapping_path, local_ingest=self._ingest_local,
             secret_store=self.secret_store, remote_transport=self._guard_remote,
             quota_settings=load_quota_settings(self.settings), home_dir=self.home,
+            env=self.env, board_observer=self._board_mirror.observe_batch,
         )
         self.store = self.controller.profiles
         profiles = self.store.list_profiles()

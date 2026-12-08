@@ -61,9 +61,10 @@ def dsh_env(tmp_path):
     return home, helper, state
 
 
-def _install_fake_bridge(dsh_home: Path, profile: str = "web") -> Path:
+def _install_fake_bridge(dsh_home: Path, profile: str = "web", version: str = "0.2.2-rc.5") -> Path:
     pkg_dir = dsh_home / "profiles" / profile / "node_modules/@deepseek-ai/dsh-hooks-claude-code"
-    _write(pkg_dir / "package.json", b'{"name": "@deepseek-ai/dsh-hooks-claude-code"}\n')
+    payload = {"name": "@deepseek-ai/dsh-hooks-claude-code", "version": version}
+    _write(pkg_dir / "package.json", (json.dumps(payload) + "\n").encode("utf-8"))
     return pkg_dir
 
 
@@ -79,11 +80,11 @@ def test_dsh_detection_bridge_preflight_and_zero_dangling_writes(tmp_path, dsh_e
     assert resolve_default_target("dsh", home=home, env={"DSH_HOME": str(custom_dsh)}) == custom_dsh / DSH_PATCH_FILENAME
     assert resolve_default_target("deepseek", home=home, env={}) == home / ".dsh" / DSH_PATCH_FILENAME
 
-    # 2) DSH CLI detected on PATH without bridge package -> check is not_enabled, enable is blocked with zero writes!
+    # 2) DSH CLI detected on PATH without bridge package -> enable succeeds in plugin-free passive_projcache mode!
     fake_bin = tmp_path / "dshbin"
     fake_bin.mkdir()
-    dsh_bin = fake_bin / "dsh"
-    _write(dsh_bin, b"#!/bin/sh\nexit 0\n")
+    dsh_bin = fake_bin / ("dsh.cmd" if os.name == "nt" else "dsh")
+    _write(dsh_bin, b"@echo off\r\nexit /b 0\r\n" if os.name == "nt" else b"#!/bin/sh\nexit 0\n")
     if os.name != "nt":
         dsh_bin.chmod(0o755)
 
@@ -96,33 +97,38 @@ def test_dsh_detection_bridge_preflight_and_zero_dangling_writes(tmp_path, dsh_e
     st = mgr.check("dsh")
     assert st["id"] == "deepseek_harness" and st["installed"] is True and st["status"] == "not_enabled"
 
-    blocked = mgr.enable("deepseek-harness")
-    assert blocked["status"] == "error"
-    assert blocked["detail"] == DSH_BRIDGE_MISSING_DETAIL
+    passive = mgr.enable("deepseek-harness")
+    assert passive["status"] == "connected_idle"
+    assert passive["dsh_mode"] == "passive_projcache"
+    assert "--profile default" not in passive.get("optional_command", "")
     assert not (custom_dsh / DSH_PATCH_FILENAME).exists()
     assert not (custom_dsh / DSH_HOOKS_FILENAME).exists()
+    assert mgr.disable("deepseek-harness")["status"] == "not_enabled"
 
-    # 3) Global npm tree bridge detection next to resolved `dsh` binary also passes preflight
+    # 3) Global npm tree bridge detection next to resolved `dsh` binary / `.cmd` shim also passes preflight
     global_nm = tmp_path / "npm-global/lib/node_modules"
     global_bin = tmp_path / "npm-global/bin"
     global_bin.mkdir(parents=True)
     real_cli = global_nm / "@deepseek-ai/dsh/bin/dsh.js"
     _write(real_cli, b"#!/usr/bin/env node\n")
-    _write(global_nm / "@deepseek-ai/dsh-hooks-claude-code/package.json", b"{}\n")
-    if os.name != "nt":
+    _write(global_nm / "@deepseek-ai/dsh-hooks-claude-code/package.json", b'{"version": "0.2.2-rc.5"}\n')
+    if os.name == "nt":
+        _write(global_bin / "dsh.cmd", f'@echo off\r\nnode "{real_cli}" %*\r\n'.encode("utf-8"))
+    else:
         real_cli.chmod(0o755)
         (global_bin / "dsh").symlink_to(real_cli)
-        assert has_dsh_hook_bridge(custom_dsh, clean_home, {"PATH": str(global_bin)}) is True
+    assert has_dsh_hook_bridge(custom_dsh, clean_home, {"PATH": str(global_bin)}) is True
 
 
 def test_dsh_lossless_cordis_lifecycle_user_comments_empty_array_and_cleanup(tmp_path, dsh_env):
     home, helper, state = dsh_env
     dsh_home = home / ".dsh"
-    _install_fake_bridge(dsh_home, "default")
-    patch_path = dsh_home / DSH_PATCH_FILENAME
+    _install_fake_bridge(dsh_home, "web")
+    root_patch_path = dsh_home / DSH_PATCH_FILENAME
+    patch_path = dsh_home / "profiles/web" / DSH_PATCH_FILENAME
     hooks_path = dsh_home / DSH_HOOKS_FILENAME
 
-    # Case A: Brand-new $DSH_HOME with no cordis.patch.yml -> enable creates both files; disable cleans both!
+    # Case A: Brand-new $DSH_HOME with web bridge -> enable writes ONLY profile patch + hooks json, never root!
     signals = {}
     mgr = AgentManager(
         tmp_path / "data-a", helper, state, home_dir=home, platform="test", env={"PATH": ""},
@@ -130,6 +136,7 @@ def test_dsh_lossless_cordis_lifecycle_user_comments_empty_array_and_cleanup(tmp
     )
     assert mgr.enable("dsh")["status"] == "connected_idle"
     assert patch_path.is_file() and hooks_path.is_file()
+    assert not root_patch_path.exists()
     if os.name != "nt":
         assert stat.S_IMODE(hooks_path.stat().st_mode) == 0o600
     hooks_doc = _read_json(hooks_path)
@@ -167,10 +174,10 @@ def test_dsh_lossless_cordis_lifecycle_user_comments_empty_array_and_cleanup(tmp
     assert format_dsh_cordis_block(hooks_path) in after_enable
 
     # Idempotent re-enable creates zero additional backups and makes zero edits
-    backups = sorted(dsh_home.glob("cordis.patch.yml.*.bak"))
+    backups = sorted(patch_path.parent.glob("cordis.patch.yml.*.bak"))
     assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == original_yaml
     assert mgr_b.enable("dsh")["status"] == "connected_idle"
-    assert sorted(dsh_home.glob("cordis.patch.yml.*.bak")) == backups
+    assert sorted(patch_path.parent.glob("cordis.patch.yml.*.bak")) == backups
 
     # Disable restores user's original cordis.patch.yml without deleting the file
     assert mgr_b.disable("deepseek_harness")["status"] == "not_enabled"
@@ -190,7 +197,7 @@ def test_dsh_repair_tamper_conflicts_and_corrupt_manifest_salvage(tmp_path, dsh_
     home, helper, state = dsh_env
     dsh_home = home / "path with 'quote'"
     _install_fake_bridge(dsh_home, "tui")
-    patch_path = dsh_home / DSH_PATCH_FILENAME
+    patch_path = dsh_home / "profiles/tui" / DSH_PATCH_FILENAME
     hooks_path = dsh_home / DSH_HOOKS_FILENAME
 
     mgr = AgentManager(
