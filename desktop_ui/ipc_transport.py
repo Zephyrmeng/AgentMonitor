@@ -32,8 +32,56 @@ class Endpoint(Enum):
     SETTINGS = ("GET", "settings")
     SAVE_SETTINGS = ("POST", "settings")
     DIAGNOSTICS = ("POST", "diagnostics/export")
+    DIAGNOSTICS_SUMMARY = ("GET", "diagnostics/summary")
+    DOCTOR = ("GET", "doctor")
+    DOCTOR_PROBE = ("POST", "doctor/probe")
+    ENABLE_ALL_AGENTS = ("POST", "agents/enable-all")
+    AGENTS_HEALTH = ("GET", "agents/health")
     CLEANUP = ("POST", "uninstall-cleanup")
     UPDATES = ("GET", "updates/check")
+
+
+READ_ERRORS = {
+    Endpoint.STATUS: "无法读取监控状态",
+    Endpoint.AGENTS: "无法读取 Agent 接入状态",
+    Endpoint.AGENTS_HEALTH: "无法读取 Agent 健康巡检状态",
+    Endpoint.PHONES: "无法读取配对记录",
+    Endpoint.PROFILES: "无法读取连接方式",
+    Endpoint.INTERFACES: "无法读取局域网网卡",
+    Endpoint.SETTINGS: "无法读取桌面设置",
+    Endpoint.DOCTOR: "无法运行端到端健康体检",
+    Endpoint.DIAGNOSTICS_SUMMARY: "无法生成脱敏诊断摘要",
+}
+ACTION_ERRORS = {
+    Endpoint.START: "无法开启监控",
+    Endpoint.STOP: "无法停止监控",
+    Endpoint.AGENT_ACTION: "未能完成 Agent 接入操作",
+    Endpoint.ENABLE_ALL_AGENTS: "未能完成一键批量接入",
+    Endpoint.PAIR_START: "无法创建配对二维码。请确认监控已开启，电脑与手机在同一局域网。",
+    Endpoint.PAIR_CANCEL: "未能确认配对已取消。配对串会在有效期结束时失效。",
+    Endpoint.PHONE_REVOKE: "无法解除手机配对",
+    Endpoint.INTERFACE: "无法更改局域网网卡",
+    Endpoint.PROFILE_SWITCH: "无法切换连接方式",
+    Endpoint.REMOTE: "未能保存远程连接",
+    Endpoint.PROFILE_DELETE: "无法删除远程连接配置",
+    Endpoint.REMOTE_QR: "无法生成远程配对二维码",
+    Endpoint.SAVE_SETTINGS: "未能保存桌面设置",
+    Endpoint.DOCTOR: "无法运行端到端健康体检",
+    Endpoint.DOCTOR_PROBE: "无法完成端到端信号自测",
+    Endpoint.DIAGNOSTICS_SUMMARY: "无法生成脱敏诊断摘要",
+}
+
+
+def format_ipc_error_text(endpoint: Endpoint, error: "IpcError") -> str:
+    if error.code == "autostart_unavailable":
+        return "请在已打包的 AgentMonitor 应用中设置登录时启动"
+    if error.code == "viewer_token_missing":
+        return "当前远程中继尚未保存只读查看凭据，请先前往「设置」补充查看凭据"
+    if error.code == "claude_not_installed":
+        return "未检测到已安装的 Claude Code，请先安装后再开启本地配额旁路"
+    if error.code == "claude_statusline_conflict":
+        return "无法更新 Claude Code 的 settings.json，请检查配置文件格式与权限"
+    return READ_ERRORS.get(endpoint) or ACTION_ERRORS.get(endpoint) or "未能完成操作"
 
 
 @dataclass(frozen=True)
@@ -86,15 +134,28 @@ def request(runtime: Runtime, endpoint: Endpoint, body: dict[str, Any] | None = 
             } and (not item or item in {".", ".."} or "/" in item or "\\" in item)):
         return IpcResult(error=IpcError("invalid_request", "无法执行此操作"))
     path = path.format(item=quote(item, safe=""), action=action)
-    # Local mutations can include a bounded remote connection test.
-    read_timeout = {Endpoint.REMOTE: 12.0, Endpoint.UPDATES: 8.0}.get(endpoint, 4.0)
+    # Local mutations and subprocess-backed diagnostics use bounded read timeouts.
+    read_timeout = {
+        Endpoint.ENABLE_ALL_AGENTS: 15.0,
+        Endpoint.REMOTE: 12.0,
+        Endpoint.DOCTOR: 10.0,
+        Endpoint.DOCTOR_PROBE: 10.0,
+        Endpoint.DIAGNOSTICS_SUMMARY: 10.0,
+        Endpoint.AGENTS_HEALTH: 8.0,
+        Endpoint.UPDATES: 8.0,
+    }.get(endpoint, 4.0)
+    req_kwargs: dict[str, Any] = {}
+    if method == "POST":
+        req_kwargs["json"] = body if body is not None else {}
+    elif isinstance(body, dict) and body:
+        req_kwargs["params"] = body
     try:
         with httpx.Client(trust_env=False, follow_redirects=False,
                           timeout=httpx.Timeout(read_timeout, connect=0.8)) as client:
             response = client.request(
                 method, f"http://127.0.0.1:{runtime.port}/ipc/v1/{path}",
                 headers={"Authorization": f"Bearer {runtime.bearer}"},
-                **({"json": body if body is not None else {}} if method == "POST" else {}),
+                **req_kwargs,
             )
         data = response.json()
         if not isinstance(data, dict):

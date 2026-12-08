@@ -66,14 +66,17 @@ class StatusPage:
         open_devices=None,
         open_quota_settings=None,
         on_onboarding_collapsed_changed=None,
+        on_enable_all=None,
     ):
         self._open_agents = open_agents or (lambda: None)
         self._open_devices = open_devices or (lambda: None)
         self._open_quota_settings = open_quota_settings or (lambda: None)
         self._on_onboarding_collapsed_changed = on_onboarding_collapsed_changed or (lambda _: None)
+        self._on_enable_all = on_enable_all
         self._onboarding_collapsed = False
         self._onboarding_force_open = False
         self._last_done_count = 0
+        self._batch_feedback_latched = ""
 
         self.widget, layout = page("状态", "查看这台电脑的只读监控看板、配额概览与最近活动。", chip_text="V1 只读")
 
@@ -124,6 +127,34 @@ class StatusPage:
         self.toggle.setEnabled(False)
         box.addWidget(self.toggle)
         layout.addWidget(summary)
+
+        disc_inner, disc_box = card(elevated=True, spacing=8)
+        disc_head = QHBoxLayout()
+        disc_head.setSpacing(8)
+        self.discover_title_lbl = label("已自动发现 0 个本机 Agent", style="section")
+        self.discover_pill = AnimatedStatusPill("自动扫描", "running")
+        disc_head.addWidget(self.discover_title_lbl, stretch=1)
+        disc_head.addWidget(self.discover_pill)
+        disc_box.addLayout(disc_head)
+        self.discover_desc_lbl = label("", style="muted")
+        disc_box.addWidget(self.discover_desc_lbl)
+        disc_actions = QHBoxLayout()
+        disc_actions.setSpacing(8)
+        self.enable_all_btn = StatusButton("一键全部接入", primary=True)
+        self.enable_all_btn.clicked.connect(self._trigger_enable_all)
+        self.discover_repair_btn = button("前往修复", self._open_agents)
+        self.discover_repair_btn.hide()
+        self.discover_agents_btn = button("查看 Agent 页", self._open_agents)
+        disc_actions.addWidget(self.enable_all_btn)
+        disc_actions.addWidget(self.discover_repair_btn)
+        disc_actions.addWidget(self.discover_agents_btn)
+        disc_actions.addStretch()
+        disc_box.addLayout(disc_actions)
+        self.discover_feedback_lbl = label("", style="caption")
+        self.discover_feedback_lbl.hide()
+        disc_box.addWidget(self.discover_feedback_lbl)
+        self.auto_discover_card = AnimatedBanner(disc_inner, parent=self.widget)
+        layout.addWidget(self.auto_discover_card)
 
         ob_inner, ob_box = card(spacing=8)
         ob_head = QHBoxLayout()
@@ -296,6 +327,7 @@ class StatusPage:
             "只读采集与监听已启动" if step2_done else "点击上方卡片中的「开启监控」启动本机只读采集与监听"
         )
         set_pill(self.step3_pill, "✓ 已完成" if step3_done else "第 3 步", "good" if step3_done else "neutral")
+        self._sync_auto_discover(board, connected_ids)
         self._sync_onboarding_visibility()
 
         self.attention_section.render(
@@ -338,8 +370,61 @@ class StatusPage:
         self.events.setText("等待监控服务连接")
         self.attention_section.render([], 0, 0)
         self.running_section.render([], 0)
+        self.auto_discover_card.set_shown(False, instant=True)
         self.onboarding_card.set_shown(False, instant=True)
         self.reopen_onboarding_btn.hide()
+
+    def _trigger_enable_all(self) -> None:
+        if self._on_enable_all is not None:
+            self._on_enable_all()
+
+    def show_batch_enable_feedback(self, text: str, *, tone: str = "good") -> None:
+        from desktop_ui.theme_palette import current_palette
+        p = current_palette()
+        color = {"good": p.ended, "warn": p.attention, "error": p.failed}.get(tone, p.text_secondary)
+        self._batch_feedback_latched = text
+        self.discover_feedback_lbl.setStyleSheet(f"color: {color};")
+        self.discover_feedback_lbl.setText(text)
+        self.discover_feedback_lbl.setVisible(bool(text))
+        if text:
+            self.auto_discover_card.set_shown(True)
+            self.auto_discover_card.refresh_height()
+
+    def _sync_auto_discover(self, board: dict, connected_ids: list[str]) -> None:
+        installed = [x for x in (board.get("installed_agents") or []) if isinstance(x, str) and x]
+        enableable = [x for x in (board.get("enableable_agents") or []) if isinstance(x, str) and x]
+        repairable = [x for x in (board.get("repairable_agents") or []) if isinstance(x, str) and x]
+        initial_done = board.get("initial_onboarding_done") is True
+
+        show = bool(enableable) or (not initial_done and bool(installed) and not connected_ids) or bool(self._batch_feedback_latched)
+        if not show:
+            self.auto_discover_card.set_shown(False)
+            return
+
+        target_ids = enableable if enableable else installed
+        names = "、".join(dict.fromkeys(agent_display_name(aid) for aid in target_ids))
+        if enableable:
+            self.discover_title_lbl.setText(f"已自动发现 {len(enableable)} 个本机 Agent")
+            self.discover_desc_lbl.setText(
+                f"检测到 {names} 已安装，点击下方按钮可一键开启严格只读活动接入（不干预审批或运行）。"
+            )
+            set_pill(self.discover_pill, f"{len(enableable)} 待接入", "running")
+            self.enable_all_btn.show()
+        else:
+            self.discover_title_lbl.setText(f"已自动发现 {len(installed)} 个本机 Agent")
+            self.discover_desc_lbl.setText(
+                f"本机已安装 {names}。" if names else "已完成本机 Agent 自动扫描。"
+            )
+            set_pill(self.discover_pill, "✓ 已完成扫描", "good")
+            self.enable_all_btn.setVisible(not initial_done and bool(installed))
+
+        if repairable:
+            self.discover_repair_btn.setText(f"前往修复 ({len(repairable)})")
+            self.discover_repair_btn.show()
+        else:
+            self.discover_repair_btn.hide()
+        self.auto_discover_card.set_shown(True)
+        self.auto_discover_card.refresh_height()
 
     def show_error(self, message=None, action=None):
         if message:

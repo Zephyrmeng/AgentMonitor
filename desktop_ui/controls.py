@@ -253,6 +253,14 @@ class AnimatedCopyButton(SoftGlassButton):
         self.clicked.connect(lambda: self._handle_copy(on_copy))
         self._lock_width()
 
+    def set_idle_text(self, text: str) -> None:
+        if text != self._idle_text:
+            self._idle_text = text
+            self._lock_width()
+            if not self._copied:
+                self.setText(text)
+            self.update()
+
     def _lock_width(self) -> None:
         fm = self.fontMetrics()
         clean_copied = self._copied_text.lstrip("✓ ").strip()

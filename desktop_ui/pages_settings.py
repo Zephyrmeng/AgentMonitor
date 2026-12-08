@@ -11,6 +11,7 @@ from desktop_runtime.diagnostics import VERSION
 from desktop_ui.controls import (
     AnimatedCopyButton, SoftGlassComboBox, SoftGlassSwitch, StatusButton,
 )
+from desktop_ui.doctor_panel import DoctorPanel
 from desktop_ui.file_actions import reveal_action_label, reveal_in_file_manager
 from desktop_ui.ipc_transport import Endpoint
 from desktop_ui.motion import AnimatedBanner, AnimatedCollapsible
@@ -48,7 +49,10 @@ def _configure_form(form: QFormLayout) -> None:
 
 
 class SettingsPage:
-    def __init__(self, perform, on_toggle_diagnostics=None, on_toast=None, on_reopen_onboarding=None):
+    def __init__(
+        self, perform, on_toggle_diagnostics=None, on_toast=None,
+        on_reopen_onboarding=None, on_doctor_repaired=None,
+    ):
         self.perform = perform
         self._on_toggle_diagnostics = on_toggle_diagnostics or (lambda _: None)
         self._on_toast = on_toast or (lambda *a, **kw: None)
@@ -146,6 +150,11 @@ class SettingsPage:
         layout.addWidget(remote_card)
 
         layout.addLayout(section_header("维护与诊断"))
+        self.doctor = DoctorPanel(
+            self.perform, on_toast=self._on_toast,
+            on_repair_done=on_doctor_repaired, parent_widget=self.widget,
+        )
+        layout.addWidget(self.doctor.card)
         maint_card, maint_box = card(spacing=10)
         update_row = QHBoxLayout()
         update_row.setSpacing(8)
@@ -217,6 +226,11 @@ class SettingsPage:
         for ctrl in self._write_controls:
             ctrl.setEnabled(allow)
         self.quota.set_busy(busy, ready)
+        self.doctor.set_busy(busy, ready)
+
+    def run_doctor_now(self) -> None:
+        self.doctor.run_btn.setFocus()
+        self.doctor.run_doctor()
 
     def _on_remote_field_edited(self, field: QLineEdit) -> None:
         _mark_invalid(field, False)

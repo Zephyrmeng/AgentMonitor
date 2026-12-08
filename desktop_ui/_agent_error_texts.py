@@ -92,3 +92,82 @@ def extract_actionable_command(raw: object) -> str:
     translated = ERROR_DETAILS.get(text, "")
     matched = _ACTION_CMD_RE.search(translated)
     return matched.group(1).strip() if matched else ""
+
+
+AGENT_STATES = {
+    "not_installed": ("○ 未安装", "neutral"),
+    "not_enabled": ("○ 未启用", "neutral"),
+    "awaiting_trust": ("◐ 等待信任确认", "warn"),
+    "connected_idle": ("✓ 已接入，等待活动", "good"),
+    "connected_active": ("● 运行中", "running"),
+    "error": ("⚠ 异常", "bad"),
+}
+STATUS_RANK = {
+    "connected_active": 0,
+    "error": 1,
+    "awaiting_trust": 2,
+    "connected_idle": 3,
+    "not_enabled": 4,
+    "not_installed": 5,
+}
+ACTIONS = (
+    ("启用", "enable", "can_enable"),
+    ("检查接入", "check", "installed"),
+    ("修复", "repair", "can_repair"),
+    ("撤销接入", "disable", "can_disable"),
+)
+LOADING_LABELS = {"enable": "启用中…", "check": "检查中…", "repair": "修复中…", "disable": "撤销中…"}
+GUIDANCE = {
+    "not_installed": "安装对应的应用后，再检查接入。",
+    "not_enabled": "启用后，AgentMonitor 将以只读方式接收这个应用上报的活动。",
+    "awaiting_trust": "在对应的应用中确认信任后，点击「检查接入」。",
+    "connected_idle": "开始一个新会话后，这里会显示收到的活动。",
+    "connected_active": "已收到这个应用的实时活动。",
+}
+
+
+def resolve_agent_guidance(agent: dict, meta) -> str:
+    status, custom = agent.get("status"), str(agent.get("guidance") or "").strip()
+    if status == "awaiting_trust" and meta.awaiting_trust_guidance:
+        return meta.awaiting_trust_guidance
+    if status in ("connected_idle", "connected_active") and custom:
+        return custom
+    if status == "error":
+        can_repair, can_disable = agent.get("can_repair") is True, agent.get("can_disable") is True
+        if can_repair and can_disable:
+            return "可点击「修复」自动补全或重建接入配置，也可点击「撤销接入」移除托管条目。"
+        if can_repair:
+            return "可点击「修复」自动补全或重建接入配置，或核对下方异常原因与配置文件。"
+        if can_disable:
+            return "请根据下方原因调整对应应用的配置后点击「检查接入」，或点击「撤销接入」移除托管记录。"
+        return "请根据下方异常原因核对配置文件后，再点击「检查接入」。"
+    return GUIDANCE.get(status, "请检查接入状态。")
+
+
+def format_batch_enable_outcome(result: dict, display_name_fn) -> tuple[str, str, str]:
+    """Return (inline_text, toast_text, tone) for POST /ipc/v1/agents/enable-all response."""
+    enabled = [str(x) for x in (result.get("enabled") or []) if x]
+    errors = [e for e in (result.get("errors") or []) if isinstance(e, dict)]
+    defer_hints = result.get("defer_hints") if isinstance(result.get("defer_hints"), dict) else {}
+
+    parts: list[str] = []
+    if enabled:
+        names = "、".join(display_name_fn(aid) for aid in enabled)
+        parts.append(f"✓ 已一键接入 {len(enabled)} 个应用（{names}）")
+    else:
+        parts.append("当前没有需要新启用的本机 Agent")
+    for hint in defer_hints.values():
+        if isinstance(hint, str) and hint.strip():
+            parts.append(hint.strip())
+    if errors:
+        err_names = "、".join(display_name_fn(e.get("id")) for e in errors)
+        parts.append(f"另有 {len(errors)} 项需手动处理（{err_names}），请前往「Agent」页查看")
+
+    inline_text = " · ".join(parts)
+    if errors and not enabled:
+        return inline_text, f"批量接入未完成：{len(errors)} 项需手动处理", "warn"
+    if errors or defer_hints:
+        toast = f"已接入 {len(enabled)} 个 Agent（含注意事项）" if enabled else inline_text
+        return inline_text, toast, "warn" if errors else "good"
+    toast = f"已一键接入 {len(enabled)} 个本机 Agent" if enabled else "所有可接入的本机 Agent 均已启用"
+    return inline_text, toast, "good"
