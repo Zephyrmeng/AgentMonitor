@@ -156,7 +156,7 @@ class AgentCardWidget(SoftGlassCard):
         self.fix_cmd_wrap.hide()
         body.addWidget(self.fix_cmd_wrap)
 
-        actions_row = QHBoxLayout(); actions_row.setSpacing(8)
+        actions_row = QHBoxLayout(); actions_row.setSpacing(6)
         self.action_buttons: dict[str, StatusButton] = {}
         for text, operation, _ in ACTIONS:
             btn = StatusButton(text)
@@ -165,6 +165,7 @@ class AgentCardWidget(SoftGlassCard):
             actions_row.addWidget(btn)
         self._err_config_path = ""
         self.open_config_btn = SoftGlassButton("打开配置文件")
+        self.open_config_btn.setStyleSheet("padding: 5px 10px;")
         self.open_config_btn.clicked.connect(lambda: open_config_file_readonly(self._err_config_path) if self._err_config_path else None)
         self.open_config_btn.hide()
         actions_row.addWidget(self.open_config_btn)

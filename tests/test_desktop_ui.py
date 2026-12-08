@@ -14,7 +14,7 @@ import pytest
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSystemTrayIcon
@@ -245,6 +245,7 @@ def window(app, ipc_server):
         win.quit_application()
         eventually(lambda: win.exit_ready)
         win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QApplication.processEvents()
 
 
@@ -319,6 +320,7 @@ def test_pages_close_to_tray_dock_reopen_and_platform_tray_menu(app, window, ipc
         non_mac.tray.hide()
         non_mac.timer.stop()
         non_mac.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     monkeypatch.undo()
 
     # First non-offscreen close to a visible tray shows the background tip exactly once per run.
@@ -601,6 +603,7 @@ descriptor.unlink()
         supervisor.shutdown()
         eventually(lambda: window.exit_ready)
         window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QApplication.processEvents()
 
 

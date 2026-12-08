@@ -248,10 +248,8 @@ def test_claude_statusline_bridge_wrap_backup_unwrap_cleanup_and_headless_entry(
             assert (await ipc.get("settings")).json()["claude_statusline_bridge_enabled"] is False
 
             # 2) Seed user's existing statusLine (with custom padding) in isolated tmp_path.
-            original_doc = {
-                "model": "claude-sonnet-4-6",
-                "statusLine": {"type": "command", "command": "printf 'my-bar'", "padding": 2},
-            }
+            delegate_cmd = f'"{sys.executable}" -c "import sys; sys.stdout.write(\'my-bar\')"' if os.name == "nt" else "printf 'my-bar'"
+            original_doc = {"model": "claude-sonnet-4-6", "statusLine": {"type": "command", "command": delegate_cmd, "padding": 2}}
             claude_cfg.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(claude_cfg, (json.dumps(original_doc, indent=2) + "\n").encode("utf-8"))
 

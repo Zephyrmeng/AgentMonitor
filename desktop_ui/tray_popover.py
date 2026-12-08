@@ -308,6 +308,7 @@ def setup_tray_for_window(window) -> None:
         on_quit=window.quit_application,
         parent=None,
     )
+    window.destroyed.connect(window.tray_popover.deleteLater)
     window.tray_menu = QMenu(window)
     window.tray_quick = window.tray_menu.addAction("快览面板", window.toggle_tray_popover)
     window.tray_menu.addAction("打开主窗口", window.reveal)

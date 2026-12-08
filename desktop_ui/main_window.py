@@ -495,5 +495,6 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _finish_exit(self):
-        if hasattr(self, "tray_popover"): self.tray_popover.close()
+        try: self.tray_popover.close()
+        except (AttributeError, RuntimeError): pass
         self.tray.hide(); self.exit_ready = True; QApplication.instance().quit()

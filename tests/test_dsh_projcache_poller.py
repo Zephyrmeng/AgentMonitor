@@ -388,7 +388,12 @@ def test_windows_non_posix_guards_in_hook_installer_sender_and_pairing(tmp_path:
     # 3. pairing._read_private_file without os.getuid and with 0o666 mode; symlink still rejected
     assert pairing._read_private_file(sec, label="viewer token file") == "amc1-win-token-xyz"
     sym_sec = state_dir / "sym-token"
-    sym_sec.symlink_to(sec)
+    try:
+        sym_sec.symlink_to(sec)
+    except OSError:
+        if os.name != "nt":
+            raise
+        pytest.skip("Windows unprivileged environment cannot create symlinks (WinError 1314)")
     with pytest.raises(ValueError):
         sender.read_private_secret_file(sym_sec)
     with pytest.raises(ValueError):
