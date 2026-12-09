@@ -510,3 +510,22 @@ def test_lookup_qoder_title_auto_detects_cn_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     assert lookup_qoder_title("qd-cn-1", transcript_path=cn_tx) == "Qoder CN 国内版标题"
     assert lookup_qoder_title("qd-cn-1") == "Qoder CN 国内版标题"
+
+
+def test_kimi_lock_uses_platform_process_probe(tmp_path, monkeypatch):
+    lock = tmp_path / "locks" / "sessions" / "kimi-session.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text('{"pid": 1234, "hostname": "local"}', encoding="utf-8")
+    calls = []
+
+    def probe(pid):
+        calls.append(pid)
+        return True
+
+    def unexpected_kill(*_args):
+        raise AssertionError("Kimi lock lookup sent a process signal")
+
+    monkeypatch.setattr("platform_adapters.process.is_pid_alive", probe)
+    monkeypatch.setattr("os.kill", unexpected_kill)
+    assert is_kimi_session_lock_alive("kimi-session", kimi_dir=tmp_path, hostname="local") is True
+    assert calls == [1234]

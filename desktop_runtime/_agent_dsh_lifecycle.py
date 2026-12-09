@@ -4,11 +4,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ._agent_dsh_discovery import inspect_dsh_observer_cordis_patch
+from ._agent_dsh_discovery import (
+    bundled_dsh_observer_bytes, bundled_dsh_observer_manifest, inspect_dsh_observer_cordis_patch,
+)
 from ._agent_dsh_profiles import DshBridgeScan, clean_legacy_root_cordis_patch, format_dsh_connected_guidance, scan_dsh_profiles
 from ._agent_dsh_storage import (
     DSH_PATCH_PLAN, cleanup_all_dsh_hook_artifacts, commit_observer_profiles,
-    commit_profile_hooks, digest_bytes, run_dsh_installer_action,
+    commit_profile_hooks, digest_bytes, managed_profiles, remove_owned_dsh_hooks, run_dsh_installer_action,
 )
 from ._agent_hooks_dsh import (
     DSH_BRIDGE_INCOMPATIBLE_DETAIL, DSH_BRIDGE_MISSING_DETAIL, DSH_HOOKS_FILENAME,
@@ -104,24 +106,26 @@ def validate_dsh_ownership_record(patch_path: Path, hooks_path: Path, record: ob
     return "legacy_v101" if mode is None else "corrupt"
 
 
-def has_live_dsh_instance_hooks(patch_path: Path, state_file: Path, expected_cmd: str) -> bool:
-    """Detect live instance-owned DSH hooks on disk when managed-hooks.json is corrupt."""
-    from ._agent_hooks import hook_groups, plain_file, read_document
-    from ._agent_ownership import has_instance_hooks_json
+def _instance_hook_groups(patch_path: Path, state_file: Path, command: str) -> dict:
+    from ._agent_hooks import hook_groups, read_document
 
-    hooks_path = patch_path.with_name(DSH_HOOKS_FILENAME)
     try:
-        if plain_file(hooks_path):
-            _, doc = read_document(hooks_path)
-            groups = hook_groups(doc, "deepseek_harness")
-            if has_instance_hooks_json("deepseek_harness", groups, state_file, expected_cmd):
-                return True
+        _, doc = read_document(patch_path.with_name(DSH_HOOKS_FILENAME))
+        groups = hook_groups(doc, "deepseek_harness")
+        if groups and doc == {"hooks": groups} and all(
+                          len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], state_file, command)
+                          for ev, items in groups.items()):
+            return {event: items[0] for event, items in groups.items()}
     except Exception:
         pass
-    return False
+    return {}
 
 
-def _is_clean_instance_dsh_group(ev: str, grp: object, desired: dict, state_file: Path, command: str) -> bool:
+def has_live_dsh_instance_hooks(patch_path: Path, state_file: Path, expected_cmd: str) -> bool:
+    return bool(_instance_hook_groups(patch_path, state_file, expected_cmd))
+
+
+def _is_clean_instance_dsh_group(ev: str, grp: object, state_file: Path, command: str) -> bool:
     from ._agent_hooks_dsh import DSH_MATCHERS
     from ._agent_ownership import is_instance_handler
 
@@ -161,7 +165,7 @@ def _inspect_hooks_file(
     if not owned:
         if groups:
             all_self = allow_self_adopt and all(
-                not items or (len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], desired, state_file, command))
+                not items or (len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], state_file, command))
                 for ev, items in groups.items()
             )
             if not all_self:
@@ -181,7 +185,7 @@ def _inspect_hooks_file(
         rec_entry = rec_slots.get(ev)
         rec_grp = rec_entry.get("group") if isinstance(rec_entry, dict) else None
         if (rec_grp is not None and items == [rec_grp]) or (
-            len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], desired, state_file, command)
+            len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], state_file, command)
         ):
             upgradable = True
             continue
@@ -243,10 +247,9 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                     owned=bool(has_live or root_state == "exact" or record is not None), repair=True,
                 )
             if action == "disable":
-                cleanup_all_dsh_hook_artifacts(
-                    dsh_home, root_patch, hooks_path, record if isinstance(record, dict) else None,
-                    allow_tampered=has_live,
-                )
+                if has_live:
+                    cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, None, allow_tampered=True)
+                    remove_owned_dsh_hooks(hooks_path, _instance_hook_groups(root_patch, mgr.state_file, command))
                 mgr._write_manifest_only(journal, agent, None)
                 return mgr._inactive(agent, mgr._installed(agent))
             if not installed and not has_live:
@@ -260,7 +263,7 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             if scan.observer_profiles:
                 new_rec = commit_observer_profiles(
                     mgr, journal, root_patch, hooks_path, scan.observer_profiles,
-                    record if isinstance(record, dict) else None, allow_tampered=True, force_manifest=True,
+                    None, allow_tampered=True, force_manifest=True,
                 )
             elif scan.compatible_profiles:
                 if not mgr._helper_ready():
@@ -272,8 +275,7 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                 )
             else:
                 cleanup_all_dsh_hook_artifacts(
-                    dsh_home, root_patch, hooks_path, record if isinstance(record, dict) else None,
-                    allow_tampered=has_live,
+                    dsh_home, root_patch, hooks_path, None, allow_tampered=has_live,
                 )
                 new_rec = {
                     "mode": "passive_projcache", "path": str(root_patch), "dsh_home": str(dsh_home),
@@ -311,24 +313,20 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             if owned and isinstance(record, dict):
                 cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record, data_dir=mgr.data_dir)
                 mgr._write_manifest_only(journal, agent, None)
-            else:
+            elif groups := _instance_hook_groups(root_patch, mgr.state_file, command):
                 clean_legacy_root_cordis_patch(root_patch, hooks_path)
-                if has_live_dsh_instance_hooks(root_patch, mgr.state_file, command):
-                    hooks_path.unlink(missing_ok=True)
+                remove_owned_dsh_hooks(hooks_path, groups)
             return mgr._inactive(agent, mgr._installed(agent))
         if not installed and not owned and not migrating_v101:
             return mgr._inactive(agent, installed)
 
-        managed_prof_map: dict[str, dict] = {}
-        if rec_state in ("valid_profile_hooks", "valid_dsh_observer") and isinstance(record, dict):
-            for item in record["managed_patches"]:
-                managed_prof_map[item["profile"]] = item
+        managed_prof_map = managed_profiles(record) if owned else {}
 
         obs_plugin_dir = mgr.data_dir / "managed-plugins" / "dsh-observer"
         obs_route_file = route_config_path(mgr.data_dir)
-        for prof_name, prof_patch in scan.observer_profiles:
+        for _, prof_patch in scan.observer_profiles:
             o_state, _ = inspect_dsh_observer_cordis_patch(read_raw_file(prof_patch), obs_plugin_dir, obs_route_file)
-            is_managed_obs = rec_state == "valid_dsh_observer" and prof_name in managed_prof_map
+            is_managed_obs = rec_state == "valid_dsh_observer" and prof_patch.resolve() in managed_prof_map
             if o_state == "duplicated":
                 raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
             if o_state == "tampered":
@@ -336,12 +334,13 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             if not is_managed_obs and o_state == "exact":
                 raise HookConflict(DSH_PATCH_UNOWNED_DETAIL)
 
-        compat_map = dict(scan.compatible_profiles)
-        incompat_map = dict(scan.incompatible_profiles)
+        compat_paths = {path.resolve() for _, path in scan.compatible_profiles}
+        incompat_paths = {(dsh_home / 'profiles' / name / DSH_PATCH_FILENAME).resolve()
+                          for name, _ in scan.incompatible_profiles}
 
-        for prof_name, prof_patch in scan.compatible_profiles:
+        for _, prof_patch in scan.compatible_profiles:
             p_state, _ = inspect_dsh_cordis_patch(read_raw_file(prof_patch), hooks_path)
-            is_managed_prof = rec_state == "valid_profile_hooks" and prof_name in managed_prof_map
+            is_managed_prof = rec_state == "valid_profile_hooks" and prof_patch.resolve() in managed_prof_map
             if p_state == "duplicated":
                 raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
             if p_state == "tampered":
@@ -353,18 +352,26 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
         drifted = False
         stale_bridge_err: str | None = None
         if rec_state == "valid_dsh_observer" and isinstance(record, dict):
-            if not (obs_plugin_dir / "index.mjs").is_file():
+            installed_plugin = read_raw_file(obs_plugin_dir / "index.mjs")
+            if installed_plugin is None:
                 missing.append("dsh-observer/index.mjs")
+            else:
+                drifted = digest_bytes(installed_plugin) != digest_bytes(bundled_dsh_observer_bytes())
+            installed_manifest = read_raw_file(obs_plugin_dir / "package.json")
+            if installed_manifest is None:
+                missing.append("dsh-observer/package.json")
+            else:
+                drifted |= digest_bytes(installed_manifest) != digest_bytes(bundled_dsh_observer_manifest())
             if record.get("plugin_dir") != str(obs_plugin_dir) or record.get("route_path") != str(obs_route_file):
                 drifted = True
-            for prof_name, item in managed_prof_map.items():
+            for item in managed_prof_map.values():
                 o_st, _ = inspect_dsh_observer_cordis_patch(read_raw_file(Path(item["patch_path"])), obs_plugin_dir, obs_route_file)
                 if o_st == "duplicated":
                     raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
                 if o_st == "tampered":
                     raise HookConflict(DSH_PATCH_EDITED_DETAIL)
                 if o_st == "missing":
-                    missing.append(f"{prof_name}/{DSH_PATCH_FILENAME}")
+                    missing.append(f"{item['profile']}/{DSH_PATCH_FILENAME}")
         elif rec_state == "valid_profile_hooks" and isinstance(record, dict):
             _, missing_hooks, upgradable_hooks = _inspect_hooks_file(
                 hooks_path, desired, owned=True, state_file=mgr.state_file, command=command,
@@ -372,18 +379,17 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             )
             missing.extend(missing_hooks)
             drifted = schema_drifted(record, command, desired) or upgradable_hooks
-            for prof_name, item in managed_prof_map.items():
-                prof_patch = Path(item["patch_path"])
-                p_state, _ = inspect_dsh_cordis_patch(read_raw_file(prof_patch), hooks_path)
+            for prof_patch, item in managed_prof_map.items():
+                p_state, _ = inspect_dsh_cordis_patch(read_raw_file(Path(item["patch_path"])), hooks_path)
                 if p_state == "duplicated":
                     raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
                 if p_state == "tampered":
                     raise HookConflict(DSH_PATCH_EDITED_DETAIL)
                 if p_state == "missing":
-                    missing.append(f"{prof_name}/{DSH_PATCH_FILENAME}")
-                if prof_name in incompat_map:
+                    missing.append(f"{item['profile']}/{DSH_PATCH_FILENAME}")
+                if prof_patch in incompat_paths:
                     stale_bridge_err = DSH_BRIDGE_INCOMPATIBLE_DETAIL
-                elif prof_name not in compat_map:
+                elif prof_patch not in compat_paths:
                     stale_bridge_err = stale_bridge_err or DSH_BRIDGE_MISSING_DETAIL
         elif scan.compatible_profiles and not scan.observer_profiles:
             _inspect_hooks_file(
@@ -395,7 +401,8 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
         if action in ("enable", "repair"):
             if scan.compatible_profiles and not scan.observer_profiles and not mgr._helper_ready():
                 raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
-            clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=legacy_v101_rec)
+            if legacy_v101_rec or has_live_dsh_instance_hooks(root_patch, mgr.state_file, command):
+                clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=legacy_v101_rec)
             if rec_state == "valid_dsh_observer" and action == "enable" and (missing or drifted):
                 return mgr._needs_repair(agent, installed, missing, upgrade=drifted)
             if rec_state == "valid_profile_hooks" and action == "enable" and (missing or drifted or stale_bridge_err):
@@ -408,8 +415,8 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                 return mgr._needs_repair(agent, installed, missing, upgrade=drifted and record["command"] == command)
 
             if scan.observer_profiles:
-                obs_names = {n for n, _ in scan.observer_profiles}
-                if rec_state != "valid_dsh_observer" or missing or drifted or set(managed_prof_map.keys()) != obs_names:
+                obs_paths = {path.resolve() for _, path in scan.observer_profiles}
+                if rec_state != "valid_dsh_observer" or missing or drifted or set(managed_prof_map.keys()) != obs_paths:
                     record = commit_observer_profiles(
                         mgr, journal, root_patch, hooks_path, scan.observer_profiles,
                         record if isinstance(record, dict) else None,
@@ -417,13 +424,15 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                 return _finish_dsh_status(mgr, record, installed, scan)
 
             if scan.compatible_profiles:
+                if rec_state == "valid_dsh_observer":
+                    _inspect_hooks_file(hooks_path, desired, owned=False, state_file=mgr.state_file, command=command)
                 if not mgr._helper_ready():
                     raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
                 need_write = (
                     rec_state != "valid_profile_hooks"
                     or missing
                     or drifted
-                    or set(managed_prof_map.keys()) != set(compat_map.keys())
+                    or set(managed_prof_map.keys()) != compat_paths
                 )
                 if need_write:
                     record = commit_profile_hooks(
@@ -434,8 +443,8 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
 
             if (rec_state in ("valid_profile_hooks", "valid_dsh_observer") or migrating_v101) and isinstance(record, dict):
                 cleanup_all_dsh_hook_artifacts(dsh_home, root_patch, hooks_path, record, data_dir=mgr.data_dir)
-            elif has_live_dsh_instance_hooks(root_patch, mgr.state_file, command):
-                hooks_path.unlink(missing_ok=True)
+            elif rec_state == "none":
+                remove_owned_dsh_hooks(hooks_path, _instance_hook_groups(root_patch, mgr.state_file, command))
             if rec_state != "valid_passive" or not isinstance(record, dict):
                 record = {
                     "mode": "passive_projcache",
@@ -460,7 +469,7 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
         if rec_state == "valid_dsh_observer":
             if missing or drifted:
                 return mgr._needs_repair(agent, installed, missing, upgrade=drifted)
-            extra_obs = bool({n for n, _ in scan.observer_profiles} - set(managed_prof_map.keys()))
+            extra_obs = bool({path.resolve() for _, path in scan.observer_profiles} - set(managed_prof_map.keys()))
             return _finish_dsh_status(mgr, record, installed, scan, can_repair=extra_obs)
         if rec_state == "valid_profile_hooks":
             if stale_bridge_err:
@@ -475,7 +484,7 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                 return mgr._needs_repair(
                     agent, installed, [], upgrade=drifted and record["command"] == command and mgr._helper_ready(),
                 )
-            extra_profiles = bool(set(compat_map.keys()) - set(managed_prof_map.keys()))
+            extra_profiles = bool(compat_paths - set(managed_prof_map.keys()))
             return _finish_dsh_status(mgr, record, installed, scan, can_repair=extra_profiles)
 
         return _finish_dsh_status(mgr, record, installed, scan, can_repair=bool(scan.observer_profiles or scan.compatible_profiles))

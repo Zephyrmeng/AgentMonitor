@@ -896,3 +896,24 @@ def test_future_heartbeat_uses_durable_receipt_for_live_and_restored_health(tmp_
             received = _parse_utc(arrival["received_at"])
             assert reducer.build_snapshot(received + timedelta(seconds=90))["link_health"] == "online"
             assert reducer.build_snapshot(received + timedelta(seconds=91))["link_health"] == "collector_stale"
+
+
+@pytest.mark.parametrize("path", ["/api/v1/events", "/api/v1/heartbeat"])
+def test_relay_stream_limit_rejects_chunked_body_before_reading_tail(path, monkeypatch):
+    import importlib
+
+    monkeypatch.setattr(importlib.import_module("relay.app"), "MAX_BODY_BYTES", 40)
+
+    async def send():
+        async def chunks():
+            yield b" " * 25
+            yield b" " * 16
+            pytest.fail("oversized request continued reading")
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+            response = await client.post(path, headers=COLLECTOR, content=chunks())
+        assert response.status_code == 413
+        assert response.request.headers["transfer-encoding"] == "chunked"
+        assert "content-length" not in response.request.headers
+
+    asyncio.run(send())

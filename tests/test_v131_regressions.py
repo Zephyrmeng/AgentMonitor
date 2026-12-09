@@ -134,3 +134,35 @@ def test_ai_prompt_guardrail_reflects_v13_opt_in_control_boundary() -> None:
     prompt = build_doctor_ai_prompt({"overall_status": "PASS", "counts": {"pass": 1, "warn": 0, "fail": 0}, "checks": []})
     assert "默认只读监控" in prompt
     assert "仅在桌面端主动开启总开关后支持局域网轻量交互控制" in prompt
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_antigravity_disable_checks_native_ownership_and_ignores_manual_conflict(tmp_path, registered):
+    from desktop_runtime._agent_hooks import hook_command
+
+    home, data_dir, state = tmp_path / "home", tmp_path / "data", tmp_path / "state.json"
+    (home / ".gemini/antigravity").mkdir(parents=True)
+    helper = _make_helper(tmp_path)
+    env = {"HOME": str(home), "PATH": "", "AGENT_MONITOR_AGY_NATIVE_PLUGIN": "1"}
+    manager = AgentManager(data_dir, helper, state, home_dir=home, platform="darwin", env=env)
+    directory = antigravity_plugin_dir(home, env)
+    hooks, plugin = directory / "hooks.json", directory / "plugin.json"
+    if registered:
+        assert manager.enable("antigravity")["status"] == "connected_idle"
+    else:
+        directory.mkdir(parents=True)
+        hooks.write_text('{"enabled": true, "Stop": []}')
+        plugin.write_text('{"name": "user-plugin"}')
+    before = [path.read_bytes() for path in (hooks, plugin)]
+
+    win_command = hook_command([r"C:\Program Files\agent-monitor-hook.exe"], state, "antigravity", "win32")
+    assert "-EncodedCommand" in win_command
+    group = {"enabled": True, "Stop": [{"type": "command", "command": win_command}]}
+    global_hooks = directory.parent.parent / "hooks.json"
+    global_hooks.write_text(json.dumps({"agent_monitor": group, "agent_monitor_desktop": group}))
+    assert manager.disable("antigravity")["status"] == "not_enabled"
+    assert json.loads(global_hooks.read_text()) == {"agent_monitor": group}
+    if registered:
+        assert not hooks.exists() and not plugin.exists()
+    else:
+        assert [path.read_bytes() for path in (hooks, plugin)] == before

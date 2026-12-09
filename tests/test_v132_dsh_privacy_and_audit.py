@@ -330,3 +330,19 @@ def test_desktop_configure_sender_telemetry_preserves_dsh_symlink_rejection(tmp_
     assert probe_deepseek_online_quota(
         dsh_dir=loop.dsh_dir, env=loop.online_quota.dsh_env, http_get=pytest.fail,
     ) is None
+
+
+@pytest.mark.parametrize("suffix", [".json", ".zip"])
+def test_diagnostics_redactor_failure_never_writes_an_export(tmp_path, monkeypatch, suffix):
+    from desktop_runtime import _diag_redactor
+    from desktop_runtime.diagnostics import export_sanitized_bundle
+
+    def broken(*args, **kwargs):
+        raise ValueError("synthetic secret that must stay private")
+
+    monkeypatch.setattr(_diag_redactor, "redact_diagnostic_structure", broken)
+    destination = tmp_path / ("diagnostics" + suffix)
+    with pytest.raises(RuntimeError, match="Diagnostic redaction failed") as error:
+        export_sanitized_bundle(tmp_path, destination, {})
+    assert "synthetic secret" not in str(error.value)
+    assert not destination.exists()

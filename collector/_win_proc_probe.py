@@ -7,6 +7,7 @@ from collector.liveness import _unpack_runner_result
 TASKLIST_COMMAND = ("tasklist", "/FO", "CSV", "/NH")
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _INFO_PREFIXES = ("info:", "信息:", "信息：", "資訊:", "資訊：", "情報:", "情報：")
+_INTERPRETER_IMAGE = re.compile(r"(?:node(?:js)?|pythonw?(?:[0-9.]+)?|pyw?|pypy(?:[0-9.]+)?|bun|deno)")
 _WIN_IMAGE_ALIASES = {
     "dsh": "deepseek_harness", "deepseek-harness": "deepseek_harness",
     "deepseek_harness": "deepseek_harness", "dsh-desktop": "deepseek_harness",
@@ -42,12 +43,12 @@ def _normalize_image_name(raw_image: str) -> str:
     return base[:-4] if base.endswith(".exe") and len(base) > 4 else base
 
 
-def _parse_tasklist_csv(output: str) -> tuple[set[str], int, bool]:
+def _parse_tasklist_csv(output: str) -> tuple[set[str], int, bool, bool]:
     if not isinstance(output, str) or not output.strip():
-        return set(), 0, False
+        return set(), 0, False, False
     live: set[str] = set()
     valid_rows = 0
-    saw_info = False
+    saw_info = saw_interpreter = False
     for row in csv.reader(io.StringIO(output)):
         if not row or not any(cell.strip() for cell in row):
             continue
@@ -61,10 +62,11 @@ def _parse_tasklist_csv(output: str) -> tuple[set[str], int, bool]:
         stem = _normalize_image_name(first)
         if not stem:
             continue
+        saw_interpreter |= _INTERPRETER_IMAGE.fullmatch(stem) is not None
         mapped = _WIN_IMAGE_ALIASES.get(stem) or _WIN_IMAGE_ALIASES.get(re.sub(r"[\s_-]+", "", stem))
         if mapped is not None:
             live.add(mapped)
-    return live, valid_rows, saw_info
+    return live, valid_rows, saw_info, saw_interpreter
 
 
 def parse_windows_tasklist_live_sources(output: str) -> set[str]:
@@ -123,5 +125,6 @@ def probe_windows_live_cli_sources(timeout: float = 1.5, *, runner=None) -> set[
     rc, stdout, stderr = outcome
     if rc != 0 or stderr.strip() or not stdout.strip():
         return None
-    live, valid_rows, saw_info = _parse_tasklist_csv(stdout)
-    return None if (saw_info or valid_rows == 0) else live
+    live, valid_rows, saw_info, saw_interpreter = _parse_tasklist_csv(stdout)
+    # Image names alone cannot identify the CLI running inside an interpreter.
+    return None if (saw_info or valid_rows == 0 or saw_interpreter) else live

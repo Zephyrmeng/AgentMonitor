@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 import re
 
+from collector._hook_waits import observe_with_waits
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
 from shared.protocol.telemetry import classify_failure_reason
@@ -231,17 +232,6 @@ def _apply_activity(identity: dict, record: dict, name: str, kind: str, activity
         identity["activity"] = "thinking"
 
 
-def _pending_hook_state(queue, run_id: str) -> str | None:
-    db = getattr(queue, "db", None)
-    if db is None:
-        return None
-    try:
-        row = db.execute("SELECT closed, state FROM hook_sessions WHERE run=?", (run_id,)).fetchone()
-        return row[1] if row and not row[0] else None
-    except Exception:
-        return None
-
-
 def observe(
     record,
     redactor,
@@ -331,31 +321,18 @@ def observe(
             status_code=record.get("status_code", record.get("statusCode")),
         )
 
-    request = record.get("request_id") or record.get("call_id")
-    if name in ("PreToolUse", "PermissionRequest", "Elicitation") and not request:
-        request = record.get("tool_use_id")
-
-    prev_state = _pending_hook_state(queue, identity["run_id"])
-    if name in ("PostToolUse", "PostToolUseFailure"):
-        wait_req = request or record.get("tool_use_id")
-        wait_req_alias = alias("request", wait_req) if isinstance(wait_req, str) and wait_req else None
-        if sync_ask or prev_state == "awaiting_reply":
-            if name == "PostToolUse" and error is None and sync_ask:
-                kind = "reply.received"
-                request = wait_req
-            else:
-                queue.observe_hook(dict(identity), "reply.received", turn=turn_alias, request=wait_req_alias, **extra)
-        elif prev_state == "approval_requested":
-            queue.observe_hook(dict(identity), "approval.resolved", turn=turn_alias, request=wait_req_alias, **extra)
+    tool_finished = name in ("PostToolUse", "PostToolUseFailure", "PermissionDenied")
+    tool_started = False
+    settle = ["approval.resolved"] if tool_finished else []
+    if tool_finished and sync_ask:
+        if error is None:
+            kind = "reply.received"
+        else:
+            settle.append("reply.received")
 
     _apply_activity(identity, record, name, kind, activity_classifier)
-    request_alias = alias("request", request) if isinstance(request, str) and request else None
-    return queue.observe_hook(
-        identity,
-        kind,
-        turn=turn_alias,
-        request=request_alias,
-        error=error,
-        new_turn=name == "UserPromptSubmit",
-        **call_extra,
+    return observe_with_waits(
+        queue, identity, kind, record, turn=turn_alias, error=error,
+        settle=tuple(settle), unkeyed_progress=tool_finished or tool_started,
+        new_turn=name == "UserPromptSubmit", **call_extra,
     )

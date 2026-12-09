@@ -33,9 +33,10 @@ def enqueue_passive_prefix(outbox, events):
     """Acknowledge the FIFO prefix committed before queue pressure or a SQLite error."""
     if outbox is None:
         return 0
+    enqueue = getattr(outbox, "enqueue_passive", None) or outbox.enqueue
     for index, event in enumerate(events):
         try:
-            if not outbox.enqueue(event):
+            if not enqueue(event):
                 return index
         except sqlite3.Error:
             return index

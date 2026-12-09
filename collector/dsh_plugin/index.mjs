@@ -87,12 +87,15 @@ function currentControlRoute(route) {
   try { process.kill(route.pid, 0); return true; } catch { return false; }
 }
 
+function observationRequestId(raw) {
+  return typeof raw === "string" && ID_RE.test(raw) && !containsCredential(raw)
+    ? raw : `req-${crypto.randomBytes(16).toString("hex")}`;
+}
+
 function buildPendingAction(kind, job) {
   try {
     if (!job?.sid) return null;
-    const now = Date.now(), ridRaw = job.rid;
-    const validId = typeof ridRaw === "string" && ID_RE.test(ridRaw) && !containsCredential(ridRaw);
-    const requestId = validId ? ridRaw : `req-${crypto.randomBytes(16).toString("hex")}`;
+    const now = Date.now(), requestId = job.rid;
     const action = {
       action_id: aliasId("act", SOURCE, job.sid, requestId), run_id: aliasId("run", SOURCE, job.sid), source: SOURCE,
       action_kind: kind, title: "", created_at: new Date(now).toISOString(), expires_at: new Date(now + TTL_MS).toISOString(),
@@ -235,29 +238,36 @@ export function apply(ctx, config = {}) {
   }
   const safeWrap = (fn) => (...args) => { try { fn(...args); } catch {} };
 
-  function legacyApproval(next, dArgs, req, sid, tName, cid, rid) {
-    let settleWait = null;
+  function settleObservation(sid, settlement) {
+    try { emitRecord(sid, settlement); } catch {}
+  }
+
+  function observeLocal(next, dArgs, req, sid, settlement) {
+    let closed = false;
+    const sig = req.signal ?? dArgs.find((a) => a && typeof a === "object" && typeof a.addEventListener === "function" && "aborted" in a);
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      try { sig?.removeEventListener?.("abort", finish); } catch {}
+      settleObservation(sid, settlement);
+    };
     try {
-      const sig = req.signal ?? dArgs.find((a) => a && typeof a === "object" && typeof a.addEventListener === "function" && "aborted" in a);
-      if (sig && sid) {
-        let closed = false;
-        const finish = () => {
-          if (closed) return;
-          closed = true;
-          try { sig.removeEventListener?.("abort", finish); } catch {}
-          try { emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) }); } catch {}
-        };
-        settleWait = finish;
-        if (sig.aborted) finish(); else sig.addEventListener("abort", finish, { once: true });
-      }
+      if (sig?.aborted) finish();
+      else sig?.addEventListener?.("abort", finish, { once: true });
     } catch {}
-    const out = next();
-    if (settleWait) { if (out && typeof out.then === "function") out.then(settleWait, settleWait); else settleWait(); }
-    return out;
+    try {
+      const out = next();
+      if (out && typeof out.then === "function") out.then(finish, finish);
+      else finish();
+      return out;
+    } catch (err) {
+      finish();
+      throw err;
+    }
   }
 
   function raceBoth(job) {
-    const { route, dArgs, next, req, sid, cid, rid, tName, kind, intentKind, action } = job;
+    const { route, dArgs, next, req, sid, progress, settlement, kind, intentKind, action } = job;
     const origSig = (req && typeof req === "object" ? req.signal : null)
       ?? dArgs.find((a) => a && typeof a === "object" && typeof a.addEventListener === "function" && "aborted" in a) ?? null;
     return new Promise((resolve, reject) => {
@@ -265,9 +275,6 @@ export function apply(ctx, config = {}) {
       const localAc = new AbortController(), remoteAc = new AbortController();
       let binding = null, resolveReason = null, resolveSent = false;
       const ids = { action_id: action.action_id, run_id: action.run_id, request_id: action.request_id };
-      const resolvedRecord = () => kind === "approval"
-        ? { hook_event_name: "ApprovalResolved", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) }
-        : { hook_event_name: "ElicitationResult", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}) };
       const cleanup = () => { if (cleaned) return; cleaned = true; activeRaces.delete(race); try { origSig?.removeEventListener?.("abort", onHostAbort); } catch {} };
       const race = { cancel: () => { notifyResolve("disposed"); cleanup(); try { localAc.abort("disposed"); } catch {} try { remoteAc.abort("disposed"); } catch {} } };
       activeRaces.add(race);
@@ -277,12 +284,17 @@ export function apply(ctx, config = {}) {
         resolveSent = true;
         void postJson(route, "/ipc/v2/hook-gate/resolve", { ...ids, ...binding, reason: resolveReason }, { timeoutMs: RESOLVE_TIMEOUT_MS });
       };
-      const settleRemote = (decision) => {
+      const settleRemote = (decision, commandId) => {
         if (settled || hostAborted) return;
         settled = true;
         try { localAc.abort("remote-decided"); } catch {}
-        try { emitRecord(sid, resolvedRecord()); } catch {}
         cleanup(); resolve(decision);
+        if (typeof commandId === "string" && commandId) {
+          void postJson(route, "/ipc/v2/hook-gate/confirm", { action_id: action.action_id,
+            command_id: commandId, control_epoch: binding.control_epoch, admission_id: binding.admission_id },
+            { timeoutMs: RESOLVE_TIMEOUT_MS });
+        }
+        settleObservation(sid, settlement);
       };
       const settleLocal = (value) => {
         if (settled) return;
@@ -290,15 +302,18 @@ export function apply(ctx, config = {}) {
         if (hostAborted) { cleanup(); resolve(value); return; }
         try { remoteAc.abort("local-decided"); } catch {}
         notifyResolve("local_settled");
-        try {
-          if (kind === "approval") emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) });
-          emitRecord(sid, resolvedRecord());
-        } catch {}
+        if (progress) settleObservation(sid, progress);
+        settleObservation(sid, settlement);
         cleanup(); resolve(value);
       };
       const settleError = (err) => {
         if (settled) return;
-        settled = true; if (!hostAborted) { notifyResolve("local_settled"); try { remoteAc.abort("local-rejected"); } catch {} }
+        settled = true;
+        if (!hostAborted) {
+          notifyResolve("local_settled");
+          try { remoteAc.abort("local-rejected"); } catch {}
+          settleObservation(sid, settlement);
+        }
         cleanup(); reject(err);
       };
       function onHostAbort() {
@@ -307,6 +322,7 @@ export function apply(ctx, config = {}) {
         try { localAc.abort(origSig?.reason); } catch {}
         try { remoteAc.abort("host-aborted"); } catch {}
         notifyResolve("host_aborted");
+        settleObservation(sid, settlement);
       }
       let derivedSig = localAc.signal;
       if (origSig) {
@@ -336,7 +352,7 @@ export function apply(ctx, config = {}) {
           }
           const waited = await postJson(route, "/ipc/v2/hook-gate/wait", { action_id: action.action_id, ...binding, timeout_seconds: waitSegmentSeconds }, { signal: remoteAc.signal, timeoutMs: (waitSegmentSeconds + 2) * 1000 });
           if (settled || hostAborted || disposed || remoteAc.signal.aborted || waited.status !== 200 || !waited.body) return;
-          if (waited.body.outcome === "decided") { const decision = remoteDecision(kind, waited.body, intentKind); if (decision) settleRemote(decision); return; }
+          if (waited.body.outcome === "decided") { const decision = remoteDecision(kind, waited.body, intentKind); if (decision) settleRemote(decision, waited.body.command_id); return; }
           if (waited.body.outcome !== "handback" || waited.body.reason !== "timeout") return;
         }
       })().catch(() => {});
@@ -407,16 +423,18 @@ export function apply(ctx, config = {}) {
         req = (typeof dArgs[0] === "string" ? dArgs[1] : dArgs[0]) || {};
         cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
         const requestId = req.requestId ?? req.request_id ?? req.callId ?? req.call_id ?? req.toolCallId ?? req.id;
-        rid = strVal(requestId, 128);
+        rid = observationRequestId(requestId);
         tName = cleanText(req.toolName ?? req.tool_name ?? req.tool, 80) || "Approval";
         route = readPrivateRoute(getRoutePath());
-        if (currentControlRoute(route) && next && sid) action = buildPendingAction("approval", { sid, rid: requestId, tName, req });
-        if (action) rid = action.request_id;
+        if (currentControlRoute(route) && next && sid) action = buildPendingAction("approval", { sid, rid, tName, req });
         emitRecord(sid, { hook_event_name: "PermissionRequest", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}), supports_remote_control: Boolean(action) });
       } catch {}
       if (!next) return undefined;
-      if (!action) return legacyApproval(next, dArgs, req, sid, tName, cid, rid);
-      return raceBoth({ route, dArgs, next, req, sid, cid, rid, tName, kind: "approval", intentKind: "", action });
+      const keys = { ...(cid ? { call_id: cid, tool_use_id: cid } : {}), request_id: rid };
+      const progress = { hook_event_name: "PostToolUse", tool_name: tName, ...keys };
+      const settlement = { hook_event_name: "ApprovalResolved", tool_name: tName, ...keys };
+      if (!action) return observeLocal(next, dArgs, req, sid, settlement);
+      return raceBoth({ route, dArgs, next, req, sid, progress, settlement, kind: "approval", intentKind: "", action });
     }, wfOpts);
     regOn(waterfallOffs, "user-questions/request", (...args) => {
       const next = typeof args[args.length - 1] === "function" ? args[args.length - 1] : null;
@@ -429,16 +447,17 @@ export function apply(ctx, config = {}) {
         intentKind = rk === "plan-review" || rk === "plan_review" ? "plan-review" : "question";
         cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
         const requestId = req.requestId ?? req.request_id ?? req.questionId ?? req.callId ?? req.call_id ?? req.toolCallId ?? req.id;
-        rid = strVal(requestId, 128);
+        rid = observationRequestId(requestId);
         title = cleanText(req.title, 120);
         route = readPrivateRoute(getRoutePath());
-        if (currentControlRoute(route) && next && sid) action = buildPendingAction("question", { sid, rid: requestId, title, intentKind, req });
-        if (action) rid = action.request_id;
+        if (currentControlRoute(route) && next && sid) action = buildPendingAction("question", { sid, rid, title, intentKind, req });
         emitRecord(sid, { hook_event_name: "Elicitation", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}), supports_remote_control: Boolean(action) });
       } catch {}
       if (!next) return undefined;
-      if (!action) return next();
-      return raceBoth({ route, dArgs, next, req, sid, cid, rid, tName: "", kind: "question", intentKind, action });
+      const settlement = { hook_event_name: "ElicitationResult", intent: { kind: intentKind }, intent_kind: intentKind,
+        ...(cid ? { call_id: cid, tool_use_id: cid } : {}), request_id: rid, elicitation_id: rid };
+      if (!action) return observeLocal(next, dArgs, req, sid, settlement);
+      return raceBoth({ route, dArgs, next, req, sid, settlement, kind: "question", intentKind, action });
     }, wfOpts);
   }
 

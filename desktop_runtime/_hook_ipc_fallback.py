@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 from collector.hook_cli import observe_record
+from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
@@ -34,13 +35,15 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
     if not outbox_file.is_file():
         return
     base_uri = outbox_file.resolve().as_uri()
-    rows = None
+    rows, waits = None, []
     for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
         try:
             with closing(sqlite3.connect(base_uri + suffix, uri=True, timeout=0.08)) as ro_db:
                 rows = ro_db.execute(
                     "SELECT run,identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions"
                 ).fetchall()
+                if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_waits'").fetchone():
+                    waits = ro_db.execute("SELECT run,turn,kind,request,keys,tool,resolved FROM hook_waits").fetchall()
             break
         except Exception:
             continue
@@ -52,6 +55,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
             "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
             rows,
         )
+        mem_queue.db.executemany("INSERT OR IGNORE INTO hook_waits VALUES(?,?,?,?,?,?,?)", waits)
 
 
 def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
@@ -138,13 +142,15 @@ def deliver_hook_via_ipc(
             for (body,) in mem_queue.db.execute("SELECT body FROM queue ORDER BY position").fetchall()
         ]
         after_sessions = _dump_hook_sessions(mem_queue)
+        wait_hints = requested_hints(mem_queue.db, events)
     changed_sessions = [row for run_id, row in after_sessions.items() if before_sessions.get(run_id) != row]
     if not events and not changed_sessions:
         return True
 
     payload_bytes = json.dumps(
         {"profile_id": state.active_profile_id, "generation": state.generation,
-         "launch_id": state.launch_id, "events": events, "hook_sessions": changed_sessions},
+         "launch_id": state.launch_id, "events": events, "hook_sessions": changed_sessions,
+         **({"hook_wait_hints": wait_hints} if wait_hints else {})},
         separators=(",", ":"),
     ).encode("utf-8")
     status, _ = loopback_http_request(
@@ -205,6 +211,12 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
             raise ValueError("Hook event must be a JSON object.")
         validate_event(ev)
     validated_sessions = [_validate_hook_session_entry(item) for item in raw_sessions]
+    hints = data.get("hook_wait_hints", {})
+    requests = {ev["event_id"]: ev["payload"]["request_id"] for ev in events
+                if ev["event_type"] in ("approval.requested", "reply.requested")}
+    if not isinstance(hints, dict) or hints.keys() - requests.keys():
+        raise ValueError("Invalid hook wait correlation metadata.")
+    validated_hints = {key: validate_hints(hint, requests[key]) for key, hint in hints.items()}
 
     controller = getattr(core, "controller", None)
     if controller is None:
@@ -225,7 +237,12 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
             rejected_runs = set()
             for ev in events:
-                if queue.enqueue(ev):
+                payload = ev["payload"]
+                hint = None
+                if payload.get("source") in TRACKED_SOURCES:
+                    request = payload["request_id"]
+                    hint = validated_hints.get(ev["event_id"], WaitContext((request,) if request else (), None))
+                if queue.enqueue(ev, hook_wait_hints=hint):
                     accepted.append(ev)
                 else:
                     rejected_runs.add(ev["payload"].get("run_id"))

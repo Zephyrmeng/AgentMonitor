@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 
+from collector._hook_waits import observe_with_waits
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.local_titles import CodexLocalMetadata, classify_codex_source
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
@@ -15,6 +16,10 @@ _HOOK_EVENT_MAP = {
     "PreToolUse": "tool.started",
     "PostToolUse": "tool.finished",
     "PermissionRequest": "approval.requested",
+    "ApprovalResolved": "approval.resolved",
+    "PermissionResolved": "approval.resolved",
+    "Elicitation": "reply.requested",
+    "ElicitationResult": "reply.received",
     "Stop": "turn.ended",
     "StopFailure": "stop_failure",
     "Interrupt": "run.cancelled",
@@ -51,24 +56,6 @@ def _subagent_id(record: dict) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
-
-
-def _pending_hook_state(queue, run_id: str, expected_turn: str | None) -> str | None:
-    db = getattr(queue, "db", None)
-    if db is None:
-        return None
-    try:
-        row = db.execute(
-            "SELECT turn, closed, state FROM hook_sessions WHERE run=?",
-            (run_id,),
-        ).fetchone()
-    except Exception:
-        return None
-    if not row or row[1]:
-        return None
-    if expected_turn is not None and row[0] != expected_turn:
-        return None
-    return row[2]
 
 
 def _mark_deferred_session(queue, run_id: str) -> None:
@@ -196,38 +183,20 @@ def observe(record, source, redactor, queue, *, metadata_lookup=None, activity_c
                 status_code=record.get("status_code"),
             )
 
-    # Resolve any open unkeyed PermissionRequest wait once execution demonstrably resumes.
-    is_progress_after_approval = (
-        name == "PostToolUse"
-        or (name == "PreToolUse" and kind == "tool.started" and isinstance(tool_name, str) and bool(tool_name.strip()))
-    )
-    if is_progress_after_approval and _pending_hook_state(queue, identity["run_id"], turn_alias) == "approval_requested":
-        queue.observe_hook(dict(identity), "approval.resolved", turn=turn_alias, request=None, **extra)
-
-    request = record.get("request_id")
-    if name == "PreToolUse" and kind == "reply.requested" and not request:
-        request = record.get("tool_use_id")
-
-    # Blocking request_user_input resolves on its paired PostToolUse; async does NOT.
-    if name == "PostToolUse" and tool_name == _BLOCKING_INPUT_TOOL:
-        reply_req = request or record.get("tool_use_id")
-        reply_req_alias = alias("request", reply_req) if isinstance(reply_req, str) and reply_req else None
+    tool_finished = name == "PostToolUse"
+    tool_started = name == "PreToolUse" and kind == "tool.started" and isinstance(tool_name, str) and bool(tool_name.strip())
+    settle = ["approval.resolved"] if tool_finished or tool_started else []
+    if tool_finished and tool_name == _BLOCKING_INPUT_TOOL:
         if error is None:
             kind = "reply.received"
-            request = reply_req
         else:
-            queue.observe_hook(dict(identity), "reply.received", turn=turn_alias, request=reply_req_alias, **extra)
+            settle.append("reply.received")
 
     _apply_activity(identity, record, name, kind, activity_classifier)
-    request_alias = alias("request", request) if isinstance(request, str) and request else None
-    event = queue.observe_hook(
-        identity,
-        kind,
-        turn=turn_alias,
-        request=request_alias,
-        error=error,
-        new_turn=name == "UserPromptSubmit",
-        **call_extra,
+    event = observe_with_waits(
+        queue, identity, kind, record, turn=turn_alias, error=error,
+        settle=tuple(settle), unkeyed_progress=tool_finished or tool_started,
+        new_turn=name == "UserPromptSubmit", **call_extra,
     )
     if (event is not None and name == "SessionStart" and not is_subagent and turn_alias is None
             and record.get("source") in (None, *_DEFERRED_START_SOURCES)):
