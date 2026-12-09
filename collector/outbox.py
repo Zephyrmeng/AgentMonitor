@@ -7,7 +7,9 @@ import sqlite3
 from uuid import uuid4
 
 from collector import _hook_waits
-from collector._outbox_identity import PASSIVE_IDENTITY_SCHEMA, freeze_passive_identity, passive_identity, resolve_hook_payload
+from collector._outbox_identity import (
+    PASSIVE_IDENTITY_SCHEMA, passive_identity, resolve_hook_payload, resolve_passive_identity, store_passive_identity,
+)
 from desktop_runtime.outbox_paths import profile_outbox_path
 from shared.protocol import DISPLAY_FIELDS, FAILURE_REASONS, run_identity, validate_event
 
@@ -196,9 +198,10 @@ class Outbox:
 
     def enqueue_passive(self, event):
         with self.transaction():
-            frozen = freeze_passive_identity(self.db, event)
+            ident, frozen = resolve_passive_identity(self.db, event)
             if not self._insert(frozen):
                 return False
+            store_passive_identity(self.db, ident)
             event["payload"] = frozen["payload"]
         return True
 

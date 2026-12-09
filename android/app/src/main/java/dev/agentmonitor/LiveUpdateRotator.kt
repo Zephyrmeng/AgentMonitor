@@ -130,7 +130,9 @@ internal fun compactActivityChipWord(activity: ActivityKind?): String? = when (a
 }
 
 private fun focusLabel(snapshot: MonitorSnapshot, items: List<PendingItem>): String? {
-    val (pending, running, failed) = snapshot.summary
+    val pending = snapshot.summary.pendingAttentionCount
+    val running = snapshot.summary.runningCount
+    val failed = snapshot.reportedUnreadFailureCount
     if (snapshot.runs.count { it.workState == WorkState.RUNNING } != running ||
         snapshot.runs.count { it.isUnreadFailed } != failed
     ) return null

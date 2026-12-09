@@ -20,6 +20,7 @@ internal class TimelineCacheBaseline(
     }
 
     fun capture(profileId: String) = synchronized(stateLock) {
+        generation++
         readPending = true
         TimelineCacheTicket(profileId, authority(), generation)
     }
@@ -29,13 +30,17 @@ internal class TimelineCacheBaseline(
         read: suspend (String) -> List<TimelineEntry>,
         apply: (List<TimelineEntry>) -> Unit,
     ) {
-        val cached = read(ticket.profileId)
-        synchronized(stateLock) {
-            if (generation == ticket.generation &&
-                activeProfile() == ticket.profileId && authority() == ticket.authorityId
-            ) {
-                readPending = false
-                apply(cached)
+        var cached: List<TimelineEntry>? = null
+        try {
+            cached = read(ticket.profileId)
+        } finally {
+            synchronized(stateLock) {
+                if (generation == ticket.generation) {
+                    readPending = false
+                    if (cached != null && activeProfile() == ticket.profileId && authority() == ticket.authorityId) {
+                        apply(cached)
+                    }
+                }
             }
         }
     }

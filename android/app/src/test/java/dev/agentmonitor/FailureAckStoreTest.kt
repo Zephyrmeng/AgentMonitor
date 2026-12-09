@@ -289,4 +289,31 @@ class FailureAckStoreTest {
         assertEquals("超时", failureReasonLine(withToolErr, today, local))
         assertEquals("失败 · 超时 · 12:00", attentionErrorBoxText(withToolErr, today, local))
     }
+
+    @Test
+    fun liveUpdateFocusLabelIgnoresAcknowledgedFailures() {
+        val ackedFail = run("f-ack", WorkState.FAILED, atSec = 0).copy(source = Source.CODEX_CLI, activity = null)
+        val activeRun = run("r-run", WorkState.RUNNING, atSec = 10).copy(source = Source.CODEX_CLI, activity = ActivityKind.THINKING)
+        val raw = snapshotOf(listOf(ackedFail, activeRun))
+        val acks = mapOf(
+            ackedFail.runId to FailureAckRecord(ackedFail.runId, ackedFail.turnId, ackedFail.stateObservedAt, 20_000L),
+        )
+        val projected = applyFailureAcksToSnapshot(raw, acks)
+
+        val focusRunning = buildLiveUpdateChips(
+            snapshot = projected,
+            transport = TransportState.CONNECTED,
+            mode = LiveUpdateTextMode.FOCUS_LABEL,
+        )
+        assertEquals(listOf("CX 思考"), focusRunning)
+
+        val unreadFail = run("f-new", WorkState.FAILED, atSec = 30).copy(source = Source.CODEX_CLI, activity = null)
+        val projectedFail = applyFailureAcksToSnapshot(snapshotOf(listOf(ackedFail, unreadFail)), acks)
+        val focusUnreadFail = buildLiveUpdateChips(
+            snapshot = projectedFail,
+            transport = TransportState.CONNECTED,
+            mode = LiveUpdateTextMode.FOCUS_LABEL,
+        )
+        assertEquals(listOf("CX 失败"), focusUnreadFail)
+    }
 }

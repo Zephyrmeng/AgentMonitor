@@ -302,7 +302,9 @@ def observe(
         kind = "stop_failure"
 
     error = None
-    if name == "PostToolUseFailure":
+    if name == "PermissionDenied":
+        error = "denied"
+    elif name == "PostToolUseFailure":
         error = tool_error(record) or _classify_error_text(record.get("error"))
     elif name == "PostToolUse":
         error = tool_error(record)

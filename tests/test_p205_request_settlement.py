@@ -63,3 +63,47 @@ def test_parallel_questions_settle_only_the_result_request(tmp_path, adapter):
             reducer.apply_event(event)
         pending, = reducer.build_snapshot(NOW)["pending_items"]
         assert pending["request_id"] == first["payload"]["request_id"]
+
+
+def test_dsh_permission_denied_emits_valid_tool_failed_and_settles_approval(tmp_path):
+    with Outbox(tmp_path / "outbox.sqlite") as queue:
+        redactor = Redactor()
+        req = deepseek_harness_hook.observe(
+            {"hook_event_name": "PermissionRequest", "session_id": "dsh-s1",
+             "tool_name": "Bash", "request_id": "req-deny", "tool_use_id": "call-deny"},
+            redactor, queue,
+        )
+        assert req is not None
+        denied = deepseek_harness_hook.observe(
+            {"hook_event_name": "PermissionDenied", "session_id": "dsh-s1",
+             "tool_name": "Bash", "tool_use_id": "call-deny"},
+            redactor, queue,
+        )
+        assert denied is not None
+        assert denied["event_type"] == "tool.failed"
+        assert denied["payload"]["error_code"] == "denied"
+        reducer = Reducer()
+        for event in queue.peek_batch(16)[0]:
+            reducer.apply_event(event)
+        assert reducer.build_snapshot(NOW)["pending_items"] == []
+
+
+def test_enqueue_passive_rejection_does_not_persist_unaccepted_identity(tmp_path):
+    from collector._outbox_identity import passive_identity
+    from shared.protocol import validate_event
+
+    with Outbox(tmp_path / "full.sqlite", 1) as queue:
+        ok = queue.emit("collector.heartbeat", {"status": "alive"})
+        assert ok is not None
+        queue.peek_batch(1)  # Mark the single entry in-flight so it cannot be evicted.
+        passive = queue._make_envelope("turn.failed", {
+            "source": "deepseek_harness", "project_id": "project-unmapped",
+            "worktree_id": None, "task_id": None, "task_id_confirmed": False,
+            "session_id": "s-p", "run_id": "r-passive-rejected",
+            "turn_id": "turn-1", "request_id": None, "parent_run_id": None,
+            "capabilities": {"approval_wait": "unsupported", "parent_relation": "supported"},
+            "failure_reason": "unknown",
+        })
+        validate_event(passive)
+        assert queue.enqueue_passive(passive) is False
+        assert passive_identity(queue.db, "r-passive-rejected") is None

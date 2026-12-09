@@ -63,14 +63,19 @@ def passive_identity(db, run):
     return json.loads(row[0]) if row is not None else None
 
 
-def freeze_passive_identity(db, event):
+def resolve_passive_identity(db, event):
     payload = event["payload"]
     ident = run_identity(payload)
-    # Stored with the queue transaction so restart and profile reload use the
-    # same ownership as the observations already forwarded to the reducer.
+    existing = passive_identity(db, ident["run_id"])
+    if existing is not None:
+        return existing, {**event, "payload": {**payload, **existing}}
     hook = db.execute("SELECT identity FROM hook_sessions WHERE run=?", (ident["run_id"],)).fetchone()
     if hook is not None:
         ident = run_identity(json.loads(hook[0]))
+    return ident, {**event, "payload": {**payload, **ident}}
+
+
+def store_passive_identity(db, ident):
+    # Persisted only after the observation is accepted into the queue transaction.
     db.execute("INSERT OR IGNORE INTO passive_run_identity VALUES(?,?)",
                (ident["run_id"], json.dumps(ident)))
-    return {**event, "payload": {**payload, **passive_identity(db, ident["run_id"])}}

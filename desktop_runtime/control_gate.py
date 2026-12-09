@@ -399,7 +399,7 @@ class ApprovalGate:
                 raise ControlGateError(403, "CONTROL_DISABLED", "Remote control is disabled.")
         if not scope_allows_kind(device_scope, cmd["kind"]):
             raise ControlGateError(403, "SCOPE_FORBIDDEN", "Device scope does not allow this control command.")
-        existing = self.command_store.get_command(cmd["command_id"])
+        existing = self.get_command(cmd["command_id"])
         if existing is not None:
             if existing["phone_id"] != phone_id:
                 raise ControlGateError(409, "COMMAND_ID_CONFLICT", "command_id belongs to another phone.")

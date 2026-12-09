@@ -258,7 +258,12 @@ internal class RelayStreamClient(
             if (lan && transport.usedNsdGrant && Build.VERSION.SDK_INT >= 37) {
                 while (true) {
                     delay(10_000L)
-                    if (!runtime.lanDiscovery.checkAuthorization(transport.serviceName)) throw LanAuthorizationRequired()
+                    val authorized = try {
+                        runtime.lanDiscovery.checkAuthorization(transport.serviceName)
+                    } catch (_: DiscoveryUnavailable) {
+                        continue
+                    }
+                    if (!authorized) throw LanAuthorizationRequired()
                 }
             }
         }

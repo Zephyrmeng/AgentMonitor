@@ -100,4 +100,38 @@ class TimelineCacheBaselineTest {
         assertEquals("B", store.current.value?.snapshot?.authorityId)
         assertEquals(listOf(1L), timeline.map { it.cursorSeq })
     }
+
+    @Test fun readFailureCancellationAndMismatchClearReadPending() = runBlocking {
+        store.restoreCache(Raw.snapshot(9, 9), Raw.time, persist = false)
+
+        val failTicket = baseline.capture(profile)
+        assertTrue(baseline.readPending)
+        try {
+            baseline.restore(failTicket, { throw IllegalStateException("disk read failed") }) {
+                timeline = it
+            }
+            error("expected failure")
+        } catch (_: IllegalStateException) {
+            // Expected.
+        }
+        assertFalse(baseline.readPending)
+        assertTrue(timeline.isEmpty())
+
+        val mismatchTicket = baseline.capture(profile)
+        profile = "other"
+        baseline.restore(mismatchTicket, { oldRows }) { timeline = it }
+        assertFalse(baseline.readPending)
+        assertTrue(timeline.isEmpty())
+
+        profile = "p"
+        val first = baseline.capture(profile)
+        val second = baseline.capture(profile)
+        assertTrue(second.generation > first.generation)
+        baseline.restore(first, { oldRows }) { timeline = it }
+        assertTrue(baseline.readPending)
+        assertTrue(timeline.isEmpty())
+        baseline.restore(second, { oldRows }) { timeline = it }
+        assertFalse(baseline.readPending)
+        assertEquals(oldRows, timeline)
+    }
 }

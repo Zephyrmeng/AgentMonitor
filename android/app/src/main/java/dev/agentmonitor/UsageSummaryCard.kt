@@ -297,12 +297,12 @@ private fun QuotaMiniChip(
     val colors = LocalSoftGlassColors.current
     val isProbeErr = item.stateBadge == QuotaStateBadge.PROBE_ERROR
     val chipBg = when {
-        item.severity == QuotaSeverity.CRITICAL || (isProbeErr && item.severity == null) -> colors.failedSoft
+        item.severity == QuotaSeverity.CRITICAL || isProbeErr -> colors.failedSoft
         item.severity == QuotaSeverity.WARN || item.isAuthExpired -> colors.attentionSoft
         else -> if (tint) colors.textPrimary.copy(alpha = 0.042f) else colors.staleSoft
     }
     val textColor = when {
-        item.severity == QuotaSeverity.CRITICAL || (isProbeErr && item.severity == null) -> colors.failed
+        item.severity == QuotaSeverity.CRITICAL || isProbeErr -> colors.failed
         item.severity == QuotaSeverity.WARN || item.isAuthExpired -> colors.attention
         item.severity == QuotaSeverity.NORMAL -> colors.textPrimary
         else -> colors.textSecondary
@@ -314,8 +314,9 @@ private fun QuotaMiniChip(
         null -> Color.Transparent
     }
     val trackColor = colors.dividerSubtle
-    val bottomPad = if (item.showProgressBar) 6.dp else 4.dp
-    val meterDraw = if (item.showProgressBar) {
+    val showBar = item.showProgressBar && !isProbeErr
+    val bottomPad = if (showBar) 6.dp else 4.dp
+    val meterDraw = if (showBar) {
         Modifier.drawWithContent {
             drawContent()
             val insetX = 4.5.dp.toPx()
