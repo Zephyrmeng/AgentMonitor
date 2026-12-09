@@ -338,8 +338,7 @@ def _reconcile_antigravity_entry(info: dict, by_cid: dict[str, tuple[str | None,
     if is_killed:
         return "run.cancelled"
     if status == "CASCADE_RUN_STATUS_IDLE" and info.get("work_state", "running") == "running":
-        has_parent = bool(info.get("parent_run_id") or (isinstance(info.get("identity"), dict) and info["identity"].get("parent_run_id")))
-        if not_fully_idle and (nesting_depth > 0 or has_parent):
+        if not_fully_idle:
             return None
         return "run.idle"
     return None

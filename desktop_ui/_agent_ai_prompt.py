@@ -133,7 +133,7 @@ def _common_guardrails(target_agent_id: str | None = None) -> list[str]:
         "1. **先做确定性只读排查**：优先运行 `agent-monitor-hook doctor --json` 与 `agent-monitor-hook setup inspect`（若 PATH 中无该命令，可在 AgentMonitor 应用包目录内调用），只读核对配置文件语法、版本与冲突，不要盲目覆盖。",
         "2. **修改前先展示并征得我确认**：在改动任何现有用户配置（如 `settings.json`、`hooks.json`、`config.toml`、`cordis.patch.yml`）或安装外部插件前，先展示拟修改的差异并等我确认；绝不删除我原有的其他自定义 Hook；若涉及 DeepSeek Harness，先核对 `dsh --version` 并只针对具体 profile 操作，勿写入全局根 `cordis.patch.yml`。",
         f"3. **严禁手动篡改托管账本或密钥**：不要手动编辑 AgentMonitor 私有数据目录下的 `managed-hooks.json`、`route.json`、`identity.json` 或 SQLite 文件。修好外部语法/冲突后，请运行 `{repair_cmd}` 与 `{verify_cmd}`，或提示我回到 AgentMonitor 桌面端点击「检查接入 / 修复 / 启用」由桌面端完成托管写入。",
-        "4. **只读边界与生效验证**：AgentMonitor 为严格只读监控（不接管命令审批或远程执行）；修复完成后请提醒我重启对应 Agent 客户端或新开一个会话，触发一次活动以确认状态看板恢复实时更新。",
+        "4. **控制边界与生效验证**：AgentMonitor 默认只读监控，仅在桌面端主动开启总开关后支持局域网轻量交互控制；修复完成后请提醒我重启对应 Agent 客户端或新开一个会话，触发一次活动以确认状态看板恢复实时更新。",
     ]
 
 

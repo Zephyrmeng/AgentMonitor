@@ -84,13 +84,19 @@ def test_antigravity_swarm_wait_custom_hook_and_parent_waiting_emit_idle_not_fai
         assert ev_stop_wait["event_type"] == "run.idle"
         assert "failure_reason" not in ev_stop_wait["payload"]
 
-        # 2) Coordinator waiting on background tasks (fullyIdle=False, continuationActive=False) -> run.idle
+        # 2) Coordinator waiting on background tasks or subagents (fullyIdle=False) stays run.observed/executing
+        antigravity_hook.observe(
+            {"hookEventName": "PreInvocation", "conversationId": "coord-1", "cwd": PRIVATE},
+            redactor, q,
+        )
         ev_coord_wait = antigravity_hook.observe(
             {"hookEventName": "Stop", "conversationId": "coord-1", "cwd": PRIVATE,
              "terminationReason": "NO_TOOL_CALL", "fullyIdle": False, "continuationActive": False},
             redactor, q,
         )
-        assert ev_coord_wait["event_type"] == "run.idle"
+        assert ev_coord_wait["event_type"] == "run.observed"
+        assert ev_coord_wait["payload"]["activity"] == "executing"
+        assert ev_coord_wait["payload"]["activity_detail"] == "等待后台任务完成"
 
         # 3) Active Stop-hook continuation (continuationActive=True) stays run.observed
         ev_coord_cont = antigravity_hook.observe(
@@ -111,7 +117,7 @@ def test_antigravity_swarm_wait_custom_hook_and_parent_waiting_emit_idle_not_fai
         assert worker_run["work_state"] == "idle"
         assert worker_run["last_tool_error"] is None
         assert snap["summary"]["failed_count"] == 0
-        assert snap["summary"]["running_count"] == 0
+        assert snap["summary"]["running_count"] == 1
         assert ev_tool_err["event_type"] == "tool.failed" and ev_tool_ok["event_type"] == "tool.finished"
 
 
@@ -202,7 +208,7 @@ def test_reconciler_antigravity_killed_idle_kimi_lock_and_cli_process_failsafe(t
 
     _create_ag_summary_db(ag_dir, [
         ("ag-killed", "", "ops-phone-deploy", "ag-parent", 1, "CASCADE_RUN_STATUS_IDLE", 0, 1),
-        ("ag-idle", "主控会话", "", "", 0, "CASCADE_RUN_STATUS_IDLE", 1, 0),
+        ("ag-idle", "主控会话", "", "", 0, "CASCADE_RUN_STATUS_IDLE", 0, 0),
         ("ag-running", "", "desktop-fixer", "ag-parent", 1, "CASCADE_RUN_STATUS_RUNNING", 0, 0),
     ])
     # Live Kimi lock held by current test PID; dead Kimi session has no lock file.
@@ -514,7 +520,7 @@ def test_antigravity_subagent_background_wait_keeps_running_and_reconciler_not_f
              "terminationReason": "TERMINAL_CUSTOM_HOOK", "fullyIdle": False, "continuationActive": False},
             redactor, q,
         )
-        # 4) Coordinator (is_subagent=False) with fullyIdle=False, continuationActive=False still transitions to run.idle
+        # 4) Coordinator (is_subagent=False) with fullyIdle=False also stays running/executing while waiting on bg tasks/subagents
         ev_coord = antigravity_hook.observe(
             {"hookEventName": "Stop", "conversationId": "coord-1", "turnId": "t1", "fullyIdle": False, "continuationActive": False},
             redactor, q, metadata_lookup=lambda _cid: AntigravityLocalMetadata(nesting_depth=0),
@@ -531,9 +537,9 @@ def test_antigravity_subagent_background_wait_keeps_running_and_reconciler_not_f
         assert sub_run["work_state"] == "running"
         assert ev_depth["event_type"] == "run.observed" and ev_depth["payload"]["activity"] == "executing"
         assert ev_term["event_type"] == "run.idle"
-        assert ev_coord["event_type"] == "run.idle"
+        assert ev_coord["event_type"] == "run.observed" and ev_coord["payload"]["activity"] == "executing"
 
-    # 5) Reconciler: nesting_depth=1 + IDLE + not_fully_idle=1 -> no run.idle; not_fully_idle=0 -> run.idle; coordinator -> run.idle
+    # 5) Reconciler: IDLE + not_fully_idle=1 -> no run.idle (both subagent and coordinator); not_fully_idle=0 -> run.idle
     ag_dir = tmp_path / "ag"
     ag_dir.mkdir()
     con = sqlite3.connect(ag_dir / "conversation_summaries.db")
@@ -544,7 +550,8 @@ def test_antigravity_subagent_background_wait_keeps_running_and_reconciler_not_f
             ("sub-bg-db", "CASCADE_RUN_STATUS_IDLE", 0, 1, 1),
             ("sub-sleep-db", "CASCADE_RUN_STATUS_IDLE", 0, 0, 1),
             ("sub-parent-db", "CASCADE_RUN_STATUS_IDLE", 0, 1, 0),
-            ("coord-idle-db", "CASCADE_RUN_STATUS_IDLE", 0, 1, 0),
+            ("coord-bg-db", "CASCADE_RUN_STATUS_IDLE", 0, 1, 0),
+            ("coord-idle-db", "CASCADE_RUN_STATUS_IDLE", 0, 0, 0),
         ],
     )
     con.commit()
@@ -553,10 +560,12 @@ def test_antigravity_subagent_background_wait_keeps_running_and_reconciler_not_f
         "r-sub-bg": {"source": "antigravity", "raw_session_id": "sub-bg-db", "work_state": "running", "last_seen_at": 100.0},
         "r-sub-sleep": {"source": "antigravity", "raw_session_id": "sub-sleep-db", "work_state": "running", "last_seen_at": 100.0},
         "r-sub-parent": {"source": "antigravity", "raw_session_id": "sub-parent-db", "parent_run_id": "run-coord", "work_state": "running", "last_seen_at": 100.0},
-        "r-coord": {"source": "antigravity", "raw_session_id": "coord-idle-db", "work_state": "running", "last_seen_at": 100.0},
+        "r-coord-bg": {"source": "antigravity", "raw_session_id": "coord-bg-db", "work_state": "running", "last_seen_at": 100.0},
+        "r-coord-idle": {"source": "antigravity", "raw_session_id": "coord-idle-db", "work_state": "running", "last_seen_at": 100.0},
     }
     actions = dict(find_reconcilable_sessions(open_sessions, now=200.0, grace_seconds=45.0, antigravity_dir=ag_dir))
     assert "r-sub-bg" not in actions
     assert "r-sub-parent" not in actions
+    assert "r-coord-bg" not in actions
     assert actions["r-sub-sleep"] == "run.idle"
-    assert actions["r-coord"] == "run.idle"
+    assert actions["r-coord-idle"] == "run.idle"

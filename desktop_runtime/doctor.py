@@ -277,7 +277,8 @@ def _check_hooks_group(root: Path, mgr: AgentManager) -> list[dict]:
                 hs = grp.get("hooks") if isinstance(grp, dict) else None
                 if isinstance(hs, list) and hs and isinstance(hs[0], dict) and is_agent_monitor_command(hs[0].get("command")):
                     slots.append((ev_name, idx, grp))
-                    if type(tv := hs[0].get("timeout")) is not int or tv <= 0 or tv > 10:
+                    max_tv = 120 if (ev_name == "PermissionRequest" and "--control-wait-sec" in str(hs[0].get("command") or "")) else 10
+                    if type(tv := hs[0].get("timeout")) is not int or tv <= 0 or tv > max_tv:
                         blocking.append(ev_name)
         dis_ev = [ev for ev, i, _ in slots if states.get(codex_key(c_path, ev, i), {}).get("enabled") is False]
         untr_ev = [ev for ev, i, g in slots if states.get(codex_key(c_path, ev, i), {}).get("trusted_hash") != codex_trust_hash(ev, g)]
@@ -293,9 +294,11 @@ def _check_hooks_group(root: Path, mgr: AgentManager) -> list[dict]:
 
 def run_doctor(data_dir: Path | str, *, core=None, home_dir: Path | None = None,
                env: dict[str, str] | None = None, verbose: bool = False) -> dict:
-    root, custom_env = Path(data_dir).resolve(), (env is not None or home_dir is not None)
+    root = Path(data_dir).resolve()
     eff_env = dict(os.environ if env is None else env)
     eff_home = Path(home_dir or eff_env.get("USERPROFILE" if sys.platform == "win32" else "HOME") or Path.home()).resolve()
+    is_real_desktop_core = core is not None and eff_home == Path.home().resolve()
+    custom_env = (not is_real_desktop_core) and (env is not None or home_dir is not None)
     ipc_ep = None if core is not None else discover_live_ipc_endpoint(root)
     ipc_status = call_local_ipc(ipc_ep[0], ipc_ep[1], "GET", "/ipc/v1/status") if ipc_ep else None
     mgr = AgentManager(root, getattr(core, "helper", None) or _default_helper_command(), root / "runtime-state.json", home_dir=eff_home, env=eff_env)

@@ -1,0 +1,113 @@
+"""Regression tests for v1.3.1 fixes discovered during fresh-install dogfooding."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+from desktop_runtime._agent_antigravity_ops import antigravity_plugin_dir
+from desktop_runtime.agent_manager import AgentManager
+from desktop_runtime.doctor import run_doctor
+from desktop_ui._agent_ai_prompt import build_doctor_ai_prompt
+
+
+def _make_helper(tmp_path: Path) -> Path:
+    helper = tmp_path / "bin" / ("agent-monitor-hook.exe" if os.name == "nt" else "agent-monitor-hook")
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_text("#!/bin/sh\nprintf '{}\\n'\n", encoding="utf-8")
+    if os.name != "nt":
+        helper.chmod(0o755)
+    return helper
+
+
+def test_antigravity_native_plugin_wraps_hooks_under_named_top_key_and_migrates_flat_legacy(tmp_path: Path) -> None:
+    home, data_dir, state_file = tmp_path / "home", tmp_path / "data", tmp_path / "state.json"
+    (home / ".gemini" / "antigravity").mkdir(parents=True)
+    helper = _make_helper(tmp_path)
+    env = {"HOME": str(home), "PATH": "", "AGENT_MONITOR_AGY_NATIVE_PLUGIN": "1"}
+    mgr = AgentManager(data_dir, helper, state_file, home_dir=home, platform="darwin", env=env)
+
+    # Simulate broken v1.2.0/v1.3.0 flat hooks.json without top-level "agent_monitor_desktop" key.
+    plug_dir = antigravity_plugin_dir(home, env)
+    plug_dir.mkdir(parents=True)
+    (plug_dir / "plugin.json").write_text('{"name":"agent-monitor","version":"1.2.0"}\n', encoding="utf-8")
+    (plug_dir / "hooks.json").write_text(json.dumps({
+        "enabled": True,
+        "Stop": [{"type": "command", "command": f"{helper} --source antigravity --state {state_file}", "timeout": 2}],
+    }), encoding="utf-8")
+
+    en = mgr.enable("antigravity")
+    assert en["status"] == "connected_idle" and en.get("install_mode") == "native_plugin"
+    hooks_doc = json.loads((plug_dir / "hooks.json").read_text(encoding="utf-8"))
+    assert list(hooks_doc.keys()) == ["agent_monitor_desktop"]
+    grp = hooks_doc["agent_monitor_desktop"]
+    assert grp["enabled"] is True
+    for ev in ("SessionStart", "PreInvocation", "PostInvocation", "PostToolUse", "Stop"):
+        assert ev in grp and isinstance(grp[ev], list) and grp[ev]
+
+    # Re-checking must remain clean and connected (no drift).
+    assert mgr.check("antigravity")["status"] == "connected_idle"
+
+
+def test_doctor_treats_real_desktop_core_as_non_isolated_and_allows_codex_control_timeout(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    seen_custom_env: list[bool] = []
+    import desktop_runtime.doctor as doctor_mod
+
+    real_probe = doctor_mod._probe_binaries
+
+    def spy_probe(home, env, custom_env, installed_map, verbose):
+        seen_custom_env.append(custom_env)
+        return real_probe(home, env, custom_env, installed_map, verbose)
+
+    monkeypatch.setattr(doctor_mod, "_probe_binaries", spy_probe)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    real_home = Path.home().resolve()
+
+    fake_core = SimpleNamespace(
+        monitoring=True,
+        helper=_make_helper(tmp_path),
+        selected=SimpleNamespace(mode="lan", profile_id="00000000-0000-4000-8000-000000000001", device_id="d1"),
+        lan_running=False,
+        lan=SimpleNamespace(bound_host="127.0.0.1", port=0, discovery_error=None, _advertiser=False, _server=None, app=None),
+        list_agents=lambda: [],
+        status=lambda: {"monitoring": True, "mode": "lan"},
+    )
+
+    # 1. Real desktop core (core is not None and home_dir == Path.home()) -> custom_env must be False
+    run_doctor(data_dir, core=fake_core, home_dir=real_home, env={"HOME": str(real_home), "PATH": "/usr/bin:/bin"})
+    assert seen_custom_env[-1] is False
+
+    # 2. Isolated test core (home_dir != Path.home()) -> custom_env remains True
+    iso_home = tmp_path / "iso_home"
+    iso_home.mkdir()
+    run_doctor(data_dir, core=fake_core, home_dir=iso_home, env={"HOME": str(iso_home), "PATH": ""})
+    assert seen_custom_env[-1] is True
+
+    # 3. Codex PermissionRequest with --control-wait-sec and timeout 120 must not trigger codex_hook_blocking_risk
+    codex_dir = iso_home / ".codex"
+    codex_dir.mkdir()
+    (codex_dir / "config.toml").write_text("[features]\nhooks = true\n", encoding="utf-8")
+    (codex_dir / "hooks.json").write_text(json.dumps({
+        "hooks": {
+            "PermissionRequest": [{
+                "hooks": [{
+                    "type": "command",
+                    "command": "agent-monitor-hook --source codex --state /tmp/s.json --control-wait-sec 115",
+                    "timeout": 120,
+                }],
+            }],
+        },
+    }), encoding="utf-8")
+    rep = run_doctor(data_dir, home_dir=iso_home, env={"HOME": str(iso_home), "PATH": ""})
+    codex_chk = next(c for c in rep["checks"] if c["id"] == "codex_hooks_status")
+    assert codex_chk["category"] != "codex_hook_blocking_risk"
+
+
+def test_ai_prompt_guardrail_reflects_v13_opt_in_control_boundary() -> None:
+    prompt = build_doctor_ai_prompt({"overall_status": "PASS", "counts": {"pass": 1, "warn": 0, "fail": 0}, "checks": []})
+    assert "默认只读监控" in prompt
+    assert "仅在桌面端主动开启总开关后支持局域网轻量交互控制" in prompt

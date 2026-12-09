@@ -128,7 +128,7 @@ def _resolve_stop_outcome(record: dict, *, is_subagent: bool = False) -> tuple[s
     fully_idle = record.get("fullyIdle")
     continuation_active = record.get("continuationActive") is True
     if fully_idle is False:
-        return ("run.observed", None) if (continuation_active or is_subagent) else ("run.idle", None)
+        return "run.observed", None
     if fully_idle is None and continuation_active:
         return "run.observed", None
     return "turn.ended", None
@@ -152,7 +152,7 @@ def _accepted_hook_kwargs(queue) -> tuple[bool, bool]:
 def _apply_activity(
     identity: dict, record: dict, name: str, kind: str, activity_classifier, *, is_subagent: bool = False,
 ) -> None:
-    if name == "Stop" and kind == "run.observed" and is_subagent and record.get("fullyIdle") is False:
+    if name == "Stop" and kind == "run.observed" and record.get("fullyIdle") is False:
         identity["activity"] = "executing"
         identity["activity_detail"] = "等待后台任务完成"
         return

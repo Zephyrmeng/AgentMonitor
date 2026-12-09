@@ -15,6 +15,7 @@ from platform_adapters.process import is_pid_alive
 from ._agent_hooks import HookConflict, digest, expected_groups, json_bytes, plain_file, read_document, read_raw_file
 from ._agent_hooks_extended import has_active_legacy_antigravity_group, is_agent_monitor_command
 from ._route_config import mirror_private_backup
+from .diagnostics import VERSION
 
 AGY_PLUGIN_ID = "agent-monitor"
 _MAX_HUB_BYTES = 16384
@@ -127,9 +128,24 @@ def clean_legacy_antigravity_global_hooks(
 def _plugin_manifest_bytes() -> bytes:
     return json_bytes({
         "name": AGY_PLUGIN_ID,
-        "version": "1.2.0",
-        "description": "Read-only Agent Monitor observation hooks for Antigravity",
+        "version": VERSION,
+        "description": "Agent Monitor observation hooks for Antigravity",
     })
+
+
+def _group_has_agent_monitor_hook(group: object) -> bool:
+    if not isinstance(group, dict):
+        return False
+    return any(
+        isinstance(v, list) and any(
+            isinstance(it, dict) and (
+                is_agent_monitor_command(it.get("command"))
+                or any(isinstance(h, dict) and is_agent_monitor_command(h.get("command")) for h in (it.get("hooks") or ()))
+            )
+            for it in v
+        )
+        for k, v in group.items() if k != "enabled"
+    )
 
 
 def apply_antigravity_native_plugin(
@@ -164,7 +180,7 @@ def apply_antigravity_native_plugin(
         pass
 
     command, desired = mgr._command_and_desired(agent)
-    desired_hooks_doc = desired["agent_monitor_desktop"]
+    desired_hooks_doc = {"agent_monitor_desktop": desired["agent_monitor_desktop"]}
     desired_hooks_bytes = json_bytes(desired_hooks_doc)
     desired_plug_bytes = _plugin_manifest_bytes()
 
@@ -232,15 +248,9 @@ def apply_antigravity_native_plugin(
                 _, existing_doc = read_document(hooks_json)
             except Exception as exc:
                 raise HookConflict("Invalid JSON in Antigravity plugin hooks.json.") from exc
-            if not any(
-                isinstance(v, list) and any(
-                    isinstance(it, dict) and (
-                        is_agent_monitor_command(it.get("command"))
-                        or any(isinstance(h, dict) and is_agent_monitor_command(h.get("command")) for h in (it.get("hooks") or ()))
-                    )
-                    for it in v
-                )
-                for k, v in existing_doc.items() if k != "enabled"
+            if not (
+                _group_has_agent_monitor_hook(existing_doc)
+                or any(_group_has_agent_monitor_hook(v) for v in existing_doc.values() if isinstance(v, dict))
             ):
                 raise HookConflict("An unowned Antigravity plugin already exists at plugins/agent-monitor.")
         if plug_dir.is_symlink() or plug_dir.parent.is_symlink():

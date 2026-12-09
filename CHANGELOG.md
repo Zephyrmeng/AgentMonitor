@@ -2,6 +2,19 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.1] - 2026-12-09
+
+Hotfix release addressing fresh-install Antigravity plugin hook discovery and macOS desktop Doctor binary probing discovered during end-to-end user verification of `v1.3.0`.
+
+### Fixes
+- **Antigravity native plugin `hooks.json` top-level key (`desktop_runtime/_agent_antigravity_ops.py`)**: Preserved the required top-level `"agent_monitor_desktop"` hook-name wrapper in `~/.gemini/config/plugins/agent-monitor/hooks.json` (matching Antigravity's `hooks.json` schema) so fresh installs immediately deliver live Antigravity events without falling back to legacy global `hooks.json`; kept automatic migration compatibility for flat `v1.2.0`/`v1.3.0` plugin files and aligned `plugin.json` version with `VERSION`.
+- **Antigravity active state while waiting on subagents or background tasks (`collector/adapters/antigravity_hook.py`, `collector/reconciler.py`)**: Extended the `fullyIdle == False` / `not_fully_idle == 1` guard from subagents to top-level coordinator conversations as well so main conversations dispatching subagents or waiting on background shell tasks remain `running` (`等待后台任务完成`) instead of prematurely flipping to `run.idle` (while `TERMINAL_CUSTOM_HOOK` and `fullyIdle == True` / `not_fully_idle == 0` still converge to `idle` / `ended`).
+- **macOS GUI Doctor `PATH` probing (`desktop_runtime/doctor.py`)**: Stopped misclassifying the live desktop `DesktopCore` environment as a test-isolated `custom_env`, restoring `/opt/homebrew/bin`, `/usr/local/bin`, and `known_apps` fallbacks so Finder-launched macOS builds no longer falsely warn `codex_missing` for Homebrew-installed `codex`; also allowed `timeout <= 120` specifically for `--control-wait-sec` Codex `PermissionRequest` hooks.
+- **AI diagnosis prompt wording (`desktop_ui/_agent_ai_prompt.py`)**: Updated guardrail #4 in the copy-for-AI prompt to reflect the `v1.3` default-read-only + opt-in LAN control model.
+
+### Android & Packaging (`versionCode = 27`, `versionName = "1.3.1"`)
+- Synchronized desktop, packaging, and Android release version metadata (`1.3.1` / `versionCode = 27`) with no Android permission or manifest changes.
+
 ## [1.3.0] - 2026-12-09
 
 Opt-in LAN-only mobile approval and remote control release (default-off read-only baseline preserved) adding fail-closed approval gating, per-device authorization scopes, sanitized local audit logging, Claude Code / CodeBuddy CLI / DeepSeek Harness approval & question bridges, desktop control management UI, and Android mobile approval action sheets & notification quick actions.

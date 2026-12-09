@@ -266,7 +266,7 @@ def test_route_json_proxy_bypass_codex_trust_preservation_antigravity_plugin_and
 
     # 1. route.json 0600 permissions + ProxyHandler({}) ignores poisonous HTTP_PROXY!
     r_path = write_route_config(
-        data_dir, ipc_port=19876, ipc_bearer="tok-abc", state_path=state_file, version="1.3.0",
+        data_dir, ipc_port=19876, ipc_bearer="tok-abc", state_path=state_file, version="1.3.1",
     )
     if os.name == "posix":
         assert stat.S_IMODE(r_path.stat().st_mode) == 0o600
@@ -334,6 +334,8 @@ def test_route_json_proxy_bypass_codex_trust_preservation_antigravity_plugin_and
     assert en_agy["status"] == "connected_idle" and en_agy.get("install_mode") == "native_plugin"
     p_dir = antigravity_plugin_dir(home, mgr.env)
     assert (p_dir / "plugin.json").is_file() and (p_dir / "hooks.json").is_file()
+    p_hooks = json.loads((p_dir / "hooks.json").read_text(encoding="utf-8"))
+    assert "agent_monitor_desktop" in p_hooks and p_hooks["agent_monitor_desktop"]["enabled"] is True
     # Legacy group removed WITHOUT breaking user's dotfiles symlink!
     if os.name != "nt":
         assert global_hooks.is_symlink()
