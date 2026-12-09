@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 from ._core_v12_ops import (
     core_diagnostics_summary, core_run_doctor, core_run_doctor_probe, snapshot_core_for_doctor,
 )
-from ._hook_ipc_fallback import ingest_raw_hook_record, ingest_sandbox_hook_payload
+from ._hook_ipc_fallback import HookRouteChanged, ingest_raw_hook_record, ingest_sandbox_hook_payload
 from .diagnostics import check_github_updates, export_sanitized_bundle
 from .pairing_uri import valid_name
 from .profiles import _json_object
@@ -298,8 +298,17 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
 
     @app.post(path + "/hooks/ingest")
     async def hooks_ingest(request: Request):
-        data = await _body(request, {"events": list}, {"hook_sessions": list}, max_bytes=64 * 1024)
-        return await locked(ingest_sandbox_hook_payload, core, data)
+        data = await _body(request, {"events": list, "profile_id": str, "generation": int},
+                           {"hook_sessions": list, "launch_id": str}, max_bytes=64 * 1024)
+        try:
+            result = await locked(ingest_sandbox_hook_payload, core, data)
+        except HookRouteChanged:
+            raise IPCError(409, "hook_route_changed", "The collecting profile or route generation changed.",
+                           "Discard this stale hook submission.", False) from None
+        if result["accepted"] != len(data["events"]):
+            raise IPCError(503, "hook_queue_full", "The hook queue could not accept the full batch.",
+                           "Allow the current batch to drain.", True)
+        return result
 
     @app.post(path + "/hooks/raw")
     async def hooks_raw(request: Request):

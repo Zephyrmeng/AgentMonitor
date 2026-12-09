@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -493,3 +494,44 @@ def test_cold_empty_dir_without_mapping_json_bom_and_cross_thread_outbox_flush(t
     finally:
         cmd_q.put("stop")
         t.join(timeout=5.0)
+
+
+@pytest.mark.parametrize("desktop_sink", [False, True])
+def test_queue_pressure_retries_only_unaccepted_dsh_terminals(tmp_path, desktop_sink):
+    from types import SimpleNamespace
+    from desktop_runtime._quota_settings import _make_dsh_passive_callbacks
+
+    dsh = tmp_path / "dsh"
+    board = []
+    with Outbox(":memory:", 2) as outbox:
+        sink = None
+        if desktop_sink:
+            _, _, sink = _make_dsh_passive_callbacks(SimpleNamespace(outbox=outbox), tmp_path, board.extend)
+        loop = TelemetryLoop(dsh_dir=dsh, dsh_passive_enabled=True, on_passive_events=sink, clock=lambda: 5000)
+        assert loop.poll_dsh_passive(0, outbox=outbox) == []
+        for sid in ("one", "two"):
+            _write_proj(dsh, sid, seq=1)
+        assert len(loop.poll_dsh_passive(5, outbox=outbox)) == 4
+        queued, _ = outbox.peek_batch(10)
+        outbox.acknowledge_many(e["event_id"] for e in queued)
+        board.clear()
+
+        blocker = outbox.emit("collector.heartbeat", {"status": "alive"})
+        assert outbox.peek_batch(1) == ([blocker], False)
+        for sid in ("one", "two"):
+            _write_proj(dsh, sid, seq=2, status="completed")
+        endings = loop.poll_dsh_passive(10, outbox=outbox)
+        assert [e["event_type"] for e in endings] == ["turn.ended", "turn.ended"]
+        assert outbox.stats()["rejected_critical"] == 1
+        if desktop_sink:
+            assert board == endings[:1]
+        assert loop.poll_dsh_passive(15, outbox=outbox) == []
+        loop.configure_dsh_passive(enabled=False)
+        assert loop.poll_dsh_passive(16, outbox=outbox) == []
+        loop.configure_dsh_passive(enabled=True)
+        outbox.acknowledge(blocker["event_id"])
+
+        assert loop.poll_dsh_passive(20, outbox=outbox) == []
+        assert outbox.peek_batch(10) == (endings, False)
+        if desktop_sink:
+            assert board == endings

@@ -206,9 +206,13 @@ class _ProfileSender:
             return False
         batch, has_more, failures = pending
         if self.local_ingest is None:
-            status = await asyncio.to_thread(self.sender.post_batch, batch, has_more,
-                                             keep_sending=self._may_ack)
+            for candidate in self.sender.delivery_attempts(batch):
+                status = await asyncio.to_thread(self.sender.post_once, candidate, has_more,
+                                                 keep_sending=self._may_ack)
+                if status != 422 or not self._may_ack():
+                    break
         else:
+            candidate = batch
             try:
                 await self.local_ingest(batch, drain_more=has_more)
                 status = 200
@@ -216,7 +220,7 @@ class _ProfileSender:
                 status = 0
         if not self._may_ack():
             return False
-        return self.sender.complete_batch(batch, failures, status)
+        return self.sender.complete_batch(batch, failures, status, candidate)
 
     async def _run(self):
         while not self.stopping.is_set():
@@ -302,8 +306,11 @@ class ProfileController:
         return self._state
 
     def _publish(self, **changes):
-        state = replace(self._state, **changes)
         with routing_lock(self.state_path):
+            state = replace(self._state, **changes)
+            if not state.collection_enabled and state.active_profile_id != self._state.active_profile_id:
+                # Offline selection has no sender drain to advance the generation.
+                state = replace(state, generation=self._state.generation + 1)
             atomic_write(self.state_path, json.dumps(asdict(state)))
             self._state = state
 

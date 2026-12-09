@@ -26,6 +26,10 @@ _SAFE_RAW_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SAFE_TOKEN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
 
 
+class HookRouteChanged(Exception):
+    """The producer snapshot no longer belongs to the collecting route."""
+
+
 def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> None:
     if not outbox_file.is_file():
         return
@@ -108,9 +112,10 @@ def _resolve_ipc_endpoint(state_path: Path, state, *, route_path: Path | None = 
 
 def deliver_hook_via_ipc(
     record: dict, source: str, state_path: Path, *, route_path: Path | None = None, timeout: float = 0.8,
+    observed_state=None,
 ) -> bool:
     """Transform and redact a hook record in-memory, then POST proxy-free to local DesktopCore IPC."""
-    state = read_runtime_state(state_path)
+    state = observed_state if observed_state is not None else read_runtime_state(state_path)
     if not state.collection_enabled or not state.active_profile_id or not is_pid_alive(state.core_pid):
         return False
     resolved_ipc = _resolve_ipc_endpoint(state_path, state, route_path=route_path)
@@ -138,7 +143,9 @@ def deliver_hook_via_ipc(
         return True
 
     payload_bytes = json.dumps(
-        {"events": events, "hook_sessions": changed_sessions}, separators=(",", ":"),
+        {"profile_id": state.active_profile_id, "generation": state.generation,
+         "launch_id": state.launch_id, "events": events, "hook_sessions": changed_sessions},
+        separators=(",", ":"),
     ).encode("utf-8")
     status, _ = loopback_http_request(
         port, "POST", "/ipc/v1/hooks/ingest", bearer, payload_bytes, timeout=timeout,
@@ -200,28 +207,34 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     validated_sessions = [_validate_hook_session_entry(item) for item in raw_sessions]
 
     controller = getattr(core, "controller", None)
-    if not core.monitoring or controller is None or not controller.state.collection_enabled:
-        return {"accepted": 0, "monitoring": False}
+    if controller is None:
+        raise HookRouteChanged()
 
     accepted: list[dict] = []
     with routing_lock(controller.state_path, timeout=0.5):
         st = controller.state
-        if not st.collection_enabled or not st.active_profile_id:
-            return {"accepted": 0, "monitoring": False}
+        if (not core.monitoring or not st.collection_enabled or not st.active_profile_id
+                or data.get("profile_id") != st.active_profile_id
+                or type(data.get("generation")) is not int or data["generation"] != st.generation
+                or data.get("launch_id", st.launch_id) != st.launch_id):
+            raise HookRouteChanged()
         mapping = _read_json(st.mapping_path)
         capacity = mapping.get("max_queue_size", 4096) if isinstance(mapping, dict) else 4096
         outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
+            rejected_runs = set()
             for ev in events:
                 if queue.enqueue(ev):
                     accepted.append(ev)
+                else:
+                    rejected_runs.add(ev["payload"].get("run_id"))
             if validated_sessions:
                 with queue.transaction():
                     queue.db.executemany(
                         "INSERT OR REPLACE INTO hook_sessions"
                         "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
-                        validated_sessions,
+                        (row for row in validated_sessions if row[0] not in rejected_runs),
                     )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")

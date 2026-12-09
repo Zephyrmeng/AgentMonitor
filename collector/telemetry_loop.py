@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
+import sqlite3
 import threading
 import time
 
@@ -23,6 +24,19 @@ def _validate_positive_finite(value, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"Invalid {name}")
     return float(value)
+
+
+def enqueue_passive_prefix(outbox, events):
+    """Acknowledge the FIFO prefix committed before queue pressure or a SQLite error."""
+    if outbox is None:
+        return 0
+    for index, event in enumerate(events):
+        try:
+            if not outbox.enqueue(event):
+                return index
+        except sqlite3.Error:
+            return index
+    return len(events)
 
 
 class TelemetryLoop:
@@ -231,14 +245,12 @@ class TelemetryLoop:
         if not self._pending_passive_events:
             return
         if callable(self.on_passive_events):
-            self.on_passive_events(list(self._pending_passive_events))
-            self._pending_passive_events.clear()
-        elif outbox is not None and hasattr(outbox, "enqueue"):
-            while self._pending_passive_events:
-                outbox.enqueue(self._pending_passive_events[0])
-                self._pending_passive_events.pop(0)
+            # Counted sinks acknowledge a FIFO prefix. Legacy observers consume
+            # the whole batch and return None.
+            accepted = self.on_passive_events(list(self._pending_passive_events))
         else:
-            self._pending_passive_events.clear()
+            accepted = enqueue_passive_prefix(outbox, self._pending_passive_events)
+        del self._pending_passive_events[:accepted]
 
     def poll_dsh_passive(self, now_monotonic: float, *, outbox=None) -> list[dict]:
         """Drive Track-A `session_projcache` polling on a 5s throttle without blocking the sender."""
@@ -248,19 +260,16 @@ class TelemetryLoop:
                     if self._dsh_passive_was_enabled:
                         self._dsh_passive_was_enabled = False
                         self._next_dsh_passive_at = None
-                        self._pending_passive_events.clear()
                         self.dsh_passive_poller.reset_baseline()
                     return []
                 if not self._dsh_passive_was_enabled:
                     self._dsh_passive_was_enabled = True
                     self._next_dsh_passive_at = None
-                    self._pending_passive_events.clear()
                     self.dsh_passive_poller.reset_baseline()
                 if self._pending_passive_events:
-                    try:
-                        self._flush_pending_passive(outbox=outbox)
-                    except Exception:
-                        pass
+                    self._flush_pending_passive(outbox=outbox)
+                    if self._pending_passive_events:
+                        return []  # Backpressure: retain at most one poll's output.
                 if self._next_dsh_passive_at is not None:
                     if self._next_dsh_passive_at - now_monotonic > self.dsh_passive_interval_s:
                         self._next_dsh_passive_at = now_monotonic + self.dsh_passive_interval_s
@@ -270,11 +279,9 @@ class TelemetryLoop:
                 now_ts = float(self.clock())
                 hook_sids = self._collect_active_dsh_hook_sessions(outbox=outbox)
                 events = self.dsh_passive_poller.poll(now=now_ts, active_hook_sessions=hook_sids)
-                if not events:
-                    return []
+                if not events or (outbox is None and not callable(self.on_passive_events)):
+                    return events
                 self._pending_passive_events.extend(events)
-                if len(self._pending_passive_events) > 256:
-                    del self._pending_passive_events[:-256]
                 try:
                     self._flush_pending_passive(outbox=outbox)
                 except Exception:

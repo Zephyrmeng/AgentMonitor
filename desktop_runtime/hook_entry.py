@@ -64,9 +64,9 @@ def _resolve_state_from_args(state_arg: Path | None, route_arg: Path | None) -> 
 
 
 def _deliver_via_ipc(state_path: Path, route_path: Path | None, record: dict,
-                     source: str, data_dir: Path | None) -> None:
+                     source: str, data_dir: Path | None, observed_state) -> None:
     try:
-        ok = deliver_hook_via_ipc(record, source, state_path, route_path=route_path)
+        ok = deliver_hook_via_ipc(record, source, state_path, route_path=route_path, observed_state=observed_state)
     except Exception:
         ok = False
     if not ok:
@@ -85,6 +85,7 @@ def _deliver_via_ipc(state_path: Path, route_path: Path | None, record: dict,
 def _observe_direct(state_path: Path, route_path: Path | None, record: dict,
                     source: str, data_dir: Path | None) -> Redactor | None:
     """Write the observation straight to the active Outbox; return the Redactor used."""
+    state = None
     try:
         with routing_lock(state_path, timeout=_LOCK_TIMEOUT_SECONDS):
             state = read_runtime_state(state_path)
@@ -103,7 +104,7 @@ def _observe_direct(state_path: Path, route_path: Path | None, record: dict,
                 observe_record(record, source, redactor, queue)
             return redactor
     except (PermissionError, OSError, sqlite3.OperationalError, RuntimeError):
-        _deliver_via_ipc(state_path, route_path, record, source, data_dir)
+        _deliver_via_ipc(state_path, route_path, record, source, data_dir, state)
         return None
 
 

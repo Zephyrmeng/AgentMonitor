@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-from collector.telemetry_loop import TelemetryLoop
+from collector.telemetry_loop import TelemetryLoop, enqueue_passive_prefix
 from collector.usage_probe_common import find_cli_binary
 
 from ._agent_hooks import HookConflict, config_dir
@@ -185,22 +185,15 @@ def _make_dsh_passive_callbacks(sender, resolved_data_dir: Path, board_observer=
                     sids.add(val.strip())
         return sids
 
-    def on_passive_events(events: list[dict]) -> None:
-        if not events:
-            return
+    def on_passive_events(events: list[dict]) -> int:
         outbox = getattr(sender, "outbox", None)
-        accepted: list[dict] = []
-        if outbox is not None and hasattr(outbox, "enqueue"):
-            for ev in events:
-                if outbox.enqueue(ev):
-                    accepted.append(ev)
-        else:
-            accepted = list(events)
+        accepted = enqueue_passive_prefix(outbox, events)
         if accepted and callable(board_observer):
             try:
-                board_observer(accepted)
+                board_observer(events[:accepted])
             except Exception:
                 pass
+        return accepted
 
     return is_enabled, active_hook_sessions, on_passive_events
 

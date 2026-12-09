@@ -541,3 +541,60 @@ def test_remote_upsert_default_label_remote_qr_and_safe_delete(tmp_path):
             assert [item["profile_id"] for item in (await ipc.get("profiles")).json()["profiles"]] == [lan_id]
 
     asyncio.run(exercise())
+
+
+def test_prepared_sandbox_hook_rejected_after_profile_switch_or_new_generation(tmp_path, monkeypatch):
+    from desktop_runtime import _hook_ipc_fallback as fallback
+    from desktop_runtime.profiles import Profile, profile_outbox_path
+
+    captured = {}
+
+    def hold_request(port, method, path, bearer, payload, *, timeout):
+        assert method == "POST" and path == "/ipc/v1/hooks/ingest"
+        captured.update(json.loads(payload))
+        return 0, b""
+
+    monkeypatch.setattr(fallback, "loopback_http_request", hold_request)
+
+    async def exercise():
+        core = _core(tmp_path, remote_transport=lambda endpoint, token: lambda body: 204)
+        async with _running(core) as (ipc, _):
+            remote = str(uuid4())
+            core.secret_store.store("remote-test", "test-writer")
+            core.store.save(Profile(remote, "remote", endpoint="https://example.test", cred_ref="remote-test"))
+            assert (await ipc.post("monitoring/start")).is_success
+            state = read_runtime_state(core.controller.state_path)
+            record = {"hook_event_name": "UserPromptSubmit", "session_id": "sandbox", "cwd": str(core.home)}
+            assert not fallback.deliver_hook_via_ipc(record, "claude_code", core.controller.state_path)
+            assert (captured["profile_id"], captured["generation"]) == (state.active_profile_id, state.generation)
+            assert captured["events"] and captured["hook_sessions"]
+
+            async def submit(data):
+                return await ipc.post("hooks/ingest", json=data)
+
+            for field in ("profile_id", "generation"):
+                assert (await submit({k: v for k, v in captured.items() if k != field})).status_code == 400
+            assert (await submit({**captured, "generation": True})).status_code == 400
+            assert (await submit({**captured, "launch_id": str(uuid4())})).status_code == 409
+            accepted = await submit(captured)
+            assert accepted.status_code == 200 and accepted.json()["accepted"] == len(captured["events"])
+            for target in (remote, state.active_profile_id):
+                assert (await ipc.post("profiles/switch", json={"profile_id": target})).is_success
+                current = read_runtime_state(core.controller.state_path)
+                assert current.active_profile_id == target and current.generation > state.generation
+                rejected = await submit(captured)
+                assert rejected.status_code == 409 and rejected.json()["code"] == "hook_route_changed"
+                if target == remote:
+                    # Isolate the profile check even with the correct current generation.
+                    assert (await submit({**captured, "generation": current.generation})).status_code == 409
+                    path = profile_outbox_path(current.profiles_root, remote)
+                    with closing(sqlite3.connect(path)) as db:
+                        assert db.execute("SELECT count(*) FROM hook_sessions").fetchone() == (0,)
+                        assert db.execute("SELECT count(*) FROM queue WHERE id=?",
+                                          (captured["events"][0]["event_id"],)).fetchone() == (0,)
+            assert (await ipc.post("monitoring/stop")).is_success
+            disabled = read_runtime_state(core.controller.state_path)
+            assert (await ipc.post("profiles/switch", json={"profile_id": remote})).is_success
+            assert read_runtime_state(core.controller.state_path).generation > disabled.generation
+
+    asyncio.run(exercise())

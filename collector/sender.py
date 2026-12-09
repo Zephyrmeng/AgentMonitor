@@ -18,6 +18,7 @@ from shared.protocol import (
     strip_telemetry_fields_event,
     strip_usage_extensions_event,
 )
+from ._relay_sources import RelaySources
 from .outbox import Outbox
 from .telemetry_loop import TelemetryLoop
 from .usage_probe import resolve_codex_dir
@@ -225,13 +226,14 @@ class Sender:
                  liveness_probe=None, liveness_interval=30.0,
                  stale_grace_seconds=45.0, codex_dir=None, state_dir=None,
                  online_quota_enabled=False, online_quota_sources=(),
-                 online_quota_interval_s=300.0, kimi_api_key_provider=None):
+                 online_quota_interval_s=300.0, kimi_api_key_provider=None, destination=""):
         if heartbeat_interval <= 0:
             raise ValueError("Invalid heartbeat interval")
         if type(batch_size) is not int or not 1 <= batch_size <= 256:
             raise ValueError("Invalid batch size (expected 1..256)")
         self.batch_size = batch_size
         self.outbox, self.post = outbox, post
+        self.relay_sources = RelaySources(outbox, destination)
         self.clock, self.monotonic = clock, monotonic
         self.interval, self.next_heartbeat = heartbeat_interval, monotonic()
         resolved_codex_dir = codex_dir if codex_dir is not None else resolve_codex_dir()
@@ -257,7 +259,11 @@ class Sender:
         if pending is None:
             return False
         batch, has_more, failures = pending
-        return self.complete_batch(batch, failures, self.post_batch(batch, has_more))
+        for candidate in self.delivery_attempts(batch):
+            status = self.post_once(candidate, has_more)
+            if status != 422:
+                break
+        return self.complete_batch(batch, failures, status, candidate)
 
     def prepare_batch(self):
         tick = self.monotonic()
@@ -276,31 +282,38 @@ class Sender:
         batch, has_more = self.outbox.peek_batch(self.batch_size)
         return (batch, has_more, failures) if batch else None
 
-    def post_batch(self, batch, has_more, *, keep_sending=lambda: True):
+    def delivery_attempts(self, batch):
+        """Advance on the SQLite owner thread only after the previous form got a 422."""
+        candidate = self.relay_sources.project(batch, self.clock())
+        yield candidate
+        if _has_usage_extensions(candidate):
+            candidate = [strip_usage_extensions_event(event) for event in candidate]
+            yield candidate
+        if _has_telemetry_extensions(candidate):
+            projected = [strip_telemetry_fields_event(event) for event in candidate]
+            self.relay_sources.reserve(candidate, projected)
+            candidate = projected
+            yield candidate
+        if any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
+            yield [strip_display_fields_event(event) for event in candidate]
+
+    def post_once(self, batch, has_more, *, keep_sending=lambda: True):
         """Network-only phase. Safe to run away from the SQLite owner thread."""
         if not keep_sending():
             return 0
         try:
-            status = self.post({"events": batch, "drain_more": has_more})
-            if status == 422:
-                candidate = batch
-                if keep_sending() and _has_usage_extensions(candidate):
-                    candidate = [strip_usage_extensions_event(event) for event in candidate]
-                    status = self.post({"events": candidate, "drain_more": has_more})
-                if status == 422 and keep_sending() and _has_telemetry_extensions(candidate):
-                    candidate = [strip_telemetry_fields_event(event) for event in candidate]
-                    status = self.post({"events": candidate, "drain_more": has_more})
-                if status == 422 and keep_sending() and any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
-                    legacy = [strip_display_fields_event(event) for event in candidate]
-                    status = self.post({"events": legacy, "drain_more": has_more})
+            return self.post({"events": batch, "drain_more": has_more})
         except (OSError, http.client.HTTPException):
-            status = 0
-        return status
+            return 0
 
-    def complete_batch(self, batch, failures, status):
+    def complete_batch(self, batch, failures, status, delivered):
         if 200 <= status < 300:
-            self.outbox.acknowledge_many(event["event_id"] for event in batch)
+            with self.outbox.transaction():
+                self.relay_sources.confirm(batch, delivered, self.clock())
+                self.outbox.remove_acknowledged(event["event_id"] for event in batch)
             return True
+        if 400 <= status < 500 and status != 408:
+            self.relay_sources.reject()
         delay = min(300, 2 ** min(failures, 9))
         self.outbox.defer(self.clock() + delay, failures + 1)
         return False
@@ -330,6 +343,7 @@ def main():
             queue,
             post,
             args.heartbeat_interval,
+            destination=endpoint,
             batch_size=args.batch_size,
             enable_telemetry=not args.disable_telemetry,
             usage_interval=args.usage_interval,

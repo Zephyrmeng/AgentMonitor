@@ -306,14 +306,14 @@ class Outbox:
                 event = rebuilt if self._insert(rebuilt) else None
             # Explicit late events keep their own turn, never replace the fallback
             # binding for a newer turn unless a start boundary was observed.
-            if (event is not None or row) and (not row or resolved_turn == row[1] or kind == "turn.started"):
+            if event is not None and (not row or resolved_turn == row[1] or kind == "turn.started"):
                 already_closed_same_turn = bool(row and resolved_turn == row[1] and row[2])
                 closed = kind in _TERMINAL_EVENTS or already_closed_same_turn
                 if already_closed_same_turn and kind not in _TERMINAL_EVENTS:
                     state = row[4] or "turn_ended"
                 else:
                     state = _HOOK_STATE_BY_KIND.get(kind, row[4] if row and row[4] else "running")
-                active_at = event["observed_at"] if event is not None else now_utc()
+                active_at = event["observed_at"]
                 stored_raw_sid = (row[5] if row and row[5] else eff_raw_sid)
                 self.db.execute(
                     "INSERT OR REPLACE INTO hook_sessions"
@@ -487,6 +487,10 @@ class Outbox:
 
     def acknowledge_many(self, event_ids):
         with self.transaction():
-            self.db.executemany("DELETE FROM queue WHERE id=?", ((eid,) for eid in event_ids))
-            self._refresh_flight()
-            self.defer(0, 0)
+            self.remove_acknowledged(event_ids)
+
+    def remove_acknowledged(self, event_ids):
+        """Remove a delivered prefix inside the caller's acknowledgement transaction."""
+        self.db.executemany("DELETE FROM queue WHERE id=?", ((eid,) for eid in event_ids))
+        self._refresh_flight()
+        self.defer(0, 0)
