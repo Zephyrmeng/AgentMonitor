@@ -69,10 +69,7 @@ def _apply_redactor(obj, *, extra_paths: tuple[Path, ...] = ()):
         from ._diag_redactor import redact_diagnostic_structure
         return redact_diagnostic_structure(obj, extra_paths=extra_paths)
     except Exception:
-        raw = json.dumps(obj, ensure_ascii=False)
-        for p in sorted({str(x) for x in extra_paths if str(x) and str(x) != "/"}, key=len, reverse=True):
-            raw = raw.replace(p, "~")
-        return json.loads(raw)
+        raise RuntimeError("Diagnostic redaction failed. Export cancelled.") from None
 
 
 def _collect_agents_v2(core, connected_ids: list[str]) -> list[dict[str, object]]:
@@ -145,9 +142,9 @@ def _collect_doctor_v2(data_dir: Path, core=None, *, extra_paths: tuple[Path, ..
         home_dir = getattr(core, "home", None) if core is not None else None
         env = getattr(core, "env", None) if core is not None else None
         rep = run_doctor(data_dir, core=core, home_dir=home_dir, env=env, verbose=False)
-        return _apply_redactor(rep, extra_paths=extra_paths) if isinstance(rep, dict) else None
     except Exception:
         return None
+    return _apply_redactor(rep, extra_paths=extra_paths) if isinstance(rep, dict) else None
 
 
 def build_diagnostics_v2_report(

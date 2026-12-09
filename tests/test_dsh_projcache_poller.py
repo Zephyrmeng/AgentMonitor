@@ -535,3 +535,78 @@ def test_queue_pressure_retries_only_unaccepted_dsh_terminals(tmp_path, desktop_
         assert outbox.peek_batch(10) == (endings, False)
         if desktop_sink:
             assert board == endings
+
+
+def test_windows_interpreter_only_cannot_prove_cli_exit():
+    def tasklist(_cmd, *, timeout):
+        return 0, '"node.exe","313","Console","1","1,024 K"\n', ""
+
+    live = probe_windows_live_cli_sources(runner=tasklist)
+    assert live is None
+    assert find_reconcilable_sessions(
+        {"qwen": {"source": "qwen_code", "work_state": "running", "updated_at": 100}},
+        now=161, live_cli_sources=live,
+    ) == []
+
+
+def test_dsh_late_terminal_keeps_published_ownership_and_survives_restart(tmp_path):
+    home, db = tmp_path / "dsh", tmp_path / "outbox.sqlite"
+    redactor = Redactor({"workspaces": {"/tmp/ws/apollo-api": {"project_id": "project-apollo"}}})
+    poller = DshProjcachePoller(dsh_dir=home, redactor=redactor)
+    reducer = Reducer()
+
+    def record(events):
+        from collector.telemetry_loop import enqueue_passive_prefix
+
+        with Outbox(db) as queue:
+            assert enqueue_passive_prefix(queue, events) == len(events)
+        for event in events:
+            assert reducer.apply_event(event).applied
+
+    assert poller.poll(now=2000) == []
+    _write_proj(home, "session", cwd="", seq=1, last_prompt_ms=2001000)
+    started = poller.poll(now=2001)
+    record(started)
+    idle = poller.poll(now=2027)
+    assert [event["event_type"] for event in idle] == ["run.idle"]
+    record(idle)
+
+    path = _write_proj(home, "session", seq=2, last_prompt_ms=2001000)
+    doc = json.loads(path.read_text())
+    doc["rows"]["turnBoundary"] = {"val": {"lastTurnEnd": {"reason": {"kind": "max-tokens"}}}}
+    path.write_text(json.dumps(doc))
+    failed, = poller.poll(now=2028)
+    assert failed["event_type"] == "turn.failed"
+    assert failed["payload"]["failure_reason"] == "max_turns"
+    assert failed["payload"]["project_id"] == "project-unmapped"
+    assert failed["payload"]["turn_id"] == started[0]["payload"]["turn_id"]
+    record([failed])
+    assert reducer.build_snapshot("2026-12-09T00:00:00Z")["runs"][0]["failure_reason"] == "max_turns"
+
+    restarted = DshProjcachePoller(dsh_dir=home, redactor=redactor)
+    assert restarted.poll(now=2029) == []
+    _write_proj(home, "session", seq=3, last_prompt_ms=2030000)
+    next_turn = restarted.poll(now=2030)
+    assert next_turn[-1]["payload"]["turn_id"] != failed["payload"]["turn_id"]
+    record(next_turn)
+    assert reducer.build_snapshot("2026-12-09T00:00:00Z")["runs"][0]["work_state"] == "running"
+
+
+def test_dsh_nested_parent_links_with_descendants_scanned_first(tmp_path):
+    poller = DshProjcachePoller(dsh_dir=tmp_path)
+    assert poller.poll(now=2000) == []
+    root = _write_proj(tmp_path, "root", title="Root")
+    parent = "root"
+    for level in range(1, 4):
+        sid = f"worker-{level}"
+        path = _write_proj(tmp_path, sid, parent_sid=parent, agent_id=f"agent-{level}", title=sid)
+        os.utime(path, (2000 + level, 2000 + level))
+        parent = sid
+    os.utime(root, (2000, 2000))
+
+    events = [e for e in poller.poll(now=2004) if e["event_type"] == "run.started"]
+    assert [e["payload"]["run_title"] for e in events] == ["worker-3", "worker-2", "worker-1", "Root"]
+    runs = {event["payload"]["run_title"]: event["payload"] for event in events}
+    assert runs["worker-1"]["parent_run_id"] == runs["Root"]["run_id"]
+    assert runs["worker-2"]["parent_run_id"] == runs["worker-1"]["run_id"]
+    assert runs["worker-3"]["parent_run_id"] == runs["worker-2"]["run_id"]

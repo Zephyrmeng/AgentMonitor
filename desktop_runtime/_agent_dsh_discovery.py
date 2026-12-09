@@ -145,8 +145,7 @@ def discover_valid_cordis_profiles(dsh_homes: list[Path]) -> list[tuple[str, Pat
     return results
 
 
-def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None) -> Path:
-    """Atomically deploy `index.mjs` and `package.json` into `<data_dir>/managed-plugins/dsh-observer`."""
+def bundled_dsh_observer_bytes(plugin_src: Path | None = None) -> bytes:
     if plugin_src is not None:
         src_path = Path(plugin_src) / "index.mjs" if Path(plugin_src).is_dir() else Path(plugin_src)
     else:
@@ -155,6 +154,12 @@ def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None)
             src_path = Path(sys._MEIPASS) / "collector" / "dsh_plugin" / "index.mjs"
     if not plain_file(src_path) or not (src_bytes := src_path.read_bytes()):
         raise DshHookError(f"Bundled DSH observer plugin is missing or empty: {src_path}")
+    return src_bytes
+
+
+def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None) -> Path:
+    """Atomically deploy the bundled observer and its package manifest."""
+    src_bytes = bundled_dsh_observer_bytes(plugin_src)
     base = Path(data_dir)
     target_dir = base / "managed-plugins" / "dsh-observer"
     if any(d.is_symlink() for d in (base, base / "managed-plugins", target_dir)):
@@ -162,10 +167,14 @@ def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None)
     target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (target_dir / "package.json").is_symlink() or (target_dir / "index.mjs").is_symlink():
         raise DshHookError("Refusing symlinked managed plugin file.")
-    pkg_doc = {"name": DSH_OBSERVER_PKG, "version": "1.2.0", "private": True, "type": "module", "main": "./index.mjs"}
-    atomic_write(target_dir / "package.json", (json.dumps(pkg_doc, indent=2) + "\n").encode("utf-8"))
+    atomic_write(target_dir / "package.json", bundled_dsh_observer_manifest())
     atomic_write(target_dir / "index.mjs", src_bytes)
     return target_dir
+
+
+def bundled_dsh_observer_manifest() -> bytes:
+    pkg_doc = {"name": DSH_OBSERVER_PKG, "version": "1.2.0", "private": True, "type": "module", "main": "./index.mjs"}
+    return (json.dumps(pkg_doc, indent=2) + "\n").encode("utf-8")
 
 
 def format_dsh_observer_cordis_block(plugin_dir: Path, route_path: Path) -> str:

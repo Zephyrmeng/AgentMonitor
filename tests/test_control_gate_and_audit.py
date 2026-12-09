@@ -163,7 +163,7 @@ def test_concurrent_same_action_yields_one_winner(tmp_path):
     winners = [value for tag, value in results if tag == "applied"]
     errors = [value for tag, value in results if tag == "error"]
     assert len(winners) == 1 and len(errors) == 9
-    assert (winners[0]["status"], winners[0]["delivered"]) == ("applied", "confirmed")
+    assert (winners[0]["status"], winners[0]["delivered"]) == ("dispatching", "none")
     for error in errors:
         assert (error.status_code, error.error_code) == (409, "ALREADY_RESOLVED")
         assert (error.command["status"], error.command["delivered"]) == ("already_resolved", "none")
@@ -177,7 +177,7 @@ def test_idempotent_replay_and_stale_pin(tmp_path):
     payload = {"command_id": "cmd-1", "action_id": "act-1", "kind": "approve",
                "expected_created_at": action["created_at"]}
     first = gate.submit_command(payload, phone_id="phone-1", device_scope="control")
-    assert (first["status"], first["delivered"]) == ("applied", "confirmed")
+    assert (first["status"], first["delivered"]) == ("dispatching", "none")
     assert gate.submit_command(dict(payload), phone_id="phone-1", device_scope="control") == first
 
     with pytest.raises(ControlGateError) as conflict:
@@ -304,7 +304,10 @@ def test_desktop_core_control_end_to_end(tmp_path):
                             "action_kind": "question", "options": ["Yes", "No"],
                             "allowed_kinds": ["reply", "cancel"]}
                 admitted = (await hook.post("/ipc/v2/hook-gate/admit", json={"action": approval})).json()
-                assert admitted["admitted"] is True and admitted["launch_id"] == route["launch_id"]
+                assert admitted["admitted"] is False and admitted["launch_id"] == route["launch_id"]
+                assert admitted["reason"] == "no_online_client"
+                core.control_gate.register_client("client-e2e-control", "other-phone", "control")
+                assert (await hook.post("/ipc/v2/hook-gate/admit", json={"action": approval})).json()["admitted"] is True
                 assert (await hook.post("/ipc/v2/hook-gate/admit",
                                         json={"action": question})).json()["admitted"] is True
 
@@ -361,10 +364,15 @@ def test_desktop_core_control_end_to_end(tmp_path):
                     assert res.status_code == 200
                     q = await lan_client.get("/api/v2/control/commands/cmd-e2e",
                                        headers={"Authorization": "Bearer " + cred.viewer_token})
-                    assert q.status_code == 200 and q.json()["delivered"] == "confirmed"
+                    assert q.status_code == 200 and q.json()["delivered"] == "none"
                 decided = (await asyncio.wait_for(final_wait, timeout=2.0)).json()
                 assert decided["launch_id"] == route["launch_id"]
                 assert (decided["outcome"], decided["kind"]) == ("decided", "approve")
+                receipt = await hook.post("/ipc/v2/hook-gate/confirm", json={
+                    "action_id": "act-final", "command_id": "cmd-e2e", **binding,
+                })
+                assert receipt.status_code == 200 and receipt.json()["confirmed"]
+                assert core.control_gate.get_command("cmd-e2e")["delivered"] == "confirmed"
 
                 assert (await gui.get("/ipc/v1/control/audit")).json()["entries"]
                 assert (await gui.get("/ipc/v1/control/state")).json()["control_enabled"] is True
@@ -573,3 +581,52 @@ def test_bound_local_resolve_releases_unclaimed_decided_action_for_retry(tmp_pat
     )
     assert gate.resolve_locally(action_id="act-retry", reason="local_settled", from_hook=True, **binding) == ["act-retry"]
     assert gate.admit_and_register(action, has_online_client=True, bind=True)["admitted"]
+
+
+def test_absolute_expiry_and_grace_never_resurrect_expired_action(tmp_path):
+    wall, tick = [1_700_000_000.0], [100.0]
+    gate = ApprovalGate(tmp_path, enabled=True, clock=lambda: wall[0], monotonic=lambda: tick[0])
+    gate.register_client("ws", "phone", "control")
+    created = utc_now_iso(wall[0] - 120)
+    late = _action("late", created_at=created, expires_at=utc_now_iso(wall[0] - 1))
+    assert gate.admit_and_register(late)["reason"] == "expired"
+    action = _action("one-second", created_at=created, expires_at=utc_now_iso(wall[0] + 1))
+    assert gate.admit_and_register(action)["admitted"]
+    tick[0] += 2
+    gate.unregister_client("ws")
+    assert not gate.in_resume_grace()
+    assert not gate.renew_action("one-second")["renewed"]
+    assert not gate.project_state_for_device("control")["pending_actions"]
+
+
+def test_claim_requires_bound_receipt_and_expires_when_receipt_is_missing(tmp_path):
+    tick = [100.0]
+    gate = ApprovalGate(tmp_path, enabled=True, monotonic=lambda: tick[0])
+    gate.register_client("ws", "phone", "control")
+    action = _action("receipt")
+    admission = gate.admit_and_register(action, bind=True)
+    binding = {key: admission[key] for key in ("control_epoch", "admission_id")}
+    gate.submit_command({"kind": "approve", "command_id": "receipt-cmd", "action_id": "receipt",
+                         "expected_created_at": action["created_at"]}, phone_id="phone", device_scope="control")
+    assert not gate.confirm_delivery("receipt", "receipt-cmd", **binding)
+    assert gate.renew_action("receipt", **binding)["decided"]
+    assert asyncio.run(gate.wait_for_decision("receipt", **binding))["outcome"] == "decided"
+    assert gate.get_command("receipt-cmd")["delivered"] == "none"
+    assert not gate.confirm_delivery("receipt", "wrong-cmd", **binding)
+    tick[0] += 60
+    assert gate.get_command("receipt-cmd")["delivered"] == "unknown"
+    assert not gate.confirm_delivery("receipt", "receipt-cmd", **binding)
+    assert gate.admit_and_register(action, bind=True)["admitted"]
+
+
+def test_request_resolution_is_exact_and_run_withdrawal_requires_terminal(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    gate.register_client("ws", "phone", "control")
+    for aid, run, key in (("first", "same", "key-a"), ("second", "same", "key-b"), ("other", "else", "key-a")):
+        assert gate.admit_and_register({**_action(aid), "run_id": run, "request_id": key})["admitted"]
+    assert gate.resolve_locally(request_id="key-a") == []
+    assert gate.resolve_locally(run_id="same") == []
+    assert gate.resolve_locally(run_id="same", request_id="key-a", settled_at=utc_now_iso(1_700_000_000)) == []
+    assert gate.resolve_locally(run_id="same", request_id="key-a") == ["first"]
+    assert gate.resolve_locally(run_id="same", terminal=True) == ["second"]
+    assert [action["action_id"] for action in gate.project_state_for_device("control")["pending_actions"]] == ["other"]

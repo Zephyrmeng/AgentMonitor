@@ -1,0 +1,207 @@
+"""Correlate redacted hook request keys across separate collector invocations."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import re
+from uuid import uuid4
+
+from collector.redactor import alias
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS hook_waits (
+    run TEXT NOT NULL, turn TEXT NOT NULL, kind TEXT NOT NULL,
+    request TEXT NOT NULL, keys TEXT NOT NULL, tool TEXT, resolved INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run, turn, kind, request)
+);
+"""
+TRACKED_SOURCES = frozenset({"claude_code", "codex_cli", "codex_desktop", "workbuddy", "codebuddy", "deepseek_harness"})
+_WAIT_TO_RESOLUTION = {
+    "approval.requested": "approval.resolved", "reply.requested": "reply.received",
+}
+_RESOLUTION_TO_WAIT = {value: key for key, value in _WAIT_TO_RESOLUTION.items()}
+_RUN_TERMINALS = frozenset({"run.completed", "run.failed", "run.cancelled"})
+_TURN_TERMINALS = frozenset({"turn.ended", "turn.failed", "stop_failure"})
+_HASH_ID = re.compile(r"[0-9a-f]{32}\Z")
+
+
+@dataclass(frozen=True)
+class WaitContext:
+    keys: tuple[str, ...]
+    tool: str | None
+    settle: tuple[str, ...] = ()
+    unkeyed_progress: bool = False
+    explicit_turn: bool = False
+
+
+def request_keys(record, *, question=False):
+    fields = ("request_id", "elicitation_id", "tool_use_id", "call_id") if question else (
+        "request_id", "tool_use_id", "call_id")
+    return tuple(dict.fromkeys(
+        alias("request", value.strip()) for field in fields
+        if isinstance(value := record.get(field), str) and value.strip()
+    ))
+
+
+def observe_with_waits(queue, identity, kind, record, *, turn=None, error=None,
+                       settle=(), unkeyed_progress=False, **extra):
+    """Supply request metadata to Outbox without exposing raw keys or tool names."""
+    question = kind in ("reply.requested", "reply.received") or "reply.received" in settle
+    keys = request_keys(record, question=question)
+    request = keys[0] if keys else None
+    if getattr(queue, "tracks_hook_waits", False):
+        name = record.get("tool_name")
+        tool = alias("tool", name.strip().lower()) if isinstance(name, str) and name.strip() else None
+        if kind in _WAIT_TO_RESOLUTION and not keys and tool:
+            request = alias("request", uuid4().hex)
+        extra["wait_context"] = WaitContext(keys, tool, settle, unkeyed_progress, turn is not None)
+    return queue.observe_hook(identity, kind, turn=turn, request=request, error=error, **extra)
+
+
+def read_waits(db, run, turn=None):
+    sql = "SELECT turn,kind,request,keys,tool FROM hook_waits WHERE run=? AND resolved=0"
+    if turn is not None:
+        return db.execute(sql + " AND turn=?", (run, turn)).fetchall()
+    return db.execute(sql, (run,)).fetchall()
+
+
+def _matching_wait(rows, kind, context, turn, *, direct):
+    candidates = [row for row in rows if row[1] == kind]
+    if context.keys:
+        exact = [row for row in candidates if set(context.keys).intersection(json.loads(row[3]))]
+        primary = [row for row in exact if row[2] == context.keys[0]]
+        return (primary or exact)
+    if direct or context.unkeyed_progress:
+        return [row for row in candidates if row[0] == turn and not json.loads(row[3])
+                and (row[4] is None or row[4] == context.tool)]
+    return []
+
+
+def hook_settlements(db, event, context, previous_state):
+    """Resolve only a matched request. Keyed results without turn metadata may arrive late."""
+    kind, payload = event["event_type"], event["payload"]
+    run, turn, request = payload["run_id"], payload["turn_id"], payload["request_id"]
+    direct_kind = _RESOLUTION_TO_WAIT.get(kind)
+    if not context.settle and direct_kind is None:
+        return [], turn, request
+    all_turns = context.keys and not context.explicit_turn
+    rows = read_waits(db, run, None if all_turns else turn)
+    resolves = []
+    for resolution in context.settle:
+        wait_kind = _RESOLUTION_TO_WAIT[resolution]
+        matches = _matching_wait(rows, wait_kind, context, turn, direct=False)
+        if len(matches) == 1:
+            matched_turn, _, key, _, _ = matches[0]
+            resolves.append((resolution, matched_turn, key or None))
+        elif not rows and previous_state == "approval_requested" and wait_kind == "approval.requested":
+            # The pre-upgrade session summary did not preserve request keys.
+            # An exact key or legacy null key still cannot close any other request.
+            resolves.append((resolution, turn, context.keys[0] if context.keys else None))
+    if direct_kind is not None:
+        matches = _matching_wait(rows, direct_kind, context, turn, direct=True)
+        if len(matches) == 1:
+            return resolves, matches[0][0], matches[0][2] or None
+        if len(matches) > 1:
+            return resolves, turn, None
+    return resolves, turn, request
+
+
+def update_wait(db, event, context=None):
+    kind = event["event_type"]
+    payload = event["payload"]
+    run, turn, request = payload["run_id"], payload["turn_id"], payload["request_id"] or ""
+    if kind in _WAIT_TO_RESOLUTION:
+        keys = context.keys if context else ((request,) if request else ())
+        tool = context.tool if context else None
+        db.execute("INSERT OR IGNORE INTO hook_waits (run,turn,kind,request,keys,tool) VALUES(?,?,?,?,?,?)",
+                   (run, turn, kind, request, json.dumps(keys), tool))
+        return
+    if kind in _RUN_TERMINALS or kind in _TURN_TERMINALS:
+        kinds = _WAIT_TO_RESOLUTION.keys()
+    elif kind in _RESOLUTION_TO_WAIT:
+        kinds = (_RESOLUTION_TO_WAIT[kind],)
+    else:
+        return
+    for wait_kind in kinds:
+        if request:
+            db.execute("INSERT INTO hook_waits (run,turn,kind,request,keys,resolved) VALUES(?,?,?,?,?,1) "
+                       "ON CONFLICT(run,turn,kind,request) DO UPDATE SET resolved=1",
+                       (run, turn, wait_kind, request, "[]"))
+        else:
+            db.execute("DELETE FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=''",
+                       (run, turn, wait_kind))
+
+
+def waiting_state(db, run, turn):
+    kinds = {row[1] for row in read_waits(db, run, turn)}
+    if "approval.requested" in kinds:
+        return "approval_requested"
+    if "reply.requested" in kinds:
+        return "awaiting_reply"
+    return None
+
+
+def requested_hints(db, events):
+    hints = {}
+    for event in events:
+        kind = event["event_type"]
+        if kind not in _WAIT_TO_RESOLUTION:
+            continue
+        payload = event["payload"]
+        row = db.execute("SELECT keys,tool FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=?",
+                         (payload["run_id"], payload["turn_id"], kind, payload["request_id"] or "")).fetchone()
+        if row is not None:
+            hints[event["event_id"]] = {"keys": json.loads(row[0]), "tool": row[1]}
+    return hints
+
+
+def validate_hints(hints, request):
+    if not isinstance(hints, dict) or set(hints) != {"keys", "tool"}:
+        raise ValueError("Invalid hook wait correlation metadata.")
+    keys, tool = hints["keys"], hints["tool"]
+    if (not isinstance(keys, list) or len(keys) > 4 or (bool(keys) and keys[0] != request)
+            or any(not _is_alias(key, "request-") for key in keys)
+            or (tool is not None and not _is_alias(tool, "tool-"))):
+        raise ValueError("Invalid hook wait correlation key.")
+    return WaitContext(tuple(keys), tool)
+
+
+def _is_alias(value, prefix):
+    return (isinstance(value, str) and value.startswith(prefix)
+            and _HASH_ID.fullmatch(value[len(prefix):]) is not None)
+
+
+def persist_hook_events(queue, event, context, previous_state):
+    settlements, turn, request = hook_settlements(queue.db, event, context, previous_state)
+    payload = event["payload"]
+    if (turn, request) != (payload["turn_id"], payload["request_id"]):
+        event = {**event, "payload": {**payload, "turn_id": turn, "request_id": request}}
+    if not settlements:
+        if not queue._insert(event):
+            return None
+        update_wait(queue.db, event, context)
+        return event
+    queue.db.execute("SAVEPOINT hook_settlement")
+    for kind, turn, key in settlements:
+        clean = {k: v for k, v in payload.items() if k not in ("error_code", "failure_reason")}
+        extra = queue._make_envelope(kind, dict(clean, turn_id=turn, request_id=key))
+        extra["observed_at"] = event["observed_at"]
+        if not queue._insert(extra):
+            break
+        update_wait(queue.db, extra)
+    else:
+        queue.seq += 1
+        event["seq"] = queue.seq
+        if queue._insert(event):
+            update_wait(queue.db, event, context)
+            queue.db.execute("RELEASE hook_settlement")
+            return event
+        if event["event_type"] in ("tool.started", "tool.finished", "tool.failed"):
+            # The exact settlement takes precedence over tool telemetry when the queue is full.
+            queue.db.execute("RELEASE hook_settlement")
+            return extra
+    queue.db.execute("ROLLBACK TO hook_settlement")
+    queue.db.execute("RELEASE hook_settlement")
+    queue._count("rejected_hook_settlement")
+    return None
+

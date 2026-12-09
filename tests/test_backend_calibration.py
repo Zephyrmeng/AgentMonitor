@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from collector.adapters import antigravity_hook, claude_hook, codex_hook
 from collector.outbox import Outbox
-from collector.redactor import Redactor
+from collector.redactor import Redactor, alias
 from shared.protocol import Reducer, validate_event
 from test_reducer import NOW, WIRE, events, state, step
 
@@ -159,12 +159,12 @@ def test_codex_calibration_session_start_subagents_review_only_and_wait_resoluti
         )
         ev_perm1 = codex_hook.observe(
             {"hook_event_name": "PermissionRequest", "session_id": "s-wait", "turn_id": "t1",
-             "tool_name": "Bash", "tool_use_id": "ignored-by-spec"},
+             "tool_name": "Bash", "tool_use_id": "call-bash"},
             "codex_cli", redactor, q,
         )
-        assert ev_perm1["payload"]["request_id"] is None
+        assert ev_perm1["payload"]["request_id"] == alias("request", "call-bash")
         codex_hook.observe(
-            {"hook_event_name": "PostToolUse", "session_id": "s-wait", "turn_id": "t1", "tool_name": "Bash"},
+            {"hook_event_name": "PostToolUse", "session_id": "s-wait", "turn_id": "t1", "tool_name": "Bash", "tool_use_id": "call-bash"},
             "codex_cli", redactor, q,
         )
         codex_hook.observe(
@@ -172,7 +172,7 @@ def test_codex_calibration_session_start_subagents_review_only_and_wait_resoluti
             "codex_cli", redactor, q,
         )
         codex_hook.observe(
-            {"hook_event_name": "PreToolUse", "session_id": "s-wait", "turn_id": "t1", "tool_name": "read_file"},
+            {"hook_event_name": "PreToolUse", "session_id": "s-wait", "turn_id": "t1", "tool_name": "apply_patch"},
             "codex_cli", redactor, q,
         )
         batch, _ = q.peek_batch(32)
@@ -267,10 +267,10 @@ def test_claude_calibration_failures_subagents_ghost_filter_prompt_id_and_wait_r
         )
         ev_perm = claude_hook.observe(
             {"hook_event_name": "PermissionRequest", "session_id": "cc-w", "prompt_id": "p-1",
-             "tool_name": "Bash", "tool_use_id": "should-not-use"},
+             "tool_name": "Bash", "tool_use_id": "tu-b1"},
             redactor, q,
         )
-        assert ev_perm["payload"]["request_id"] is None
+        assert ev_perm["payload"]["request_id"] == alias("request", "tu-b1")
         assert claude_hook.observe(
             {"hook_event_name": "Notification", "session_id": "cc-w", "prompt_id": "p-1",
              "notification_type": "permission_prompt"},

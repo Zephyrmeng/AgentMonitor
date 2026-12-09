@@ -105,22 +105,39 @@ def clean_legacy_antigravity_global_hooks(
     grp = doc.get("agent_monitor_desktop")
     if not isinstance(grp, dict):
         return False
-    has_ours = False
-    for key, val in grp.items():
-        if key == "enabled" or not isinstance(val, list):
+    updated_group = dict(grp)
+    changed = False
+    for event, items in grp.items():
+        if event == "enabled" or not isinstance(items, list):
             continue
-        for item in val:
-            if not isinstance(item, dict):
+        retained = []
+        for item in items:
+            if isinstance(item, dict) and is_agent_monitor_command(item.get("command")):
+                changed = True
                 continue
-            if is_agent_monitor_command(item.get("command")):
-                has_ours = True
-            for sub in item.get("hooks") or ():
-                if isinstance(sub, dict) and is_agent_monitor_command(sub.get("command")):
-                    has_ours = True
-    if not has_ours:
+            handlers = item.get("hooks") if isinstance(item, dict) else None
+            if isinstance(handlers, list):
+                kept = [handler for handler in handlers if not (
+                    isinstance(handler, dict) and is_agent_monitor_command(handler.get("command")))]
+                if kept != handlers:
+                    changed = True
+                    if not kept and item.keys() <= {"matcher", "hooks"}:
+                        continue
+                    item = {**item, "hooks": kept}
+            retained.append(item)
+        if retained != items:
+            if retained:
+                updated_group[event] = retained
+            else:
+                updated_group.pop(event)
+    if not changed:
         return False
     mirror_private_backup(data_dir, "antigravity", target, raw)
-    updated = {k: v for k, v in doc.items() if k != "agent_monitor_desktop"}
+    updated = dict(doc)
+    if updated_group.keys() - {"enabled"}:
+        updated["agent_monitor_desktop"] = updated_group
+    else:
+        updated.pop("agent_monitor_desktop")
     atomic_write(target, json_bytes(updated))
     return True
 
@@ -148,6 +165,24 @@ def _group_has_agent_monitor_hook(group: object) -> bool:
     )
 
 
+def _owns_plugin_file(path: Path, raw: bytes | None, record: dict) -> bool:
+    if raw is None:
+        return False
+    if path.name == "hooks.json":
+        return digest(raw) == record.get("hooks_digest")
+    if record.get("plugin_path") != str(path):
+        return False
+    if record.get("plugin_digest") is not None:
+        return digest(raw) == record["plugin_digest"]
+    try:
+        doc = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return False
+    return (isinstance(doc, dict) and doc.keys() == {"name", "version", "description"}
+            and doc["name"] == AGY_PLUGIN_ID
+            and doc["description"] == "Agent Monitor observation hooks for Antigravity")
+
+
 def apply_antigravity_native_plugin(
     mgr,
     action: str,
@@ -163,6 +198,45 @@ def apply_antigravity_native_plugin(
     hooks_json = plug_dir / "hooks.json"
     global_hooks = antigravity_config_base(mgr.home, mgr.env).resolve() / "hooks.json"
     legacy_default_hooks = (mgr.home / ".gemini" / "config").resolve() / "hooks.json"
+
+    owned = (
+        isinstance(record, dict)
+        and record.get("mode") == "native_plugin"
+        and record.get("path") == str(hooks_json)
+        and isinstance(record.get("registered_at"), str)
+    )
+    if action == "disable":
+        if owned and (plug_dir.is_symlink() or plug_dir.parent.is_symlink()):
+            raise HookConflict("Antigravity plugin directory cannot be a symbolic link.")
+        if owned:
+            for path in (hooks_json, plug_json):
+                if plain_file(path):
+                    raw = read_raw_file(path)
+                    if _owns_plugin_file(path, raw, record):
+                        mirror_private_backup(mgr.data_dir, agent, path, raw)
+                        path.unlink(missing_ok=True)
+            try:
+                plug_dir.rmdir()
+            except OSError:
+                pass
+        clean_legacy_antigravity_global_hooks(global_hooks, mgr.state_file, mgr.data_dir)
+        mgr._write_manifest_only(journal, agent, None)
+        set_agent_opt_out(mgr.data_dir, agent, True)
+        res = mgr._inactive(agent, mgr._installed(agent))
+        res["config_path"] = str(hooks_json)
+        return res
+
+    if record is not None and not owned:
+        # Either corrupt record or legacy global hooks.json record being upgraded on enable/repair
+        is_legacy_global = isinstance(record, dict) and record.get("path") in {str(global_hooks), str(legacy_default_hooks)}
+        if not is_legacy_global:
+            if action in ("check", "enable"):
+                return mgr._status(
+                    agent, installed, "error",
+                    "Hook ownership metadata is corrupt.",
+                    "Choose Repair to rebuild Antigravity plugin hooks, or Disable to remove them.",
+                    owned=True, repair=True,
+                )
 
     # Check global hooks.json only for duplicate manual `agent_monitor` group conflict (read-only)
     try:
@@ -183,43 +257,6 @@ def apply_antigravity_native_plugin(
     desired_hooks_doc = {"agent_monitor_desktop": desired["agent_monitor_desktop"]}
     desired_hooks_bytes = json_bytes(desired_hooks_doc)
     desired_plug_bytes = _plugin_manifest_bytes()
-
-    owned = (
-        isinstance(record, dict)
-        and record.get("mode") == "native_plugin"
-        and record.get("path") == str(hooks_json)
-        and isinstance(record.get("registered_at"), str)
-    )
-    if record is not None and not owned:
-        # Either corrupt record or legacy global hooks.json record being upgraded on enable/repair
-        is_legacy_global = isinstance(record, dict) and record.get("path") in {str(global_hooks), str(legacy_default_hooks)}
-        if not is_legacy_global:
-            if action in ("check", "enable"):
-                return mgr._status(
-                    agent, installed, "error",
-                    "Hook ownership metadata is corrupt.",
-                    "Choose Repair to rebuild Antigravity plugin hooks, or Disable to remove them.",
-                    owned=True, repair=True,
-                )
-
-    if action == "disable":
-        if plug_dir.is_symlink():
-            raise HookConflict("Antigravity plugin directory cannot be a symbolic link.")
-        for f in (hooks_json, plug_json):
-            if f.exists() and plain_file(f):
-                mirror_private_backup(mgr.data_dir, agent, f, read_raw_file(f))
-                f.unlink(missing_ok=True)
-        try:
-            if plug_dir.is_dir() and not any(plug_dir.iterdir()):
-                plug_dir.rmdir()
-        except OSError:
-            pass
-        clean_legacy_antigravity_global_hooks(global_hooks, mgr.state_file, mgr.data_dir)
-        mgr._write_manifest_only(journal, agent, None)
-        set_agent_opt_out(mgr.data_dir, agent, True)
-        res = mgr._inactive(agent, mgr._installed(agent))
-        res["config_path"] = str(hooks_json)
-        return res
 
     if not installed and not owned:
         res = mgr._inactive(agent, False)
@@ -270,6 +307,7 @@ def apply_antigravity_native_plugin(
             "command": command,
             "digest": digest(command.encode()),
             "hooks_digest": digest(desired_hooks_bytes),
+            "plugin_digest": digest(desired_plug_bytes),
             "registered_at": datetime.now(timezone.utc).isoformat(),
         }
         mgr._write_manifest_only(journal, agent, new_rec)

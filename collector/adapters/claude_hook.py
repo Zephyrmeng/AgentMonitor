@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import re
 
+from collector._hook_waits import observe_with_waits
 from collector.activity import ACTIVITY_KINDS, sanitize_activity_detail
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
 from shared.protocol.telemetry import classify_failure_reason
@@ -17,6 +18,8 @@ _HOOK_EVENT_MAP = {
     "PostToolUse": "tool.finished",
     "PostToolUseFailure": "tool.failed",
     "PermissionRequest": "approval.requested",
+    "ApprovalResolved": "approval.resolved",
+    "PermissionResolved": "approval.resolved",
     "PermissionDenied": "tool.failed",
     "Elicitation": "reply.requested",
     "ElicitationResult": "reply.received",
@@ -250,39 +253,21 @@ def observe(record, redactor, queue, *, activity_classifier=None, title_lookup=N
             status_code=record.get("status_code"),
         )
 
-    # Clear unkeyed PermissionRequest / permission_prompt wait once execution resumes.
-    is_progress = (
-        name in ("PostToolUse", "PostToolUseFailure", "PermissionDenied")
-        or (name == "PreToolUse" and kind == "tool.started" and isinstance(tool_name, str) and bool(tool_name.strip()))
-    )
-    if is_progress and _pending_hook_state(queue, identity["run_id"], turn_alias) == "approval_requested":
-        queue.observe_hook(dict(identity), "approval.resolved", turn=turn_alias, request=None, **extra)
-
-    request = record.get("request_id")
-    if name in ("Elicitation", "ElicitationResult") and not request:
-        request = record.get("elicitation_id")
-    elif name == "PreToolUse" and kind in ("reply.requested", "approval.requested") and not request:
-        request = record.get("tool_use_id")
-
-    # Resolve AskUserQuestion / ExitPlanMode waits on their paired PostToolUse / PostToolUseFailure.
+    tool_finished = name in ("PostToolUse", "PostToolUseFailure", "PermissionDenied")
+    tool_started = name == "PreToolUse" and kind == "tool.started" and isinstance(tool_name, str) and bool(tool_name.strip())
+    settle = ["approval.resolved"] if tool_finished or tool_started else []
     if name in ("PostToolUse", "PostToolUseFailure") and tool_name in _WAIT_RESOLVES:
-        resolve_kind = _WAIT_RESOLVES[tool_name]
-        wait_req = request or record.get("tool_use_id")
-        wait_req_alias = alias("request", wait_req) if isinstance(wait_req, str) and wait_req else None
-        if name == "PostToolUse" and error is None:
-            kind = resolve_kind
-            request = wait_req
-        else:
-            queue.observe_hook(dict(identity), resolve_kind, turn=turn_alias, request=wait_req_alias, **extra)
+        resolution = _WAIT_RESOLVES[tool_name]
+        if error is None:
+            kind = resolution
+            if resolution in settle:
+                settle.remove(resolution)
+        elif resolution not in settle:
+            settle.append(resolution)
 
     _apply_activity(identity, record, name, kind, activity_classifier)
-    request_alias = alias("request", request) if isinstance(request, str) and request else None
-    return queue.observe_hook(
-        identity,
-        kind,
-        turn=turn_alias,
-        request=request_alias,
-        error=error,
-        new_turn=name == "UserPromptSubmit",
-        **call_extra,
+    return observe_with_waits(
+        queue, identity, kind, record, turn=turn_alias, error=error,
+        settle=tuple(settle), unkeyed_progress=tool_finished or tool_started,
+        new_turn=name == "UserPromptSubmit", **call_extra,
     )

@@ -20,6 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from collector.redactor import alias
+
 from desktop_runtime._agent_hooks import codex_trust_hash, expected_groups, hook_command
 from desktop_runtime._agent_hooks_extended import (
     normalize_codex_handler_for_hash,
@@ -359,7 +361,7 @@ def test_raw_hook_and_event_settlement_withdraw_cards(tmp_path, monkeypatch):
 
     async def exercise():
         for event in ("PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd"):
-            record = _record(event=event, session=f"sess-{event}")
+            record = {**_record(event=event, session=f"sess-{event}"), "tool_use_id": "tool-local"}
             action = build_hook_pending_action(record, "codebuddy")
             assert action is not None and gate.admit_and_register(action)["admitted"] is True
             waiter = asyncio.create_task(gate.wait_for_decision(action["action_id"], timeout_seconds=10))
@@ -374,10 +376,12 @@ def test_raw_hook_and_event_settlement_withdraw_cards(tmp_path, monkeypatch):
 
     asyncio.run(exercise())
     for event_type in ("tool.finished", "turn.ended", "reply.received"):
-        action = build_hook_pending_action(_record(session=f"evt-{event_type}"), "codebuddy")
+        record = {**_record(session=f"evt-{event_type}"), "tool_use_id": "wire-tool"}
+        action = build_hook_pending_action(record, "codebuddy")
         assert gate.admit_and_register(action)["admitted"] is True
         removed = core_observe_local_resolution(
-            core, [{"event_type": event_type, "payload": {"run_id": action["run_id"]}}])
+            core, [{"event_type": event_type, "payload": {"run_id": action["run_id"],
+                  "request_id": alias("request", action["request_id"])}}])
         assert action["action_id"] in removed
         assert gate.project_state_for_device("control")["pending_actions"] == []
 
@@ -525,9 +529,11 @@ def test_current_launch_claims_decision_between_wait_and_renew(tmp_path, bridge,
             if step == "resolve":
                 return 200, {}
             binding = {k: body[k] for k in ("control_epoch", "admission_id")}
-            assert binding == bindings[0] and (bridge == "python" or body.get("bind") is True)
+            assert binding == bindings[0] and (step == "confirm" or bridge == "python" or body.get("bind") is True)
             aid = body["action_id"]
-            if step == "renew":
+            if step == "confirm":
+                ack = {"confirmed": gate.confirm_delivery(aid, body["command_id"], **binding)}
+            elif step == "renew":
                 ack = gate.renew_action(aid, **binding)
                 assert ack == {"renewed": True, "decided": True, "action_id": aid}
             else:
@@ -548,7 +554,10 @@ def test_current_launch_claims_decision_between_wait_and_renew(tmp_path, bridge,
             state.write_text(json.dumps({"core_pid": os.getpid(), "launch_id": "previous"}))
         if bridge == "python":
             outcome = run_permission_hook_bridge(_record(), "claude", route_path=route, segment_seconds=0.05,
-                                                 renew_interval_seconds=0.05, max_wait_seconds=2)
+                                                 renew_interval_seconds=0.05, max_wait_seconds=2,
+                                                 delivery_receipts=(receipts := []))
+            for confirm in receipts:
+                confirm()
             assert outcome == (ALLOW if fault == "none" else {})
         else:
             scenario = """
@@ -566,7 +575,9 @@ out(result);
         expected = {"none": ["admit", "wait", "renew", "wait"], "missing-state": [], "stale-state": [],
                     "stale-admit": ["admit"], "stale-wait": ["admit", "wait"],
                     "stale-renew": ["admit", "wait", "renew"]}
-        assert [step for step in paths if step != "resolve"] == expected[fault]
+        assert [step for step in paths if step != "resolve"] == expected[fault] + (["confirm"] if fault == "none" else [])
+        if fault == "none":
+            assert gate.get_command("cmd")["delivered"] == "confirmed"
     finally:
         server.close()
 

@@ -181,7 +181,7 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
                                route_path: Path | None = None, max_wait_seconds: float = 115.0,
                                segment_seconds: float = 20.0, renew_interval_seconds: float = 25.0,
                                redactor=None, http_post=None, getppid=None, monotonic=None,
-                               install_signals: bool = True) -> dict:
+                               install_signals: bool = True, delivery_receipts=None) -> dict:
     """Admit a pending approval, wait in bounded segments, and fail closed on any doubt."""
     handlers_installed, previous_handlers = [], {}
     try:
@@ -280,7 +280,12 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
                     return {}
                 result = outcome.get("outcome")
                 if result == "decided":
-                    return build_permission_hook_output(outcome)
+                    output = build_permission_hook_output(outcome)
+                    command_id = outcome.get("command_id")
+                    if output and delivery_receipts is not None and isinstance(command_id, str):
+                        delivery_receipts.append(lambda: call(
+                            "/ipc/v2/hook-gate/confirm", {**binding, "command_id": command_id}, **_RESOLVE_KW))
+                    return output
                 if result == "handback" and outcome.get("reason") == "timeout":
                     continue
                 return {}
