@@ -28,6 +28,7 @@ internal class SyncCoordinator(
     private val mergeTimeline: (List<TimelineEntry>) -> Unit,
     private val markFirstAlert: (String) -> Boolean,
     private val now: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.MICROS) },
+    private val invalidateCache: () -> Unit = {},
 ) {
     // Last continuously covered cursor, shared by all attempts on this baseline.
     var historyCursor: Long? = null
@@ -59,6 +60,7 @@ internal class SyncCoordinator(
     }
 
     fun requestReset(reason: String): Nothing {
+        invalidateCache()
         resetPending = true
         begin()
         record(reason)
@@ -79,6 +81,8 @@ internal class SyncCoordinator(
                 requestReset("HTTP 等版本基线内容冲突，重新核实快照")
             }
         }
+        // Confirming receipt of identical contents leaves a pending disk timeline valid.
+        if (changed || resetPending || snapshot.snapshotVersion != previous?.snapshotVersion) invalidateCache()
         val result = when {
             changed -> store.replaceAuthoritySnapshot(snapshot, now())
             resetPending -> store.resetBaseline(snapshot, now())
@@ -188,6 +192,7 @@ internal class SyncCoordinator(
                 }
                 require(frame.cursorSeq == replayCursor && replayEnd == frame.cursorSeq && historyCursor == frame.cursorSeq)
                 if (frame.snapshot.snapshotVersion > current.snapshotVersion) {
+                    invalidateCache()
                     require(store.installValidated(frame.snapshot, now()) == MergeOutcome.ACCEPTED) { "Invalid handoff snapshot" }
                 } else {
                     store.confirmReceipt(frame.snapshot, now())
@@ -210,6 +215,7 @@ internal class SyncCoordinator(
 
     private fun installLive(snapshot: MonitorSnapshot): Boolean {
         require(connected && !resetPending)
+        if (snapshot.snapshotVersion > requireNotNull(store.current.value).snapshot.snapshotVersion) invalidateCache()
         return when (store.installValidated(snapshot, now())) {
             MergeOutcome.ACCEPTED -> true
             MergeOutcome.REJECTED_STALE_VERSION -> false
