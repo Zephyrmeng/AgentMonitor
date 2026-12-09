@@ -13,6 +13,7 @@ from collector.sender import http_transport
 from platform_adapters import network
 from platform_adapters.atomic_fs import atomic_write
 from platform_adapters.locks import ProcessLock
+from platform_adapters.paths import checked_data_dir
 from platform_adapters.secrets import SecretStore
 
 from ._agent_hooks import json_bytes
@@ -40,7 +41,7 @@ from .profiles import Profile, ProfileController, _read_json, delivery_lock, pro
 class DesktopCore:
     def __init__(self, data_dir, *, helper_executable=None, secret_store=None, autostart=None, login_executable=None,
                  home_dir=None, env=None, lan_host=None, lan_port=8765, advertise=True, remote_transport=http_transport):
-        self.data_dir = Path(data_dir).resolve()
+        self.data_dir = checked_data_dir(data_dir)
         self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.runtime_path = self.data_dir / "ipc-runtime.json"
         self.settings_path = self.data_dir / "desktop-settings.json"
@@ -230,7 +231,7 @@ class DesktopCore:
         try:
             self.cancel_offer()
         finally:
-            if self.control_gate is not None: self.control_gate.handback_all("monitoring_stopped")
+            if self.control_gate is not None: self.control_gate.handback_all("monitoring_stopped", clear_grace=True)
             await self.lan.stop()
         self.last_error = None
         return {"monitoring": False}

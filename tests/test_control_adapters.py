@@ -82,7 +82,7 @@ class _Stub:
         with self.lock:
             if name == "renew":
                 self.renews.append(body)
-                return 200, {"renewed": True}
+                return 200, {"renewed": True, "launch_id": "test-launch"}
             if name == "resolve":
                 self.resolves.append(body)
         if name == "resolve":
@@ -138,6 +138,8 @@ def _write_route(root, port, token="hook-secret", *, control=True, mode=0o600):
     route = write_route_config(root, ipc_port=port, ipc_bearer=token,
                                state_path=root / "runtime-state.json", version="test",
                                control_enabled=control, launch_id="test-launch")
+    (root / "runtime-state.json").write_text(json.dumps({"core_pid": os.getpid(), "launch_id": "test-launch"}))
+    (root / "runtime-state.json").chmod(0o600)
     if mode != 0o600 and os.name == "posix":
         os.chmod(route, mode)
     return route
@@ -254,7 +256,7 @@ def test_handback_segments_renew_and_max_wait_resolve(tmp_path):
             return 200, {**BINDING, "admitted": True, "action_id": payload["action"]["action_id"]}
         if name == "renew":
             renews.append(clock[0])
-            return 200, {"renewed": True}
+            return 200, {"renewed": True, "launch_id": "test-launch"}
         if name == "resolve":
             resolves.append(payload["reason"])
             return 200, {"resolved": []}
@@ -283,7 +285,7 @@ def test_handback_segments_renew_and_max_wait_resolve(tmp_path):
             if name == "admit":
                 return 200, {**BINDING, "admitted": True, "action_id": payload["action"]["action_id"]}
             if name == "renew":
-                return 200, {"renewed": True}
+                return 200, {"renewed": True, "launch_id": "test-launch"}
             if name == "resolve":
                 _r.append(payload["reason"])
                 return 200, {"resolved": []}
@@ -498,3 +500,142 @@ def test_core_toggle_control_syncs_owned_claude_and_codebuddy_permission_timeout
     assert agents.check("claude")["status"] == "connected_idle"
     assert agents.check("codebuddy")["status"] == "connected_idle"
     assert (home / ".codex" / "hooks.json").read_bytes() == codex_before
+
+
+@pytest.mark.parametrize("bridge", ["python", "dsh"])
+@pytest.mark.parametrize("fault", ["none", "missing-state", "stale-state", "stale-admit", "stale-renew", "stale-wait"])
+def test_current_launch_claims_decision_between_wait_and_renew(tmp_path, bridge, fault):
+    from test_v12_dsh_m1 import _GateServer, _run_driver
+
+    gate = ApprovalGate(tmp_path / "gate", enabled=True)
+    gate.register_client("ws", "phone", "control")
+    paths, actions, bindings = [], [], []
+
+    def respond(path, body, _index):
+        if path == "/ipc/v1/hooks/raw":
+            return 200, {"accepted": 1}
+        step = path.rsplit("/", 1)[-1]
+        paths.append(step)
+        if step == "admit":
+            action = body["action"]
+            ack = gate.admit_and_register(action, bind=body["bind"])
+            actions.append(action)
+            bindings.append({k: ack[k] for k in ("control_epoch", "admission_id")})
+        else:
+            if step == "resolve":
+                return 200, {}
+            binding = {k: body[k] for k in ("control_epoch", "admission_id")}
+            assert binding == bindings[0] and (bridge == "python" or body.get("bind") is True)
+            aid = body["action_id"]
+            if step == "renew":
+                ack = gate.renew_action(aid, **binding)
+                assert ack == {"renewed": True, "decided": True, "action_id": aid}
+            else:
+                ack = asyncio.run(gate.wait_for_decision(aid, body["timeout_seconds"], **binding))
+                if ack.get("reason") == "timeout":
+                    gate.submit_command(dict(kind="approve", command_id="cmd", action_id=aid,
+                                             expected_created_at=actions[0]["created_at"]),
+                                        phone_id="phone", device_scope="control")
+        return 200, {**ack, "launch_id": "previous" if fault == f"stale-{step}" else "test-launch"}
+
+    server = _GateServer(respond)
+    try:
+        route = _write_route(tmp_path, server.port)
+        state = tmp_path / "runtime-state.json"
+        if fault == "missing-state":
+            state.unlink()
+        if fault == "stale-state":
+            state.write_text(json.dumps({"core_pid": os.getpid(), "launch_id": "previous"}))
+        if bridge == "python":
+            outcome = run_permission_hook_bridge(_record(), "claude", route_path=route, segment_seconds=0.05,
+                                                 renew_interval_seconds=0.05, max_wait_seconds=2)
+            assert outcome == (ALLOW if fault == "none" else {})
+        else:
+            scenario = """
+const { ctx, listeners } = makeCtx();
+mod.apply(ctx, { routePath, waitSegmentSeconds: 0.05, renewIntervalSeconds: 0.05 });
+const result = await listeners.get("approval/request")[0]({ sessionId: "session", toolName: "Read" },
+  delayedNext({}, { source: "local" }, 500));
+await flush();
+out(result);
+"""
+            result = _run_driver(tmp_path, scenario, route, tmp_path / "missing")
+            assert result["source"] == ("remote" if fault == "none" else "local")
+            if fault == "none":
+                assert result["decision"] == "allow"
+        expected = {"none": ["admit", "wait", "renew", "wait"], "missing-state": [], "stale-state": [],
+                    "stale-admit": ["admit"], "stale-wait": ["admit", "wait"],
+                    "stale-renew": ["admit", "wait", "renew"]}
+        assert [step for step in paths if step != "resolve"] == expected[fault]
+    finally:
+        server.close()
+
+
+def test_dsh_simultaneous_requests_without_ids_bind_independently(tmp_path):
+    from test_v12_dsh_m1 import _GateServer, _run_driver
+    from desktop_runtime._core_control_ops import core_observe_raw_hook_settlement
+
+    gate = ApprovalGate(tmp_path / "gate", enabled=True)
+    gate.register_client("ws", "phone", "control")
+
+    def respond(path, body, _index):
+        if path.endswith("/admit"):
+            return 200, gate.admit_and_register(body["action"], bind=body["bind"])
+        if path.endswith("/wait"):
+            return "block"
+        if path.endswith("/resolve"):
+            fields = {k: body[k] for k in ("action_id", "request_id", "run_id", "control_epoch", "admission_id")}
+            return 200, {"resolved": gate.resolve_locally(**fields, from_hook=True)}
+        return 200, {}
+
+    server = _GateServer(respond)
+    try:
+        route = _write_route(tmp_path, server.port)
+        scenario = """
+const {ctx, listeners} = makeCtx();
+mod.apply(ctx, {routePath});
+const approval = listeners.get("approval/request")[0];
+const req = {sessionId: "same", toolName: "Read"};
+const jobs = [approval(req, delayedNext({}, "local", 180)), approval(req, delayedNext({}, "local", 280))];
+out(await Promise.all(jobs)); await flush();
+"""
+        assert _run_driver(tmp_path, scenario, route, tmp_path / "missing") == ["local", "local"]
+        actions = [body["action"] for body in server.bodies("/ipc/v2/hook-gate/admit")]
+        assert len(actions) == 2 and actions[0]["action_id"] != actions[1]["action_id"]
+        assert all(a["request_id"].startswith("req-") and len(a["request_id"]) == 36 for a in actions)
+        assert not gate.project_state_for_device("control")["pending_actions"]
+        # Old plugins submit all three selectors without a binding. Their raw
+        # settlement event also travels through the V1 outbox after resolution.
+        for a in actions:
+            gate.admit_and_register(a)
+        first, second = actions
+        ids = {k: first[k] for k in ("action_id", "run_id", "request_id")}
+        assert gate.resolve_locally(**ids, from_hook=True) == [first["action_id"]]
+        record = dict(hook_event_name="PostToolUse", session_id="same", request_id=first["request_id"])
+        event = {"event_type": "tool.finished", "payload": {"source": "deepseek_harness", "run_id": first["run_id"]}}
+        assert core_observe_raw_hook_settlement(SimpleNamespace(control_gate=gate), "dsh", record, [event]) == []
+        assert [a["action_id"] for a in gate.project_state_for_device("control")["pending_actions"]] == [second["action_id"]]
+        rebound = gate.admit_and_register(first, bind=True)
+        assert rebound["admitted"]
+        assert core_observe_raw_hook_settlement(SimpleNamespace(control_gate=gate), "dsh", record, [event]) == []
+        assert gate.renew_action(first["action_id"], control_epoch=rebound["control_epoch"],
+                                 admission_id=rebound["admission_id"])["renewed"]
+        assert gate.resolve_locally(action_id=first["action_id"]) == [first["action_id"]]
+        assert gate.resolve_locally(run_id=first["run_id"], request_id=first["request_id"]) == []
+        assert gate.resolve_locally(run_id=second["run_id"], request_id=second["request_id"]) == [second["action_id"]]
+    finally:
+        server.close()
+
+
+def test_dsh_run_id_matches_python_fixed_vectors():
+    from collector.redactor import alias
+
+    vectors = {"session-42": "run-6a651e4fdf0e83fed920f17f94b17925",
+               "中文会话🌊": "run-dd9e0f927c619789da7946a90b12f0e7",
+               'a,"\\\t\x7fz': "run-dce02708819c098ad56bfdf962a55d0f"}
+    code = """import {aliasId} from './collector/dsh_plugin/index.mjs';
+const ids = JSON.parse(process.argv[1]);
+console.log(JSON.stringify(ids.map(sid => aliasId("run", "deepseek_harness", sid))));"""
+    result = subprocess.run(["node", "--input-type=module", "-e", code, json.dumps(list(vectors))],
+                            cwd=ROOT, text=True, check=True, capture_output=True)
+    assert json.loads(result.stdout) == list(vectors.values()) == [alias("run", "deepseek_harness", s) for s in vectors]

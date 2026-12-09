@@ -40,22 +40,19 @@ def test_dsh_official_provider_owns_its_own_token(tmp_path):
     }
 
 
-def test_pending_audit_omits_bodies_and_screens_full_title(tmp_path):
+def test_pending_audit_uses_only_structured_titles(tmp_path):
     log = ControlAuditLog(tmp_path)
     fields = dict(command_id="cmd-1", action_id="act-1", phone_id="phone-1", kind="reply",
                   scope="control", run_id="run-1", source="deepseek_harness")
     question = "Which private customer owns this internal project?"
     code = "const sensitiveFixtureValue = 17"
     title = "Review project changes " * 12
-    for label in (title, title + "amc_fixture-secret", code):
+    for label in (question, title, title + "amc_fixture-secret", code):
         audit_id = log.append_pending(**fields, title=label, summary=question, detail=code)
         persisted = json.loads(log.path.read_text(encoding="utf-8").splitlines()[-1])
         assert persisted == {**fields, "phase": "pending", "audit_id": audit_id,
                              "recorded_at": persisted["recorded_at"], "title": persisted["title"]}
-        if label == title:
-            assert persisted["title"].endswith("…") and len(persisted["title"]) <= 120
-        else:
-            assert persisted["title"] == "[REDACTED]"
+        assert persisted["title"] == "Question response"
     raw = log.path.read_text(encoding="utf-8")
     assert question not in raw and code not in raw and "amc_fixture" not in raw
 
@@ -68,7 +65,22 @@ def test_dsh_plugin_screens_question_fields_before_truncation(tmp_path):
               "hf_abcdefghijkl", "pypi-fixtureSecret123", "github_pat_fixtureSecret123",
               "Authorization: Basic Zml4dHVyZQ==", "Basic Zm9vOmJhcg==", "https://fixture:password@example.test"]
     header = base64.urlsafe_b64encode(b' {"alg":"fixture"}').rstrip(b"=").decode()
-    tokens.append(f"{header}.e30.c2ln")
+    tokens.extend([f"{header}.e30.c2ln", "Basic\ufeffZm9vOmJhcg==", "github_\x85pat_fixtureSecret123"])
+    from desktop_runtime.control_gate import ApprovalGate
+    from shared.protocol.control import utc_now_iso
+    import time
+    gate = ApprovalGate(tmp_path / "desktop", enabled=True)
+    for i, token in enumerate(tokens):
+        action = dict(action_id=f"action-{i}", run_id="run", source="deepseek_harness", action_kind="question",
+                      title=token, summary=token, detail=token, options=[token, "Basic settings"],
+                      created_at=utc_now_iso(), expires_at=utc_now_iso(time.time() + 60))
+        assert gate.admit_and_register(action, has_online_client=True)["admitted"]
+    for item in gate.project_state_for_device("control")["pending_actions"]:
+        assert item["title"] == "Pending action" and item["options"] == ["Basic settings"]
+        assert "detail" not in item and "summary" not in item
+    for field in ("action_id", "run_id", "request_id"):
+        with pytest.raises(ValueError, match="identifier"):
+            gate.admit_and_register({**action, field: "github_pat_fixtureSecret123"}, has_online_client=True)
     question = "Private question text used as a fallback"
     scenario = """
 const { ctx, listeners } = makeCtx();
@@ -240,3 +252,36 @@ def test_dsh_symlink_home_cannot_authorize_env_key(tmp_path):
     link.symlink_to(actual, target_is_directory=True)
     assert probe_deepseek_online_quota(dsh_dir=link, env={"DEEPSEEK_API_KEY": "fixture-corp"},
                                        http_get=pytest.fail) is None
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_kimi_rejects_third_party_value_across_sources(tmp_path, monkeypatch, fallback):
+    if fallback:
+        monkeypatch.setattr(creds, "tomllib", None)
+    env = {"CUSTOM_QUOTA_KEY": "fixture-env-value"}
+    (tmp_path / "config.toml").write_text(
+        '[providers.other]\napi_key_env = "CUSTOM_QUOTA_KEY"\napi_key = "fixture-file-value"\n'
+        '[providers.kimi]\napi_key = "fixture-env-value"\n')
+    folder = tmp_path / "credentials"
+    folder.mkdir()
+    (folder / "kimi-code.json").write_text(json.dumps({"access_token": "fixture-file-value"}))
+    for key in ("KIMI_CODE_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"):
+        for forbidden in ("fixture-env-value", "fixture-file-value"):
+            assert creds.discover_kimi_credentials(
+                tmp_path, env={**env, key: forbidden}, override_api_key=forbidden) is None
+    (folder / "oauth.json").write_text(json.dumps({"access_token": "fixture-independent"}))
+    assert creds.discover_kimi_credentials(tmp_path, env=env)["token"] == "fixture-independent"
+
+
+@pytest.mark.parametrize("source", ["provider", "override", "oauth"])
+def test_fallback_kimi_with_installer_hook_tables(tmp_path, monkeypatch, source):
+    from desktop_runtime._agent_hooks_toml import format_kimi_hook_block
+
+    hooks = format_kimi_hook_block({"event": "Stop", "command": 'helper --file "a b"', "timeout": 2})
+    file_key = 'api_key = "fixture-provider"\n' if source == "provider" else ""
+    (tmp_path / "config.toml").write_text(hooks + '[providers.kimi]\n' + file_key + hooks)
+    (tmp_path / "credentials").mkdir()
+    (tmp_path / "credentials/oauth.json").write_text('{"access_token":"fixture-oauth"}')
+    monkeypatch.setattr(creds, "tomllib", None)
+    key = "fixture-override" if source == "override" else None
+    assert creds.discover_kimi_credentials(tmp_path, env={}, override_api_key=key)["token"] == f"fixture-{source}"

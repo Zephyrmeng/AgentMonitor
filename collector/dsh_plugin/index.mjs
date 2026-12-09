@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 
 export const name = "agent-monitor-observer";
 
@@ -42,7 +43,12 @@ function cleanText(value, maxLen) {
 function credentialSafeValue(value, maxLen) {
   return typeof value === "string" && !containsCredential(value) ? strVal(value, maxLen) : "";
 }
-function aliasId(kind, ...vals) { return `${kind}-${crypto.createHash("sha256").update(JSON.stringify([kind, ...vals])).digest("hex").slice(0, 32)}`; }
+export function aliasId(kind, ...vals) {
+  // Match Python json.dumps(..., ensure_ascii=True), including UTF-16 surrogate pairs.
+  const encoded = "[" + [kind, ...vals].map(value => JSON.stringify(value)
+    .replace(/[\x7f-\uffff]/g, ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"))).join(", ") + "]";
+  return `${kind}-${crypto.createHash("sha256").update(encoded).digest("hex").slice(0, 32)}`;
+}
 function cellVal(obj, key) { const c = obj?.[key] ?? obj?.rows?.[key]; return c && typeof c === "object" && "val" in c ? c.val : c; }
 function sanitizeToolInput(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -51,33 +57,42 @@ function sanitizeToolInput(raw) {
   return Object.keys(out).length ? out : undefined;
 }
 
-function readPrivateRoute(routePath, cache) {
-  if (!routePath) return null;
-  const uidOk = (st) => typeof process.getuid !== "function" || (st.uid === process.getuid() && (st.mode & 0o077) === 0);
-  let lst;
-  try { lst = fs.lstatSync(routePath); } catch { return null; }
-  if (!lst.isFile() || lst.isSymbolicLink() || lst.size <= 0 || lst.size > MAX_ROUTE_BYTES || !uidOk(lst)) return null;
-  if (cache.route && cache.path === routePath && cache.mtimeMs === lst.mtimeMs && cache.size === lst.size) return cache.route;
+function readPrivateJson(file, maxBytes) {
   let fd = -1;
   try {
-    fd = fs.openSync(routePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    if (!fs.lstatSync(file).isFile()) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size <= 0 || st.size > MAX_ROUTE_BYTES || !uidOk(st)) return null;
+    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
+    if (typeof process.getuid === "function" && (st.uid !== process.getuid() || (st.mode & 0o077))) return null;
     const buf = Buffer.alloc(st.size);
     const n = fs.readSync(fd, buf, 0, st.size, 0);
-    const doc = JSON.parse(buf.subarray(0, n).toString("utf8").replace(/^\uFEFF/, ""));
-    const port = doc?.ipc_port, bearer = doc?.ipc_bearer, controlEnabled = doc?.control_enabled === true;
-    if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof bearer !== "string" || !bearer) { cache.route = null; return null; }
-    return Object.assign(cache, { path: routePath, mtimeMs: st.mtimeMs, size: st.size, route: { port, bearer, controlEnabled } }).route;
+    return JSON.parse(buf.subarray(0, n).toString("utf8").replace(/^\uFEFF/, ""));
   } catch { return null; } finally { if (fd >= 0) { try { fs.closeSync(fd); } catch {} } }
+}
+
+function readPrivateRoute(routePath) {
+  const doc = readPrivateJson(routePath, MAX_ROUTE_BYTES);
+  const port = doc?.ipc_port, bearer = doc?.ipc_bearer;
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof bearer !== "string" || !bearer) return null;
+  return { port, bearer, controlEnabled: doc.control_enabled === true, pid: doc.pid,
+    launchId: doc.launch_id, statePath: doc.state_path || path.join(path.dirname(routePath), "runtime-state.json") };
+}
+
+function currentControlRoute(route) {
+  if (!route?.controlEnabled || typeof route.launchId !== "string" || !route.launchId.trim()
+      || !Number.isInteger(route.pid) || route.pid <= 0 || route.pid > 0x7fffffff) return false;
+  const state = readPrivateJson(route.statePath, 1024 * 1024);
+  if (state?.launch_id !== route.launchId || state.core_pid !== route.pid) return false;
+  try { process.kill(route.pid, 0); return true; } catch { return false; }
 }
 
 function buildPendingAction(kind, job) {
   try {
     if (!job?.sid) return null;
-    const now = Date.now(), ridRaw = strVal(job.rid, 128);
-    const label = kind === "approval" ? (job.tName || "approval") : (job.intentKind || "question");
-    const requestId = ID_RE.test(ridRaw) ? ridRaw : aliasId("req", SOURCE, job.sid, ridRaw || label);
+    const now = Date.now(), ridRaw = job.rid;
+    const validId = typeof ridRaw === "string" && ID_RE.test(ridRaw) && !containsCredential(ridRaw);
+    const requestId = validId ? ridRaw : `req-${crypto.randomBytes(16).toString("hex")}`;
     const action = {
       action_id: aliasId("act", SOURCE, job.sid, requestId), run_id: aliasId("run", SOURCE, job.sid), source: SOURCE,
       action_kind: kind, title: "", created_at: new Date(now).toISOString(), expires_at: new Date(now + TTL_MS).toISOString(),
@@ -112,8 +127,7 @@ function remoteDecision(kind, body, intentKind) {
 }
 
 export function apply(ctx, config = {}) {
-  const disposers = [], waterfallOffs = [], queue = [], activeRaces = new Set();
-  const routeCache = { path: "", mtimeMs: -1, size: -1, route: null };
+  const disposers = [], waterfallOffs = [], queue = [], activeRaces = new Set(), inflightSessions = new Set();
   let inflight = 0, disposed = false;
   const getRoutePath = () => strVal(config?.routePath, 1024) || strVal(process.env.AGENT_MONITOR_ROUTE_PATH, 1024);
   const waitSegmentSeconds = clampNum(config?.waitSegmentSeconds, 20, 0.05, 300);
@@ -121,16 +135,20 @@ export function apply(ctx, config = {}) {
 
   function drain() {
     while (!disposed && inflight < MAX_CONCURRENCY && queue.length > 0) {
-      const record = queue.shift(), route = readPrivateRoute(getRoutePath(), routeCache);
+      const idx = queue.findIndex((item) => !inflightSessions.has(item.session_id));
+      if (idx < 0) break;
+      const [record] = queue.splice(idx, 1), route = readPrivateRoute(getRoutePath());
       if (!route) continue;
       let body;
       try { body = Buffer.from(JSON.stringify({ source: SOURCE, record }), "utf8"); } catch { continue; }
       if (body.length > 60000) continue;
       inflight += 1;
+      inflightSessions.add(record.session_id);
       let settled = false, timer = null;
       const done = () => {
         if (settled) return;
         settled = true; if (timer) clearTimeout(timer);
+        inflightSessions.delete(record.session_id);
         inflight = Math.max(0, inflight - 1); drain();
       };
       try {
@@ -148,6 +166,7 @@ export function apply(ctx, config = {}) {
   }
 
   function postJson(route, path, payload, { signal = null, timeoutMs = ADMIT_TIMEOUT_MS } = {}) {
+    if (!currentControlRoute(route)) return Promise.resolve({ status: 0, body: null });
     return new Promise((resolve) => {
       let body, finished = false, timer = null, req = null;
       const finish = (result) => {
@@ -165,7 +184,7 @@ export function apply(ctx, config = {}) {
           let raw = "";
           res.setEncoding("utf8");
           res.on("data", (chunk) => { if (raw.length < MAX_REMOTE_BYTES) raw += chunk; });
-          res.on("end", () => { let doc = null; try { doc = JSON.parse(raw); } catch {} finish({ status: res.statusCode || 0, body: doc ?? null }); });
+          res.on("end", () => { let doc = null; try { doc = JSON.parse(raw); } catch {} finish({ status: res.statusCode || 0, body: doc?.launch_id === route.launchId ? doc : null }); });
           res.on("error", () => finish({ status: 0, body: null }));
           res.on("aborted", () => finish({ status: 0, body: null }));
         });
@@ -244,14 +263,20 @@ export function apply(ctx, config = {}) {
     return new Promise((resolve, reject) => {
       let settled = false, cleaned = false, hostAborted = false;
       const localAc = new AbortController(), remoteAc = new AbortController();
+      let binding = null, resolveReason = null, resolveSent = false;
       const ids = { action_id: action.action_id, run_id: action.run_id, request_id: action.request_id };
       const resolvedRecord = () => kind === "approval"
         ? { hook_event_name: "ApprovalResolved", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}) }
         : { hook_event_name: "ElicitationResult", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}) };
       const cleanup = () => { if (cleaned) return; cleaned = true; activeRaces.delete(race); try { origSig?.removeEventListener?.("abort", onHostAbort); } catch {} };
-      const race = { cancel: () => { cleanup(); try { localAc.abort("disposed"); } catch {} try { remoteAc.abort("disposed"); } catch {} } };
+      const race = { cancel: () => { notifyResolve("disposed"); cleanup(); try { localAc.abort("disposed"); } catch {} try { remoteAc.abort("disposed"); } catch {} } };
       activeRaces.add(race);
-      const notifyResolve = (reason) => { if (!disposed) void postJson(route, "/ipc/v2/hook-gate/resolve", { ...ids, reason }, { timeoutMs: RESOLVE_TIMEOUT_MS }); };
+      const notifyResolve = (reason) => {
+        resolveReason ??= reason;
+        if (!binding || resolveSent) return;
+        resolveSent = true;
+        void postJson(route, "/ipc/v2/hook-gate/resolve", { ...ids, ...binding, reason: resolveReason }, { timeoutMs: RESOLVE_TIMEOUT_MS });
+      };
       const settleRemote = (decision) => {
         if (settled || hostAborted) return;
         settled = true;
@@ -273,7 +298,7 @@ export function apply(ctx, config = {}) {
       };
       const settleError = (err) => {
         if (settled) return;
-        settled = true; if (!hostAborted) { try { remoteAc.abort("local-rejected"); } catch {} }
+        settled = true; if (!hostAborted) { notifyResolve("local_settled"); try { remoteAc.abort("local-rejected"); } catch {} }
         cleanup(); reject(err);
       };
       function onHostAbort() {
@@ -295,16 +320,21 @@ export function apply(ctx, config = {}) {
         return a;
       });
       (async () => {
-        const admitted = await postJson(route, "/ipc/v2/hook-gate/admit", { action }, { signal: remoteAc.signal, timeoutMs: ADMIT_TIMEOUT_MS });
-        if (settled || hostAborted || remoteAc.signal.aborted || admitted.status !== 200 || admitted.body?.admitted !== true) return;
+        const admitted = await postJson(route, "/ipc/v2/hook-gate/admit", { action, bind: true }, { timeoutMs: ADMIT_TIMEOUT_MS });
+        const ack = admitted.body;
+        if (admitted.status !== 200 || ack?.admitted !== true || ack.action_id !== action.action_id
+            || !Number.isSafeInteger(ack.control_epoch) || ack.control_epoch < 1
+            || typeof ack.admission_id !== "string" || !ack.admission_id) return;
+        binding = { bind: true, control_epoch: ack.control_epoch, admission_id: ack.admission_id };
+        if (resolveReason) { notifyResolve(resolveReason); return; }
         let renewedAt = Date.now();
         while (!settled && !hostAborted && !disposed && !remoteAc.signal.aborted) {
           if ((Date.now() - renewedAt) / 1000 >= renewIntervalSeconds) {
-            const renewed = await postJson(route, "/ipc/v2/hook-gate/renew", { action_id: action.action_id, ttl_seconds: RENEW_TTL_SECONDS }, { signal: remoteAc.signal, timeoutMs: ADMIT_TIMEOUT_MS });
+            const renewed = await postJson(route, "/ipc/v2/hook-gate/renew", { action_id: action.action_id, ...binding, ttl_seconds: RENEW_TTL_SECONDS }, { signal: remoteAc.signal, timeoutMs: ADMIT_TIMEOUT_MS });
             if (settled || hostAborted || remoteAc.signal.aborted || renewed.status !== 200 || renewed.body?.renewed !== true) return;
             renewedAt = Date.now();
           }
-          const waited = await postJson(route, "/ipc/v2/hook-gate/wait", { action_id: action.action_id, timeout_seconds: waitSegmentSeconds }, { signal: remoteAc.signal, timeoutMs: (waitSegmentSeconds + 2) * 1000 });
+          const waited = await postJson(route, "/ipc/v2/hook-gate/wait", { action_id: action.action_id, ...binding, timeout_seconds: waitSegmentSeconds }, { signal: remoteAc.signal, timeoutMs: (waitSegmentSeconds + 2) * 1000 });
           if (settled || hostAborted || disposed || remoteAc.signal.aborted || waited.status !== 200 || !waited.body) return;
           if (waited.body.outcome === "decided") { const decision = remoteDecision(kind, waited.body, intentKind); if (decision) settleRemote(decision); return; }
           if (waited.body.outcome !== "handback" || waited.body.reason !== "timeout") return;
@@ -376,10 +406,12 @@ export function apply(ctx, config = {}) {
         sid = resolveSession(dArgs);
         req = (typeof dArgs[0] === "string" ? dArgs[1] : dArgs[0]) || {};
         cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
-        rid = strVal(req.requestId ?? req.request_id ?? cid, 128);
+        const requestId = req.requestId ?? req.request_id ?? req.callId ?? req.call_id ?? req.toolCallId ?? req.id;
+        rid = strVal(requestId, 128);
         tName = cleanText(req.toolName ?? req.tool_name ?? req.tool, 80) || "Approval";
-        route = readPrivateRoute(getRoutePath(), routeCache);
-        if (route?.controlEnabled === true && route.bearer && next && sid) action = buildPendingAction("approval", { sid, rid, tName, req });
+        route = readPrivateRoute(getRoutePath());
+        if (currentControlRoute(route) && next && sid) action = buildPendingAction("approval", { sid, rid: requestId, tName, req });
+        if (action) rid = action.request_id;
         emitRecord(sid, { hook_event_name: "PermissionRequest", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}), supports_remote_control: Boolean(action) });
       } catch {}
       if (!next) return undefined;
@@ -396,10 +428,12 @@ export function apply(ctx, config = {}) {
         const rk = strVal(req.intent?.kind ?? req.intentKind ?? req.kind, 32).toLowerCase();
         intentKind = rk === "plan-review" || rk === "plan_review" ? "plan-review" : "question";
         cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
-        rid = strVal(req.requestId ?? req.request_id ?? req.questionId ?? cid, 128);
+        const requestId = req.requestId ?? req.request_id ?? req.questionId ?? req.callId ?? req.call_id ?? req.toolCallId ?? req.id;
+        rid = strVal(requestId, 128);
         title = cleanText(req.title, 120);
-        route = readPrivateRoute(getRoutePath(), routeCache);
-        if (route?.controlEnabled === true && route.bearer && next && sid) action = buildPendingAction("question", { sid, rid, title, intentKind, req });
+        route = readPrivateRoute(getRoutePath());
+        if (currentControlRoute(route) && next && sid) action = buildPendingAction("question", { sid, rid: requestId, title, intentKind, req });
+        if (action) rid = action.request_id;
         emitRecord(sid, { hook_event_name: "Elicitation", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}), supports_remote_control: Boolean(action) });
       } catch {}
       if (!next) return undefined;

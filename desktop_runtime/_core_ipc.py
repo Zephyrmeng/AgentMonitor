@@ -326,20 +326,21 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
 
     gate_path = "/ipc/v2/hook-gate"
 
+    def admit_while_monitoring(data):
+        if not core.monitoring or core.selected.mode != "lan":
+            return {"admitted": False, "decision": "handback", "reason": "monitoring_inactive"}
+        return core.control_gate.admit_and_register(data["action"], bind=data.get("bind", False))
+
     @app.post(gate_path + "/admit")
     async def hook_admit(request: Request):
         data = await _body(request, {"action": dict}, {"bind": bool}, max_bytes=32 * 1024)
-        if core.shutdown_requested.is_set():
-            raise IPCError(503, "shutting_down", "The desktop core is shutting down.",
-                           "Reconnect after Agent Monitor restarts.", True)
-        result = await asyncio.to_thread(core.control_gate.admit_and_register, data["action"],
-                                         bind=data.get("bind", False))
+        result = await locked(admit_while_monitoring, data)
         return {**result, "launch_id": core.controller.state.launch_id}
 
     @app.post(gate_path + "/wait")
     async def hook_wait(request: Request):
         data = await _body(request, {"action_id": str},
-                           {"timeout_seconds": (int, float), "control_epoch": int, "admission_id": str})
+                           {"timeout_seconds": (int, float), "bind": bool, "control_epoch": int, "admission_id": str})
         if core.shutdown_requested.is_set():
             raise IPCError(503, "shutting_down", "The desktop core is shutting down.",
                            "Reconnect after Agent Monitor restarts.", True)
@@ -351,15 +352,16 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
     @app.post(gate_path + "/renew")
     async def hook_renew(request: Request):
         data = await _body(request, {"action_id": str},
-                           {"ttl_seconds": (int, float), "control_epoch": int, "admission_id": str})
-        return await asyncio.to_thread(core.control_gate.renew_action, data["action_id"],
-                                       ttl_seconds=float(data.get("ttl_seconds", 60.0)),
-                                       control_epoch=data.get("control_epoch"), admission_id=data.get("admission_id"))
+                           {"ttl_seconds": (int, float), "bind": bool, "control_epoch": int, "admission_id": str})
+        result = await asyncio.to_thread(core.control_gate.renew_action, data["action_id"],
+                                         ttl_seconds=float(data.get("ttl_seconds", 60.0)),
+                                         control_epoch=data.get("control_epoch"), admission_id=data.get("admission_id"))
+        return {**result, "launch_id": core.controller.state.launch_id}
 
     @app.post(gate_path + "/resolve")
     async def hook_resolve(request: Request):
         data = await _body(request, optional={"action_id": str, "run_id": str, "request_id": str,
-                                              "reason": str, "control_epoch": int, "admission_id": str})
+                                              "reason": str, "bind": bool, "control_epoch": int, "admission_id": str})
         removed = await asyncio.to_thread(
             core.control_gate.resolve_locally, action_id=data.get("action_id"), run_id=data.get("run_id"),
             request_id=data.get("request_id"), reason=data.get("reason", "local_settled"), from_hook=True,

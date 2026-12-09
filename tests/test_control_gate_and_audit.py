@@ -74,7 +74,7 @@ def test_audit_redacts_credentials_on_disk(tmp_path):
     raw = (tmp_path / "control-audit.jsonl").read_text(encoding="utf-8")
     for secret in SECRETS:
         assert secret not in raw
-    assert "[REDACTED" in raw
+    assert json.loads(raw)["title"] == "Question response"
 
 
 def test_audit_rotation_caps_archives_and_permissions(tmp_path):
@@ -230,8 +230,7 @@ def test_command_store_recovers_and_prunes(tmp_path):
     assert ApprovalGate(root).get_command("cmd-reserved")["status"] == "unknown"
 
 
-def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+def test_desktop_core_control_end_to_end(tmp_path):
     from desktop_runtime.core import DesktopCore
     from platform_adapters.secrets import SecretStore
 
@@ -247,11 +246,6 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
 
         def disable(self):
             self.enabled = False
-
-    fake_identity = SimpleNamespace(
-        device_id=str(uuid4()), fp="sha256:0123456789abcdef0123456789abcdef", _data_dir=tmp_path / "core-data",
-    )
-    monkeypatch.setattr(DesktopCore, "_load_identity", lambda self: fake_identity)
 
     async def exercise():
         home = tmp_path / "agent-home"
@@ -292,6 +286,7 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
                 assert (await wrong.get("/ipc/v1/status")).status_code == 401
 
                 assert (await gui.post("/ipc/v1/control/toggle", json={"enabled": True})).is_success
+                assert (await gui.post("/ipc/v1/monitoring/start")).is_success
                 assert json.loads(route_path.read_bytes())["control_enabled"] is True
                 await gui.get("/ipc/v1/status")
 
@@ -352,29 +347,30 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
                 waits.append(final_wait)
                 await asyncio.sleep(0.15)
 
-                def _lan_approve():
-                    with TestClient(core.lan.app) as lan_client:
-                        st = lan_client.get("/api/v2/control/state",
-                                            headers={"Authorization": "Bearer " + cred.viewer_token})
-                        assert st.status_code == 200 and [a["action_id"] for a in st.json()["pending_actions"]] == ["act-final"]
-                        res = lan_client.post(
-                            "/api/v2/control/commands",
-                            json={"command_id": "cmd-e2e", "action_id": "act-final", "kind": "approve",
-                                  "expected_created_at": final["created_at"]},
-                            headers={"Authorization": "Bearer " + cred.viewer_token},
-                        )
-                        assert res.status_code == 200
-                        q = lan_client.get("/api/v2/control/commands/cmd-e2e",
-                                           headers={"Authorization": "Bearer " + cred.viewer_token})
-                        assert q.status_code == 200 and q.json()["delivered"] == "confirmed"
-
-                await asyncio.to_thread(_lan_approve)
+                transport = httpx.ASGITransport(app=core.lan.app)
+                async with httpx.AsyncClient(transport=transport, base_url="https://127.0.0.1") as lan_client:
+                    st = await lan_client.get("/api/v2/control/state",
+                                        headers={"Authorization": "Bearer " + cred.viewer_token})
+                    assert st.status_code == 200 and [a["action_id"] for a in st.json()["pending_actions"]] == ["act-final"]
+                    res = await lan_client.post(
+                        "/api/v2/control/commands",
+                        json={"command_id": "cmd-e2e", "action_id": "act-final", "kind": "approve",
+                              "expected_created_at": final["created_at"]},
+                        headers={"Authorization": "Bearer " + cred.viewer_token},
+                    )
+                    assert res.status_code == 200
+                    q = await lan_client.get("/api/v2/control/commands/cmd-e2e",
+                                       headers={"Authorization": "Bearer " + cred.viewer_token})
+                    assert q.status_code == 200 and q.json()["delivered"] == "confirmed"
                 decided = (await asyncio.wait_for(final_wait, timeout=2.0)).json()
                 assert decided["launch_id"] == route["launch_id"]
                 assert (decided["outcome"], decided["kind"]) == ("decided", "approve")
 
                 assert (await gui.get("/ipc/v1/control/audit")).json()["entries"]
                 assert (await gui.get("/ipc/v1/control/state")).json()["control_enabled"] is True
+                assert (await gui.post("/ipc/v1/monitoring/stop")).is_success
+                refusal = await hook.post("/ipc/v2/hook-gate/admit", json={"action": final})
+                assert refusal.json()["admitted"] is False
         finally:
             await core.close()
             for task in waits:
@@ -488,3 +484,43 @@ def test_command_store_preflights_paths_before_sqlite_or_chmod(tmp_path, kind):
     assert external.read_bytes() == b"preserve" and stat.S_IMODE(external.stat().st_mode) == 0o640
     if kind == "root" or kind.startswith("-"):
         assert not db.exists()
+
+
+def test_legacy_dsh_question_title_never_reaches_audit(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    private = "Which customer requested the confidential change?"
+    action = {**_action("old-plugin"), "source": "deepseek_harness", "action_kind": "question", "title": private}
+    assert gate.admit_and_register(action, has_online_client=True)["admitted"]
+    gate.submit_command(dict(kind="reply", command_id="reply-1", action_id="old-plugin", answer_text="Yes",
+                             expected_created_at=action["created_at"]), phone_id="phone", device_scope="control")
+    raw = gate.audit_log.path.read_text()
+    assert private not in raw
+    assert json.loads(raw.splitlines()[0])["title"] == "Question response"
+
+
+def test_handback_all_invalidates_unclaimed_bound_decision(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    action = _action("act")
+    ack = gate.admit_and_register(action, bind=True, has_online_client=True)
+    binding = {key: ack[key] for key in ("control_epoch", "admission_id")}
+    gate.submit_command(dict(kind="approve", command_id="cmd", action_id="act",
+                             expected_created_at=action["created_at"]), phone_id="phone", device_scope="control")
+    assert not gate.renew_action("act", **{**binding, "admission_id": "other"})["renewed"]
+    assert not gate.renew_action("act", **{**binding, "control_epoch": 0})["renewed"]
+    assert gate.renew_action("act", **binding)["decided"]
+    gate.handback_all("switched_to_remote")
+    assert gate.control_epoch > ack["control_epoch"] and not gate.renew_action("act", **binding)["renewed"]
+    assert asyncio.run(gate.wait_for_decision("act", **binding))["outcome"] == "handback"
+    assert gate.admit_and_register(action, has_online_client=True)["admitted"]
+
+
+def test_desktop_core_rejects_symlink_root_before_writes(tmp_path):
+    from desktop_runtime.core import DesktopCore
+
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "data"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="symbolic link"):
+        DesktopCore(link)
+    assert list(target.iterdir()) == []

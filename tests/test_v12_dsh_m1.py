@@ -490,6 +490,12 @@ class _GateServer:
                     self._block()
                     return
                 status, payload = result
+                if isinstance(payload, dict) and self.path.startswith("/ipc/v2/hook-gate/"):
+                    defaults = {"launch_id": "test-launch"}
+                    if self.path.endswith("/admit") and payload.get("admitted"):
+                        defaults.update(action_id=doc["action"]["action_id"], control_epoch=1,
+                                        admission_id="test-admission-" + doc["action"]["action_id"])
+                    payload = {**defaults, **payload}
                 data = b"" if payload is None else json.dumps(payload).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -736,8 +742,12 @@ out({ sameReference, value, questionAnswer, syncThrow, missingSame, missingValue
 
 def _write_route(path: Path, port: int, *, control_enabled: bool, bearer: str = "hook-bearer-test") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
+    state = path.with_name("runtime-state.json")
+    state.write_text(json.dumps({"core_pid": os.getpid(), "launch_id": "test-launch"}))
+    state.chmod(0o600)
     path.write_text(
-        json.dumps({"ipc_port": port, "ipc_bearer": bearer, "control_enabled": control_enabled}),
+        json.dumps({"ipc_port": port, "ipc_bearer": bearer, "control_enabled": control_enabled,
+                    "state_path": str(state), "launch_id": "test-launch", "pid": os.getpid()}),
         encoding="utf-8",
     )
     if os.name == "posix":

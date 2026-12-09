@@ -107,7 +107,8 @@ def build_hook_pending_action(record: dict, source: str, *, redactor=None,
             record.get("call_id"), record.get("tool_use_id"), record.get("request_id"))
             if isinstance(value, str) and value.strip()), None)
         if raw_request is not None:
-            request_id = raw_request if _ID_RE.fullmatch(raw_request) else alias("req", norm_source, raw_request)
+            request_id = (raw_request if _ID_RE.fullmatch(raw_request) and not _contains_credential(raw_request)
+                          else alias("req", norm_source, raw_request))
         else:
             request_id = "req-" + secrets.token_hex(16)
         title = sanitize_display_text(f"Permission: {tool_name}", max_len=_MAX_TITLE) or "Permission request"
@@ -197,12 +198,11 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
         if not is_pid_alive(pid) or not isinstance(launch_id, str) or not launch_id.strip():
             return {}
         runtime_path = state_path or Path(doc.get("state_path") or target.with_name("runtime-state.json"))
-        if runtime_path.exists():
-            if not runtime_path.is_file():
-                return {}
-            state = _read_json(runtime_path)
-            if state.get("core_pid") != pid or state.get("launch_id") != launch_id:
-                return {}
+        if runtime_path.is_symlink() or not runtime_path.is_file():
+            return {}
+        state = _read_json(runtime_path)
+        if state.get("core_pid") != pid or state.get("launch_id") != launch_id:
+            return {}
         port, bearer = doc.get("ipc_port"), doc.get("ipc_bearer")
         if type(port) is not int or not (1 <= port <= 65535) or not isinstance(bearer, str) or not bearer:
             return {}
@@ -260,7 +260,8 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
                     ttl = min(60.0, max(15.0, remaining + 15.0))
                     status, renewed = call("/ipc/v2/hook-gate/renew",
                                            {**binding, "ttl_seconds": ttl}, **_ADMIT_KW)
-                    if status != 200 or not isinstance(renewed, dict) or renewed.get("renewed") is not True:
+                    if (status != 200 or not isinstance(renewed, dict) or renewed.get("launch_id") != launch_id
+                            or renewed.get("renewed") is not True):
                         return {}
                     last_renew = mono()
                     remaining = deadline - last_renew

@@ -15,7 +15,10 @@ from urllib.parse import urlparse
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10 fallback
-    tomllib = None  # type: ignore[assignment]
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore[assignment]
 
 from collector.claude_statusline_bridge import parse_timestamp
 from collector.usage_probe_common import no_symlink_between, resolve_single_dir
@@ -106,6 +109,7 @@ def clean_token(value: object) -> str | None:
 
 _TOML_PART = r"""(?:[A-Za-z0-9_-]+|"[^"\\]+"|'[^']+')"""
 _TOML_SECTION = re.compile(rf"\[ *({_TOML_PART}(?: *\. *{_TOML_PART})*) *\] *(?:#.*)?")
+_TOML_ARRAY_SECTION = re.compile(rf"\[\[ *({_TOML_PART}(?: *\. *{_TOML_PART})*) *\]\] *(?:#.*)?")
 
 
 def _fallback_kimi_providers(text: str) -> dict | None:
@@ -116,10 +120,15 @@ def _fallback_kimi_providers(text: str) -> dict | None:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        section = _TOML_SECTION.fullmatch(line)
+        array_section = _TOML_ARRAY_SECTION.fullmatch(line)
+        section = array_section or _TOML_SECTION.fullmatch(line)
         if section:
             current = None
             path = [part[1:-1] if part[0] in ("'", '"') else part for part in re.findall(_TOML_PART, section[1])]
+            if array_section:
+                if path[0] == "providers":
+                    return None
+                continue
             if path[0] == "providers" and len(path) >= 3 and path[2] in ("base_url", "api_key", "api_key_env"):
                 return None
             if path[0] == "providers" and len(path) == 2:
@@ -127,6 +136,9 @@ def _fallback_kimi_providers(text: str) -> dict | None:
                 if name in providers:
                     return None
                 providers[name] = current = {}
+            continue
+        # Installer-generated hook commands use JSON-compatible escaped quotes.
+        if current is None and re.fullmatch(r'[\w-]+\s*=\s*"(?:[^"\\]|\\.)*"\s*(?:#.*)?', line):
             continue
         assignment = re.fullmatch(
             r"""([\w-]+)\s*=\s*(?:"([^"\\]*)"|'([^']*)'|([\w.+:-]+))\s*(?:#.*)?""", line,
@@ -184,7 +196,7 @@ def _parse_kimi_config_toml(
             # These values may also appear in a lower-priority default environment slot.
             if key:
                 rejected.add(key)
-            if env_name in _KIMI_ENV_KEYS and (env_key := clean_token(env.get(env_name))):
+            if env_name and (env_key := clean_token(env.get(env_name))):
                 rejected.add(env_key)
             continue
         if not key and env_name:
@@ -219,7 +231,7 @@ def discover_kimi_credentials(
     default_region = None
     configured: dict[str, dict] = {}
     rejected: set[str] = set()
-    oauth_cred = None
+    oauth_credentials = []
     saw_expired_oauth = False
 
     for cand_dir in dirs:
@@ -250,7 +262,7 @@ def discover_kimi_credentials(
             return None
 
         cred_dir = base_res / "credentials"
-        if oauth_cred is None and not cred_dir.is_symlink() and cred_dir.is_dir():
+        if not cred_dir.is_symlink() and cred_dir.is_dir():
             for fname in ("kimi-code.json", "credentials.json", "oauth.json"):
                 cred_obj = read_readonly_json(cred_dir / fname, base_resolved=base_res)
                 if not cred_obj:
@@ -262,8 +274,7 @@ def discover_kimi_credentials(
                 if now_dt is not None and exp_dt is not None and exp_dt <= now_dt:
                     saw_expired_oauth = True
                     continue
-                oauth_cred = _kimi_credential(region_host, tok)
-                break
+                oauth_credentials.append(_kimi_credential(region_host, tok))
 
     region_host = default_region or "api.kimi.com"
     priority_keys = [clean_token(override_api_key)]
@@ -275,8 +286,9 @@ def discover_kimi_credentials(
     for token, credential in configured.items():
         if token not in rejected:
             return credential
-    if oauth_cred and oauth_cred["token"] not in rejected:
-        return oauth_cred
+    for credential in oauth_credentials:
+        if credential["token"] not in rejected:
+            return credential
 
     moonshot = clean_token(eff_env.get("MOONSHOT_API_KEY")) if use_env else None
     if moonshot and moonshot not in rejected:

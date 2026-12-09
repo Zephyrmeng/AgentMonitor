@@ -1,6 +1,5 @@
 """Map private identifiers and select short, sanitized display labels on the Mac."""
 import base64
-import binascii
 from dataclasses import dataclass
 import hashlib
 import json
@@ -15,17 +14,21 @@ _UNMAPPED_PROJECT = UNMAPPED_PROJECT
 _MAX_GIT_META_BYTES = 4096
 _MAX_GIT_SEARCH_DEPTH = 32
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# JS treats BOM as whitespace and removes these five control characters after splitting.
+_JS_SPACE_DIFF = str.maketrans({"\ufeff": " ", **dict.fromkeys("\x1c\x1d\x1e\x1f\x85", "")})
 _CREDENTIAL = re.compile(
-    r"sk-[A-Za-z0-9_-]{12,}|Bearer\s+\S+|gh[pousr]_[A-Za-z0-9]{12,}|"
+    r"sk-[A-Za-z0-9_-]{12,}|(?:Bearer|Authorization\s*:\s*Basic)\s+\S+|gh[pousr]_[A-Za-z0-9]{12,}|"
+    r"github_pat_[A-Za-z0-9_]{10,}|"
     r"glpat-[A-Za-z0-9_-]{8,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|"
-    r"xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{12,}|pypi-[A-Za-z0-9_-]{12,}|"
-    r"hf_[A-Za-z0-9]{12,}|(?<![A-Za-z0-9_])(?:am[cv]_[\x21-\x7e]{4,}|am[cv]1-[\x21-\x7e]{3,})|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{12,}|pypi-[A-Za-z0-9_-]{8,}|"
+    r"hf_[A-Za-z0-9]{8,}|am[cv]_[\x21-\x7e]{4,}|am[cv]1-[\x21-\x7e]{3,}|"
     r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}(?:\.[A-Za-z0-9_-]{4,})?|"
     r"AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|"
     r"https?://[^/\s@]+:[^/\s@]+@|"
     r"""(?:api[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*\S+""", re.I)
 # A JSON header can contain whitespace before its first key, changing the usual eyJ prefix.
 _JWT_HEADER = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{4,})(?=\.[A-Za-z0-9_-]{2,}\.)")
+_BASIC_AUTH = re.compile(r"\bBasic\s+([A-Za-z0-9+/]+)", re.I | re.ASCII)
 # Reject obvious OS root / home / drive / UNC absolute paths; keep normal slash phrases and file labels readable.
 _PRIVATE_PATH = re.compile(
     r"""(?:^|[\s`"'=:(（：\[])(?:/|~[/\\])(?:\S+|$)|[A-Za-z]:[/\\]|\\\\\S|~/\S+|"""
@@ -45,16 +48,21 @@ def _clean_text(value):
     return " ".join(text.split())
 
 
+def _decode_auth_segment(encoded):
+    # Node's Buffer decoder ignores an incomplete final sextet and accepts unpadded input.
+    if len(encoded) % 4 == 1:
+        encoded = encoded[:-1]
+    return base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+
+
 def _contains_credential(text):
     if _CREDENTIAL.search(text):
         return True
+    if any(b":" in _decode_auth_segment(match[1]) for match in _BASIC_AUTH.finditer(text)):
+        return True
     for match in _JWT_HEADER.finditer(text):
-        encoded = match[1]
-        try:
-            header = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).strip()
-        except binascii.Error:
-            continue
-        if header.startswith(b"{") and header.endswith(b"}"):
+        header = _decode_auth_segment(match[1]).decode("utf-8", "replace").replace("\ufeff", "").strip()
+        if header.startswith("{") and header.endswith("}"):
             return True
     return False
 
@@ -63,6 +71,9 @@ def sanitize_display_text(value, *, max_len):
     if not isinstance(value, str) or max_len < 1:
         return None
     text = _clean_text(value)
+    plugin_value = value.translate(_JS_SPACE_DIFF) if text != value else value
+    if plugin_value != value and _contains_credential(_clean_text(plugin_value)):
+        return None
     if (not text or "`" in text or _contains_credential(text) or _PRIVATE_PATH.search(text)
             or _TECHNICAL_LINE.search(value) or _TECHNICAL_LINE.search(text)
             or re.search(r"[\ud800-\udfff]", text)):

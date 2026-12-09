@@ -244,6 +244,11 @@ class ApprovalGate:
         self._sweep()
         with self._lock:
             entry = self._entries.get(action_id)
+            if entry is None:
+                decided = self._decided_actions.get(action_id)
+                if (self._enabled and decided is not None and decided.epoch == self.control_epoch
+                        and decided.accepts_binding(control_epoch, admission_id)):
+                    return {"renewed": True, "decided": True, "action_id": action_id}
             if entry is None or not entry.accepts_binding(control_epoch, admission_id):
                 return {"renewed": False, "action_id": action_id}
             now = self._monotonic()
@@ -325,8 +330,12 @@ class ApprovalGate:
             for aid, entry in self._entries.items():
                 if (from_hook or admission_id is not None) and not entry.accepts_binding(control_epoch, admission_id):
                     continue
-                if (aid == action_id or entry.action["run_id"] == run_id
-                        or (request_id is not None and entry.action.get("request_id") == request_id)):
+                if action_id is not None:
+                    matches = aid == action_id
+                else:
+                    matches = (entry.action["run_id"] == run_id and
+                               (request_id is None or request_id == entry.action.get("request_id")))
+                if matches:
                     targets.append((aid, entry))
             removed, waiters = self._handback_locked(targets, reason)
         self._wake(waiters)
@@ -336,6 +345,8 @@ class ApprovalGate:
     def handback_all(self, reason: str = "control_disabled", *, clear_grace: bool = False) -> list[str]:
         self._sweep()
         with self._lock:
+            self.control_epoch += 1
+            self._decided_actions.clear()
             if clear_grace:
                 self._resume_grace_until = 0.0
             targets = [(aid, entry) for aid, entry in self._entries.items() if entry.state == "pending"]
@@ -377,9 +388,7 @@ class ApprovalGate:
         try:
             audit_id = self.audit_log.append_pending(
                 command_id=cmd["command_id"], action_id=cmd["action_id"], phone_id=phone_id, kind=cmd["kind"],
-                scope=device_scope, run_id=context.get("run_id", ""), source=context.get("source", ""),
-                title=context.get("title", ""), summary=context.get("summary", ""),
-                detail=context.get("detail", ""))
+                scope=device_scope, run_id=context.get("run_id", ""), source=context.get("source", ""))
         except AuditUnavailableError as exc:
             raise ControlGateError(503, "AUDIT_UNAVAILABLE",
                                    "Audit log is unavailable; control action refused.") from exc

@@ -18,8 +18,10 @@ _SETTLED_EVENT_TYPES = frozenset({
     "tool.finished", "tool.failed",
     "approval.resolved", "question.answered", "reply.received",
 })
+_SESSION_TERMINAL = {"run.completed", "run.failed", "run.cancelled", "turn.completed", "turn.ended", "turn.failed"}
 _RAW_SETTLEMENT_HOOK_EVENTS = frozenset({
     "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd",
+    "ApprovalResolved", "PermissionResolved", "ElicitationResult",
 })
 _SOURCE_RUN_ALIASES = {
     "codebuddy": ("codebuddy",), "cbc": ("codebuddy",),
@@ -142,10 +144,17 @@ def core_observe_local_resolution(core, events) -> list[str]:
             continue
         payload = event.get("payload")
         payload = payload if isinstance(payload, dict) else {}
+        request_id = payload.get("request_id")
+        if payload.get("source") == "deepseek_harness":
+            # Per-request V1 observations carry hashed IDs. The raw hook and the
+            # bound resolve carry the corresponding control-plane request ID.
+            if event["event_type"] not in _SESSION_TERMINAL:
+                continue
+            request_id = None
         try:
             removed.extend(gate.resolve_locally(
                 run_id=payload.get("run_id") or event.get("run_id"),
-                request_id=payload.get("request_id"), reason="local_settled"))
+                request_id=request_id, reason="local_settled"))
         except Exception:
             continue
     return _dedupe(removed)
@@ -172,14 +181,16 @@ def core_observe_raw_hook_settlement(core, source: str, record: dict, events=Non
             except Exception:
                 continue
     request_id = record.get("request_id") or record.get("call_id") or record.get("tool_use_id")
-    for run_id in run_ids:
+    dsh_request = ("deepseek_harness" in _normalized_sources(source)
+                   and record["hook_event_name"] not in {"Stop", "StopFailure", "SessionEnd"})
+    if record["hook_event_name"] in {"Stop", "StopFailure", "SessionEnd"}:
+        request_id = None
+    elif dsh_request and not request_id:
+        return _dedupe(removed)
+    for run_id in dict.fromkeys(run_ids):
         try:
-            removed.extend(gate.resolve_locally(run_id=run_id, reason="local_settled"))
+            removed.extend(gate.resolve_locally(run_id=run_id, request_id=request_id, reason="local_settled",
+                                                from_hook=dsh_request))
         except Exception:
             continue
-    if isinstance(request_id, str) and request_id:
-        try:
-            removed.extend(gate.resolve_locally(request_id=request_id, reason="local_settled"))
-        except Exception:
-            pass
     return _dedupe(removed)

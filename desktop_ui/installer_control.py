@@ -5,19 +5,29 @@ import time
 
 from desktop_ui.ipc_transport import Endpoint, read_runtime, request
 from platform_adapters.locks import ProcessLock
-from platform_adapters.paths import user_data_dir
+from platform_adapters.paths import checked_data_dir, user_data_dir
 from platform_adapters.process import is_pid_alive
 
 
 def stop_running_core() -> int:
     try:
-        runtime = read_runtime(user_data_dir())
-    except FileNotFoundError:
-        return 0
+        data_dir = checked_data_dir(user_data_dir())
     except (OSError, ValueError):
         return 1
-    if not is_pid_alive(runtime.pid):
-        return 0
+    try:
+        runtime = read_runtime(data_dir)
+    except (FileNotFoundError, ValueError):
+        runtime = None
+    except OSError:
+        return 1
+    if runtime is None or not is_pid_alive(runtime.pid):
+        if not data_dir.exists():
+            return 0
+        try:
+            with ProcessLock(data_dir / "core.lock"):
+                return 0
+        except RuntimeError:
+            return 1
     result = request(runtime, Endpoint.SHUTDOWN)
     if result.error and result.error.code != "ipc_unavailable":
         return 1
@@ -31,7 +41,10 @@ def stop_running_core() -> int:
 
 def uninstall_cleanup() -> int:
     """Remove only AgentMonitor-owned hooks and autostart; return non-zero on conflict."""
-    data_dir = user_data_dir()
+    try:
+        data_dir = checked_data_dir(user_data_dir())
+    except (OSError, ValueError):
+        return 1
     try:
         runtime = read_runtime(data_dir)
     except (OSError, ValueError):
@@ -43,7 +56,6 @@ def uninstall_cleanup() -> int:
         if res.error.code != "ipc_unavailable":
             return 1
     try:
-        data_dir = data_dir.resolve()
         data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # IPC may have timed out while the core was still running cleanup.
         with ProcessLock(data_dir / "core.lock"):

@@ -370,3 +370,53 @@ def test_windows_agy_guidance_and_620px_wide_font_zero_overflow(monkeypatch):
         win.deleteLater()
         parent.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize("descriptor", ["corrupt", "missing", "dead-pid"])
+def test_stop_without_live_descriptor_uses_core_lock(tmp_path, monkeypatch, descriptor):
+    from desktop_ui import installer_control
+    from platform_adapters.locks import ProcessLock
+
+    monkeypatch.setattr(installer_control, "user_data_dir", lambda: tmp_path)
+    if descriptor == "corrupt":
+        (tmp_path / "ipc-runtime.json").write_bytes(b"not JSON")
+    elif descriptor == "dead-pid":
+        from desktop_ui.ipc_transport import VERSION
+        (tmp_path / "ipc-runtime.json").write_text(json.dumps(
+            dict(version=VERSION, port=9, bearer="test", pid=1, launch_id="previous")))
+        monkeypatch.setattr(installer_control, "is_pid_alive", lambda pid: False)
+    with ProcessLock(tmp_path / "core.lock"):
+        assert installer_control.stop_running_core() == 1
+    assert installer_control.stop_running_core() == 0
+
+
+@pytest.mark.parametrize("command", [
+    None, "user-status", "python _statusline_script.py", "python 'claude_statusline_bridge.py",
+    "agent-monitor-hook --claude-statusline-bridge --state-dir other"])
+def test_uninstall_preserves_unowned_claude_settings_bytes(tmp_path, command):
+    from desktop_runtime._claude_bridge_ops import apply_claude_statusline_bridge
+
+    config = tmp_path / "claude" / "settings.json"
+    config.parent.mkdir()
+    fields = {"model": "example"}
+    if command:
+        fields["statusLine"] = {"command": command}
+    original = (json.dumps(fields, separators=(",", ":")) + "\r\n").encode("utf-8-sig")
+    config.write_bytes(original)
+    assert not apply_claude_statusline_bridge(data_dir=tmp_path / "data", claude_installed=True,
+                                               claude_settings_path=config, enabled=False)
+    assert config.read_bytes() == original and list(config.parent.iterdir()) == [config]
+
+
+
+def test_installer_rejects_symlink_root_before_cleanup(tmp_path, monkeypatch):
+    from desktop_ui import installer_control
+
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(installer_control, "user_data_dir", lambda: link)
+    assert installer_control.stop_running_core() == 1
+    assert installer_control.uninstall_cleanup() == 1
+    assert list(target.iterdir()) == []

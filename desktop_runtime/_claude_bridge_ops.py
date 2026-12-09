@@ -102,14 +102,22 @@ def _extract_bridge_args(cmd: str) -> tuple[str | None, str | None]:
         tokens = _split_cmd_tokens(cmd)
     except ValueError:
         return None, None
-    state_val = None
-    delegate_val = None
-    for idx, tok in enumerate(tokens[:-1]):
-        if tok == "--state-dir" and state_val is None:
-            state_val = tokens[idx + 1]
-        elif tok == "--delegate-cmd" and delegate_val is None:
-            delegate_val = tokens[idx + 1]
-    return state_val, delegate_val
+    if "--state-dir" not in tokens:
+        return None, None
+    pos = tokens.index("--state-dir")
+    prefix, args = tokens[:pos], tokens[pos + 1:]
+    if not prefix or len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--delegate-cmd"):
+        return None, None
+    exe = prefix[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    script = prefix[-1].replace("\\", "/")
+    frozen = exe in {"agentmonitor", "agent-monitor-hook"} and prefix[1:] == ["--claude-statusline-bridge"]
+    source = (prefix[1:-1] == ["-IB"] and script.endswith(("/desktop_runtime/_statusline_script.py",
+                                                            "/collector/claude_statusline_bridge.py")))
+    module = prefix[1:] in (["-m", "collector.claude_statusline_bridge"],
+                            ["-IB", "-m", "collector.claude_statusline_bridge"])
+    if not args[0] or not (frozen or source or module):
+        return None, None
+    return args[0], args[2] if len(args) == 3 else None
 
 
 def _bridge_owned_by_instance(cmd: str, state_dir: Path) -> bool:
@@ -117,7 +125,7 @@ def _bridge_owned_by_instance(cmd: str, state_dir: Path) -> bool:
         return False
     rec_state, _ = _extract_bridge_args(cmd)
     if rec_state is None:
-        return True
+        return False
     if os.name == "nt":
         return _norm_win_path(_resolve_state_str(rec_state)) == _norm_win_path(_resolve_state_str(state_dir))
     try:
@@ -222,7 +230,9 @@ def apply_claude_statusline_bridge(
             else:
                 planned = _plan_source_wrap(doc, exe_path, state_dir)
         else:
-            if raw is None:
+            status_line = doc.get("statusLine")
+            command = status_line.get("command") if isinstance(status_line, dict) else None
+            if not isinstance(command, str) or not _bridge_owned_by_instance(command, state_dir):
                 return False
             planned = _plan_any_unwrap(doc, state_dir)
 
