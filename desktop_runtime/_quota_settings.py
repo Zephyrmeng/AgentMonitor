@@ -204,6 +204,23 @@ def _make_dsh_passive_callbacks(sender, resolved_data_dir: Path, board_observer=
     return is_enabled, active_hook_sessions, on_passive_events
 
 
+def _resolve_dsh_dir_unfollowed(base: Path, env: dict[str, str], config_dir=None) -> Path:
+    """Locate DSH home while preserving a symlink leaf so downstream probes still reject symlinks."""
+    for key in ("AGENT_MONITOR_DSH_DIR", "DSH_HOME"):
+        val = (env.get(key) or "").strip()
+        if val:
+            raw = Path(val).expanduser()
+            if not raw.is_absolute():
+                raw = base / raw
+            if raw.is_symlink():
+                return raw
+            return config_dir(base, val, ".dsh", env) if config_dir is not None else raw.resolve()
+    raw_default = base / ".dsh"
+    if raw_default.is_symlink():
+        return raw_default
+    return resolve_dsh_home(base, env, config_dir)
+
+
 def configure_sender_telemetry(
     sender,
     data_dir: Path,
@@ -226,7 +243,7 @@ def configure_sender_telemetry(
     dsh_env = os.environ if env is None else env
     active_env = dict(dsh_env)
     base = Path(home_dir).resolve() if home_dir is not None else Path.home().resolve()
-    dsh_resolved = resolve_dsh_home(base, active_env, config_dir)
+    dsh_resolved = _resolve_dsh_dir_unfollowed(base, active_env, config_dir)
     existing = getattr(sender, "telemetry", None)
     if (
         isinstance(existing, TelemetryLoop)

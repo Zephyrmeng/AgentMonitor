@@ -109,12 +109,13 @@ def _extract_bridge_args(cmd: str) -> tuple[str | None, str | None]:
     if not prefix or len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--delegate-cmd"):
         return None, None
     exe = prefix[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    is_python = exe in {"python", "python3", "py"} or exe.startswith(("python3.", "python2."))
     script = prefix[-1].replace("\\", "/")
     frozen = exe in {"agentmonitor", "agent-monitor-hook"} and prefix[1:] == ["--claude-statusline-bridge"]
-    source = (prefix[1:-1] == ["-IB"] and script.endswith(("/desktop_runtime/_statusline_script.py",
-                                                            "/collector/claude_statusline_bridge.py")))
-    module = prefix[1:] in (["-m", "collector.claude_statusline_bridge"],
-                            ["-IB", "-m", "collector.claude_statusline_bridge"])
+    source = (is_python and prefix[1:-1] == ["-IB"] and script.endswith(("/desktop_runtime/_statusline_script.py",
+                                                                         "/collector/claude_statusline_bridge.py")))
+    module = is_python and prefix[1:] in (["-m", "collector.claude_statusline_bridge"],
+                                          ["-IB", "-m", "collector.claude_statusline_bridge"])
     if not args[0] or not (frozen or source or module):
         return None, None
     return args[0], args[2] if len(args) == 3 else None

@@ -218,7 +218,7 @@ export function apply(ctx, config = {}) {
   }
   function emitRecord(sid, base) {
     if (disposed || !sid || !base?.hook_event_name || queue.length >= MAX_QUEUE) return;
-    const rec = { session_id: sid, ...base }, pm = readProjMeta(sid);
+    const rec = { session_id: sid, observed_at: new Date().toISOString(), ...base }, pm = readProjMeta(sid);
     if (pm) {
       if (!rec.title && pm.title) rec.title = pm.title;
       if (!rec.cwd && pm.cwd) rec.cwd = pm.cwd;

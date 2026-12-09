@@ -319,9 +319,15 @@ class ApprovalGate:
     def resolve_locally(self, *, action_id: str | None = None, run_id: str | None = None,
                         request_id: str | None = None, reason: str = "local_settled",
                         control_epoch: int | None = None, admission_id: str | None = None,
-                        from_hook: bool = False) -> list[str]:
+                        from_hook: bool = False, settled_at: str | None = None) -> list[str]:
         if action_id is None and run_id is None and request_id is None:
             return []
+        settled_dt = None
+        if action_id is None and request_id is None and isinstance(settled_at, str) and settled_at:
+            try:
+                settled_dt = parse_utc_timestamp(settled_at)
+            except ValueError:
+                settled_dt = None
         self._sweep()
         with self._lock:
             if control_epoch is not None and self.control_epoch != control_epoch:
@@ -335,9 +341,18 @@ class ApprovalGate:
                 else:
                     matches = (entry.action["run_id"] == run_id and
                                (request_id is None or request_id == entry.action.get("request_id")))
+                    if matches and settled_dt is not None and parse_utc_timestamp(entry.action["created_at"]) > settled_dt:
+                        matches = False
                 if matches:
                     targets.append((aid, entry))
             removed, waiters = self._handback_locked(targets, reason)
+            if action_id is not None and action_id in self._decided_actions:
+                decided = self._decided_actions[action_id]
+                if not (from_hook or admission_id is not None) or decided.accepts_binding(control_epoch, admission_id):
+                    self._decided_actions.pop(action_id, None)
+                    self._remember_locked(self._resolved_actions, action_id, reason)
+                    if action_id not in removed:
+                        removed.append(action_id)
         self._wake(waiters)
         if removed:
             self._notify()

@@ -285,3 +285,38 @@ def test_fallback_kimi_with_installer_hook_tables(tmp_path, monkeypatch, source)
     monkeypatch.setattr(creds, "tomllib", None)
     key = "fixture-override" if source == "override" else None
     assert creds.discover_kimi_credentials(tmp_path, env={}, override_api_key=key)["token"] == f"fixture-{source}"
+
+
+def test_fallback_kimi_skips_multiline_hook_strings(tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text(
+        '[[hooks]]\nevent = "Stop"\ncommand = """\nline1\nline2\n"""\n'
+        '[providers.kimi]\napi_key = "fixture-multiline-ok"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(creds, "tomllib", None)
+    assert creds.discover_kimi_credentials(tmp_path, env={})["token"] == "fixture-multiline-ok"
+
+
+def test_desktop_configure_sender_telemetry_preserves_dsh_symlink_rejection(tmp_path):
+    from types import SimpleNamespace
+    from desktop_runtime._quota_settings import QuotaSettings, configure_sender_telemetry
+
+    actual = tmp_path / "actual-dsh"
+    actual.mkdir()
+    (actual / ".credentials.yaml").write_text("api_key: fixture-file-key\n", encoding="utf-8")
+    (actual / ".credentials.yaml").chmod(0o600)
+    link = tmp_path / "home" / ".dsh"
+    link.parent.mkdir()
+    link.symlink_to(actual, target_is_directory=True)
+    sender = SimpleNamespace(telemetry=None, _telemetry_lock=None)
+    loop = configure_sender_telemetry(
+        sender,
+        data_dir=tmp_path / "data",
+        quota=QuotaSettings(online_quota_enabled=True, online_quota_sources=("deepseek_harness",)),
+        home_dir=tmp_path / "home",
+        env={"DEEPSEEK_API_KEY": "fixture-env-key"},
+    )
+    assert loop.dsh_dir.is_symlink()
+    assert probe_deepseek_online_quota(
+        dsh_dir=loop.dsh_dir, env=loop.online_quota.dsh_env, http_get=pytest.fail,
+    ) is None

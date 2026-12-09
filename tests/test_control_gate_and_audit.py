@@ -524,3 +524,39 @@ def test_desktop_core_rejects_symlink_root_before_writes(tmp_path):
     with pytest.raises(ValueError, match="symbolic link"):
         DesktopCore(link)
     assert list(target.iterdir()) == []
+
+
+def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path):
+    from types import SimpleNamespace
+    from collector.redactor import alias
+    from desktop_runtime._core_control_ops import core_observe_local_resolution, core_observe_raw_hook_settlement
+
+    gate = ApprovalGate(tmp_path, enabled=True, clock=lambda: 2000.0)
+    run_id = alias("run", "deepseek_harness", "dsh-sess-1")
+    newer = {**_action("act-turn2", created_at="2026-12-09T03:00:05Z", expires_at="2026-12-09T03:01:05Z"),
+             "run_id": run_id, "source": "deepseek_harness"}
+    assert gate.admit_and_register(newer, has_online_client=True, bind=True)["admitted"]
+    core = SimpleNamespace(control_gate=gate)
+    late_record = {"hook_event_name": "Stop", "session_id": "dsh-sess-1", "observed_at": "2026-12-09T03:00:01Z"}
+    late_event = {"event_id": "ev-late-stop", "event_type": "turn.ended", "observed_at": "2026-12-09T03:00:06Z",
+                  "payload": {"source": "deepseek_harness", "run_id": run_id}}
+    assert core_observe_raw_hook_settlement(core, "deepseek_harness", late_record, [late_event]) == []
+    assert core_observe_local_resolution(core, [late_event]) == []
+    assert len(gate.project_state_for_device("control")["pending_actions"]) == 1
+    fresh_stop = {"event_id": "ev-fresh-stop", "event_type": "turn.ended", "observed_at": "2026-12-09T03:00:08Z",
+                  "payload": {"source": "deepseek_harness", "run_id": run_id}}
+    assert core_observe_local_resolution(core, [fresh_stop]) == ["act-turn2"]
+
+
+def test_bound_local_resolve_releases_unclaimed_decided_action_for_retry(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    action = {**_action("act-retry"), "source": "deepseek_harness"}
+    ack = gate.admit_and_register(action, has_online_client=True, bind=True)
+    binding = {"control_epoch": ack["control_epoch"], "admission_id": ack["admission_id"]}
+    gate.submit_command(
+        {"command_id": "cmd-retry", "action_id": "act-retry", "kind": "approve",
+         "expected_created_at": action["created_at"]},
+        phone_id="phone-1", device_scope="control",
+    )
+    assert gate.resolve_locally(action_id="act-retry", reason="local_settled", from_hook=True, **binding) == ["act-retry"]
+    assert gate.admit_and_register(action, has_online_client=True, bind=True)["admitted"]

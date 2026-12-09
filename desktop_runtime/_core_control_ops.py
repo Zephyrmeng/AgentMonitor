@@ -133,11 +133,26 @@ def core_control_state(core):
     return {**state, "has_controllable_phone": core.pairings.has_controllable_phone()}
 
 
-def core_observe_local_resolution(core, events) -> list[str]:
+def _remember_raw_settled_at(core, events, settled_at: str | None) -> None:
+    if not isinstance(settled_at, str) or not settled_at or not isinstance(events, (list, tuple)):
+        return
+    cache = getattr(core, "_raw_hook_settled_at", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        setattr(core, "_raw_hook_settled_at", cache)
+    for ev in events:
+        if isinstance(ev, dict) and isinstance(ev.get("event_id"), str) and ev["event_id"]:
+            cache[ev["event_id"]] = settled_at
+    while len(cache) > 256:
+        cache.pop(next(iter(cache)), None)
+
+
+def core_observe_local_resolution(core, events, *, settled_at_override: str | None = None) -> list[str]:
     """Best-effort auto-withdraw of pending cards when a local terminal event settles an action."""
     gate = getattr(core, "control_gate", None)
     if gate is None or not isinstance(events, (list, tuple)):
         return []
+    raw_times = getattr(core, "_raw_hook_settled_at", None)
     removed: list[str] = []
     for event in events:
         if not isinstance(event, dict) or event.get("event_type") not in _SETTLED_EVENT_TYPES:
@@ -151,10 +166,17 @@ def core_observe_local_resolution(core, events) -> list[str]:
             if event["event_type"] not in _SESSION_TERMINAL:
                 continue
             request_id = None
+        ev_id = event.get("event_id")
+        eff_settled_at = settled_at_override
+        if not eff_settled_at and isinstance(raw_times, dict) and isinstance(ev_id, str):
+            eff_settled_at = raw_times.get(ev_id)
+        if not eff_settled_at:
+            eff_settled_at = event.get("observed_at")
         try:
             removed.extend(gate.resolve_locally(
                 run_id=payload.get("run_id") or event.get("run_id"),
-                request_id=request_id, reason="local_settled"))
+                request_id=request_id, reason="local_settled",
+                settled_at=eff_settled_at))
         except Exception:
             continue
     return _dedupe(removed)
@@ -162,13 +184,16 @@ def core_observe_local_resolution(core, events) -> list[str]:
 
 def core_observe_raw_hook_settlement(core, source: str, record: dict, events=None) -> list[str]:
     """Best-effort auto-withdraw for raw hook records that settle locally without producing events."""
-    removed = list(core_observe_local_resolution(core, events or ()))
+    settled_at = record.get("observed_at") if isinstance(record, dict) and isinstance(record.get("observed_at"), str) else None
+    event_batch = events if isinstance(events, (list, tuple)) else ()
+    if settled_at:
+        _remember_raw_settled_at(core, event_batch, settled_at)
+    removed = list(core_observe_local_resolution(core, event_batch, settled_at_override=settled_at))
     gate = getattr(core, "control_gate", None)
     if gate is None or not isinstance(record, dict):
         return _dedupe(removed)
     if record.get("hook_event_name") not in _RAW_SETTLEMENT_HOOK_EVENTS:
         return _dedupe(removed)
-    event_batch = events if isinstance(events, (list, tuple)) else ()
     run_ids = [rid for rid in (_event_run_id(event) for event in event_batch) if rid]
     session_id = record.get("session_id")
     if isinstance(session_id, str) and session_id:
@@ -187,10 +212,15 @@ def core_observe_raw_hook_settlement(core, source: str, record: dict, events=Non
         request_id = None
     elif dsh_request and not request_id:
         return _dedupe(removed)
+    if not settled_at:
+        settled_at = next(
+            (ev.get("observed_at") for ev in event_batch if isinstance(ev, dict) and isinstance(ev.get("observed_at"), str)),
+            None,
+        )
     for run_id in dict.fromkeys(run_ids):
         try:
             removed.extend(gate.resolve_locally(run_id=run_id, request_id=request_id, reason="local_settled",
-                                                from_hook=dsh_request))
+                                                from_hook=dsh_request, settled_at=settled_at))
         except Exception:
             continue
     return _dedupe(removed)

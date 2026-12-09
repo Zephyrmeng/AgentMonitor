@@ -116,8 +116,14 @@ def _fallback_kimi_providers(text: str) -> dict | None:
     """Read simple TOML tables on 3.10. Ambiguous syntax invalidates discovery."""
     providers: dict = {}
     current = None
+    ml_delim: str | None = None
     for raw in text.split("\n"):
         line = raw.strip()
+        if ml_delim is not None:
+            probe = line.replace("\\\\", "").replace('\\"', "") if ml_delim == '"""' else line
+            if ml_delim in probe:
+                ml_delim = None
+            continue
         if not line or line.startswith("#"):
             continue
         array_section = _TOML_ARRAY_SECTION.fullmatch(line)
@@ -137,9 +143,17 @@ def _fallback_kimi_providers(text: str) -> dict | None:
                     return None
                 providers[name] = current = {}
             continue
-        # Installer-generated hook commands use JSON-compatible escaped quotes.
-        if current is None and re.fullmatch(r'[\w-]+\s*=\s*"(?:[^"\\]|\\.)*"\s*(?:#.*)?', line):
-            continue
+        if current is None:
+            ml = re.match(r'^[\w-]+\s*=\s*("""|\'\'\')(.*)$', line)
+            if ml:
+                delim, rest = ml.group(1), ml.group(2)
+                probe = rest.replace("\\\\", "").replace('\\"', "") if delim == '"""' else rest
+                if delim not in probe:
+                    ml_delim = delim
+                continue
+            # Installer-generated hook commands use JSON-compatible escaped quotes.
+            if re.fullmatch(r'[\w-]+\s*=\s*"(?:[^"\\]|\\.)*"\s*(?:#.*)?', line):
+                continue
         assignment = re.fullmatch(
             r"""([\w-]+)\s*=\s*(?:"([^"\\]*)"|'([^']*)'|([\w.+:-]+))\s*(?:#.*)?""", line,
         )
@@ -158,7 +172,7 @@ def _fallback_kimi_providers(text: str) -> dict | None:
             if key in current or (bare is not None and key in ("base_url", "api_key", "api_key_env")):
                 return None
             current[key] = next(v for v in (double, single, bare) if v is not None)
-    return providers
+    return None if ml_delim is not None else providers
 
 
 def _kimi_credential(host: str, token: str) -> dict:

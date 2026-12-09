@@ -392,18 +392,21 @@ def test_stop_without_live_descriptor_uses_core_lock(tmp_path, monkeypatch, desc
 
 @pytest.mark.parametrize("command", [
     None, "user-status", "python _statusline_script.py", "python 'claude_statusline_bridge.py",
-    "agent-monitor-hook --claude-statusline-bridge --state-dir other"])
+    "agent-monitor-hook --claude-statusline-bridge --state-dir other",
+    "echo -IB -m collector.claude_statusline_bridge --state-dir {state_dir}",
+    "echo -IB /tmp/desktop_runtime/_statusline_script.py --state-dir {state_dir}"])
 def test_uninstall_preserves_unowned_claude_settings_bytes(tmp_path, command):
     from desktop_runtime._claude_bridge_ops import apply_claude_statusline_bridge
 
     config = tmp_path / "claude" / "settings.json"
     config.parent.mkdir()
+    data_dir = tmp_path / "data"
     fields = {"model": "example"}
     if command:
-        fields["statusLine"] = {"command": command}
+        fields["statusLine"] = {"command": command.format(state_dir=data_dir.resolve())}
     original = (json.dumps(fields, separators=(",", ":")) + "\r\n").encode("utf-8-sig")
     config.write_bytes(original)
-    assert not apply_claude_statusline_bridge(data_dir=tmp_path / "data", claude_installed=True,
+    assert not apply_claude_statusline_bridge(data_dir=data_dir, claude_installed=True,
                                                claude_settings_path=config, enabled=False)
     assert config.read_bytes() == original and list(config.parent.iterdir()) == [config]
 
