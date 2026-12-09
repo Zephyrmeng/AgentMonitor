@@ -126,7 +126,6 @@ internal fun OverviewScreen(
     onConnect: () -> Unit,
     onRetry: () -> Unit,
     onRun: (String) -> Unit,
-    effectiveSnapshot: MonitorSnapshot? = received?.snapshot,
     canSwitchToRemote: Boolean = false,
     switchingRemote: Boolean = false,
     switchError: String? = null,
@@ -140,15 +139,13 @@ internal fun OverviewScreen(
     onScrollCompactChange: (Boolean) -> Unit = {},
 ) {
     val snapshot = received?.snapshot
-    val displaySnapshot = effectiveSnapshot ?: snapshot
-    val treeSnapshot = displaySnapshot
     val reduceMotion = LocalResolvedEffect.current.reduceMotion
     val collapsedProjectIdsState = rememberSaveable(sampleScenario, stateSaver = collapsedProjectsSaver) {
         mutableStateOf(emptySet<String>())
     }
     val collapsedProjectIds = collapsedProjectIdsState.value
-    val titles = remember(treeSnapshot) { SnapshotTitles(treeSnapshot?.runs.orEmpty(), treeSnapshot?.projects.orEmpty()) }
-    val allMatchingRuns = remember(treeSnapshot, filter) { filter.visibleRuns(treeSnapshot) }
+    val titles = remember(snapshot) { SnapshotTitles(snapshot?.runs.orEmpty(), snapshot?.projects.orEmpty()) }
+    val allMatchingRuns = remember(snapshot, filter) { filter.visibleRuns(snapshot) }
     val primaryVisibleRuns = remember(allMatchingRuns, filter) {
         if (filter == RunFilter.FAILED) allMatchingRuns.filterValues { !it.failureAcknowledged } else allMatchingRuns
     }
@@ -156,13 +153,13 @@ internal fun OverviewScreen(
         if (filter == RunFilter.FAILED) allMatchingRuns.filterValues { it.failureAcknowledged } else emptyMap()
     }
     val projectItems = remember(titles, primaryVisibleRuns, collapsedProjectIds) {
-        buildProjectTree(treeSnapshot?.projects.orEmpty(), primaryVisibleRuns, collapsedProjectIds, titles = titles)
+        buildProjectTree(snapshot?.projects.orEmpty(), primaryVisibleRuns, collapsedProjectIds, titles = titles)
     }
-    val childCounts = remember(treeSnapshot?.runs) {
-        treeSnapshot?.runs.orEmpty().mapNotNull { run -> run.parentRunId?.takeIf { it != run.runId } }
+    val childCounts = remember(snapshot?.runs) {
+        snapshot?.runs.orEmpty().mapNotNull { run -> run.parentRunId?.takeIf { it != run.runId } }
             .groupingBy { it }.eachCount()
     }
-    val highlights = rememberRunHighlights(treeSnapshot, sampleScenario, visible)
+    val highlights = rememberRunHighlights(snapshot, sampleScenario, visible)
     val latestOnRun by rememberUpdatedState(onRun)
     val stableOnRun = remember { { runId: String -> latestOnRun(runId) } }
     val onToggleProject = remember(collapsedProjectIdsState) {
@@ -172,9 +169,9 @@ internal fun OverviewScreen(
     }
 
     ReadingAnchorList(
-        projectItems, ReadingContext(treeSnapshot?.authorityId, sampleScenario, filter, collapsedProjectIds),
+        projectItems, ReadingContext(snapshot?.authorityId, sampleScenario, filter, collapsedProjectIds),
         contentPadding, ProjectTreeRow::key,
-        retainOrder = { order -> buildProjectTree(treeSnapshot?.projects.orEmpty(), primaryVisibleRuns, collapsedProjectIds, order, titles) },
+        retainOrder = { order -> buildProjectTree(snapshot?.projects.orEmpty(), primaryVisibleRuns, collapsedProjectIds, order, titles) },
         countInsertion = { it is ProjectTreeRow.RunItem || it is ProjectTreeRow.ProjectHeader && it.collapsed },
     ) { listState, presented ->
         ReportScrollCompact(
@@ -185,26 +182,26 @@ internal fun OverviewScreen(
         )
 
         val sections = remember(presented) { groupProjectTreeSections(presented) }
-        val uiSections = remember(sections, queue.pendingByRunId, treeSnapshot?.dataAsOf, childCounts, titles, highlights) {
+        val uiSections = remember(sections, queue.pendingByRunId, snapshot?.dataAsOf, childCounts, titles, highlights) {
             projectOverviewSections(
                 sections = sections,
                 pendingByRunId = queue.pendingByRunId,
-                dataAsOf = treeSnapshot?.dataAsOf,
+                dataAsOf = snapshot?.dataAsOf,
                 childCounts = childCounts,
                 titles = titles,
                 highlights = highlights,
             )
         }
         val ackedSegments = remember(
-            ackedFailedRuns, treeSnapshot?.projects, collapsedProjectIds,
-            queue.pendingByRunId, treeSnapshot?.dataAsOf, childCounts, titles, highlights,
+            ackedFailedRuns, snapshot?.projects, collapsedProjectIds,
+            queue.pendingByRunId, snapshot?.dataAsOf, childCounts, titles, highlights,
         ) {
             buildAcknowledgedFailedSegments(
-                projects = treeSnapshot?.projects.orEmpty(),
+                projects = snapshot?.projects.orEmpty(),
                 ackedRuns = ackedFailedRuns,
                 collapsedProjectIds = collapsedProjectIds,
                 pendingByRunId = queue.pendingByRunId,
-                dataAsOf = treeSnapshot?.dataAsOf,
+                dataAsOf = snapshot?.dataAsOf,
                 childCounts = childCounts,
                 titles = titles,
                 highlights = highlights,
@@ -216,16 +213,15 @@ internal fun OverviewScreen(
         }
         val showConnectionCard = shouldShowOverviewConnectionCard(sampleScenario, profile, phase)
         val showSummaryDeck = profile != null || sampleScenario != SampleScenario.NONE
-        val usageSnapshot = displaySnapshot ?: snapshot
-        val quotaReferenceNow = remember(usageSnapshot, sampleScenario) {
+        val quotaReferenceNow = remember(snapshot, sampleScenario) {
             resolveQuotaReferenceNow(
-                snapshot = usageSnapshot,
-                usage = usageSnapshot?.usageSummary,
+                snapshot = snapshot,
+                usage = snapshot?.usageSummary,
                 wallNow = if (sampleScenario == SampleScenario.NONE) Instant.now() else null,
             )
         }
-        val showUsageDock = remember(usageSnapshot, quotaReferenceNow) {
-            val usage = usageSnapshot?.usageSummary
+        val showUsageDock = remember(snapshot, quotaReferenceNow) {
+            val usage = snapshot?.usageSummary
             usage != null && buildOverviewQuotaDockUiModel(usage, quotaReferenceNow).items.isNotEmpty()
         }
         var quotaExpanded by rememberSaveable(sampleScenario) { mutableStateOf(false) }
@@ -247,7 +243,7 @@ internal fun OverviewScreen(
                             OverviewConnectionCard(
                                 profile = profile,
                                 status = ConnectionStatus(phase, resolveConnectionSnapshotInstant(received)),
-                                snapshot = displaySnapshot,
+                                snapshot = snapshot,
                                 active = active,
                                 canSwitchToRemote = canSwitchToRemote,
                                 switchingRemote = switchingRemote,
@@ -263,7 +259,7 @@ internal fun OverviewScreen(
                     }
                     if (showSummaryDeck) {
                         OverviewSummary(
-                            snapshot = displaySnapshot,
+                            snapshot = snapshot,
                             transport = transport,
                             queue = queue,
                             filter = filter,
@@ -286,12 +282,13 @@ internal fun OverviewScreen(
             if (showUsageDock) {
                 item("usage-summary", contentType = "usage-summary") {
                     OverviewQuotaCompactDock(
-                        usage = requireNotNull(usageSnapshot?.usageSummary),
+                        usage = requireNotNull(snapshot?.usageSummary),
                         expanded = quotaExpanded,
                         onToggle = { quotaExpanded = !quotaExpanded },
                         modifier = sectionGap,
                         attachedToDeck = showSummaryDeck,
                         referenceNow = quotaReferenceNow,
+                        followWallClock = sampleScenario == SampleScenario.NONE,
                     )
                 }
             }
@@ -317,9 +314,9 @@ internal fun OverviewScreen(
                     onRun = stableOnRun,
                 )
             }
-            if (treeSnapshot != null && projectSegments.isEmpty()) item("empty-filter", contentType = "empty-filter") {
+            if (snapshot != null && projectSegments.isEmpty()) item("empty-filter", contentType = "empty-filter") {
                 OverviewFilterEmptyCard(
-                    message = filter.emptyMessage(treeSnapshot),
+                    message = filter.emptyMessage(snapshot),
                     canResetFilter = filter != RunFilter.ALL,
                     onResetFilter = { onFilter(RunFilter.ALL) },
                 )

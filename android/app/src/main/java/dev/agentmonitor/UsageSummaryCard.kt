@@ -20,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -47,12 +48,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.round
+import kotlinx.coroutines.delay
 
 private val quotaMiniChipShape = RoundedCornerShape(9.dp)
 private val quotaExpandedRowShape = RoundedCornerShape(11.dp)
@@ -70,52 +71,6 @@ internal fun shouldShowUsageSummary(snapshot: MonitorSnapshot?): Boolean {
     if (usage.sources.isEmpty()) return false
     val refNow = resolveQuotaReferenceNow(snapshot, usage)
     return buildOverviewQuotaDockUiModel(usage, refNow).items.isNotEmpty()
-}
-
-internal fun formatCompactTokens(tokens: Long?): String {
-    if (tokens == null || tokens < 0L) return "—"
-    return when {
-        tokens < 1_000L -> tokens.toString()
-        tokens < 999_950L -> String.format(Locale.US, "%.1fK", tokens / 1_000.0)
-        tokens < 999_995_000L -> String.format(Locale.US, "%.2fM", tokens / 1_000_000.0)
-        else -> String.format(Locale.US, "%.2fB", tokens / 1_000_000_000.0)
-    }
-}
-
-internal fun formatQuotaPercent(pct: Double?): String {
-    if (pct == null || !pct.isFinite()) return "—"
-    val clamped = pct.coerceIn(0.0, 100.0)
-    val rounded = round(clamped)
-    return if (abs(clamped - rounded) < 0.05) {
-        "${rounded.toInt()}%"
-    } else {
-        String.format(Locale.US, "%.1f%%", clamped)
-    }
-}
-
-internal fun quotaProgressFraction(pct: Double?): Float =
-    if (pct == null || !pct.isFinite()) 0f else (pct / 100.0).toFloat().coerceIn(0f, 1f)
-
-internal fun formatUsageTokenBreakdown(source: UsageSourceSummary): String? {
-    val breakdownSum = (source.todayInputTokens ?: 0L) + (source.todayCachedInputTokens ?: 0L) + (source.todayOutputTokens ?: 0L)
-    if (breakdownSum <= 0L && (source.todayTotalTokens ?: 0L) <= 0L) return null
-    val parts = buildList {
-        source.todayInputTokens?.let { add("输入 ${formatCompactTokens(it)}") }
-        source.todayCachedInputTokens?.let { add("缓存 ${formatCompactTokens(it)}") }
-        source.todayOutputTokens?.let { add("输出 ${formatCompactTokens(it)}") }
-    }
-    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
-}
-
-internal fun formatQuotaWindowMeta(
-    pct: Double?,
-    resetAt: String?,
-    zone: ZoneId = ZoneId.systemDefault(),
-    today: LocalDate = LocalDate.now(zone),
-): String {
-    val pctText = formatQuotaPercent(pct)
-    val resetText = resetAt?.let { DisplayMapper.displayMinutes(it, zone, today) }?.takeIf { it != "—" }
-    return if (resetText != null) "$pctText · 重置 $resetText" else pctText
 }
 
 @Composable
@@ -141,8 +96,27 @@ internal fun OverviewQuotaCompactDock(
     modifier: Modifier = Modifier,
     attachedToDeck: Boolean = true,
     referenceNow: Instant? = DisplayMapper.instant(usage.capturedAt),
+    followWallClock: Boolean = true,
 ) {
-    val dock = remember(usage, referenceNow) { buildOverviewQuotaDockUiModel(usage, referenceNow) }
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    var now by remember(usage, referenceNow, resumed, followWallClock) {
+        mutableStateOf(if (followWallClock) maxOf(referenceNow ?: Instant.MIN, Instant.now()) else referenceNow)
+    }
+    val dock = remember(usage, now) { buildOverviewQuotaDockUiModel(usage, now) }
+    if (followWallClock && resumed) {
+        // Wake only at the next observed deadline, even if no new snapshot arrives.
+        val deadline = remember(usage, now) { now?.let(usage::nextQuotaResetAfter) }
+        LaunchedEffect(usage, referenceNow, deadline) {
+            if (deadline == null) return@LaunchedEffect
+            var wallNow = Instant.now()
+            while (wallNow < deadline) {
+                delay(Duration.between(wallNow, deadline).toMillis().coerceAtLeast(1L))
+                wallNow = Instant.now()
+            }
+            now = wallNow
+        }
+    }
     if (dock.items.isEmpty()) return
 
     val colors = LocalSoftGlassColors.current
@@ -460,11 +434,12 @@ private fun QuotaRemainingWindowCell(window: QuotaWindowUiModel, modifier: Modif
         QuotaSeverity.CRITICAL -> colors.failed
         QuotaSeverity.WARN -> colors.attention
         QuotaSeverity.NORMAL -> colors.running
+        null -> Color.Transparent
     }
     val metaColor = when (window.severity) {
         QuotaSeverity.CRITICAL -> colors.failed
         QuotaSeverity.WARN -> colors.attention
-        QuotaSeverity.NORMAL -> colors.textSecondary
+        QuotaSeverity.NORMAL, null -> colors.textSecondary
     }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -479,6 +454,7 @@ private fun QuotaRemainingWindowCell(window: QuotaWindowUiModel, modifier: Modif
                 style = tabularStyle(MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)),
             )
         }
+        if (window.remainingPct == null) return@Column
         Box(Modifier.fillMaxWidth().height(4.dp).clip(quotaTrackShape).background(colors.dividerSubtle, quotaTrackShape)) {
             if (window.progressFraction > 0f) {
                 Box(Modifier.fillMaxWidth(window.progressFraction).fillMaxHeight().background(accent, quotaTrackShape))

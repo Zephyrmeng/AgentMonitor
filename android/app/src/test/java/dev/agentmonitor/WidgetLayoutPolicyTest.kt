@@ -361,7 +361,7 @@ class WidgetLayoutPolicyTest {
         for ((pending, failed) in listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1)) {
             val summary = snapshot.summary.copy(pendingAttentionCount = pending, failedCount = failed)
             assertEquals(RouteDestination(if (pending + failed > 0) Tab.ATTENTION else Tab.OVERVIEW),
-                MonitorRoute.StatusSmart.destination(snapshot.copy(summary = summary)))
+                MonitorRoute.StatusSmart.destination(snapshot.copy(summary = summary, runs = emptyList(), pendingItems = emptyList())))
         }
         assertEquals(RouteDestination(Tab.OVERVIEW), MonitorRoute.StatusSmart.destination(null))
     }

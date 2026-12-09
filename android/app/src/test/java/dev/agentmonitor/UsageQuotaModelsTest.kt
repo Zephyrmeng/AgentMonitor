@@ -152,7 +152,7 @@ class UsageQuotaModelsTest {
         assertTrue(bottleneckUi.detailLine.orEmpty().contains("输入 310.0K"))
 
         // 2. Expired resetAt fallback: 5h had 95% used last night, resetAt is 01:00Z (earlier than now 06:00Z).
-        // Client must treat 5h as reset (100% remaining) instead of false-alarming !剩5%!
+        // Keep the expired row visible; only the 7d observation contributes to the chip.
         val codexStale5h = codexBottleneck.copy(
             source = Source.CODEX_CLI,
             window5hUsedPct = 95.0,
@@ -165,9 +165,8 @@ class UsageQuotaModelsTest {
         assertEquals(74, guardedUi.primaryRemainingPct)
         assertEquals(QuotaSeverity.NORMAL, guardedUi.severity)
         assertEquals("74%", guardedUi.compactChipText)
-        assertEquals(100, guardedUi.windows[0].remainingPct)
-        assertTrue(guardedUi.windows[0].wasExpiredReset)
-        assertEquals("剩 100%", guardedUi.windows[0].metaText)
+        assertNull(guardedUi.windows[0].remainingPct)
+        assertEquals("待刷新", guardedUi.windows[0].metaText)
 
         // 3. Exact three-tier threshold boundaries (>25% NORMAL, 11%..25% WARN ▲剩, <=10% CRITICAL !剩).
         fun tierForUsed(used: Double) = deriveQuotaSourceUiModel(
@@ -319,16 +318,16 @@ class UsageQuotaModelsTest {
             cycleResetAt = "2026-12-01T00:00:00Z", // <= now -> cycle reset!
         )
         val resetCreditsUi = deriveQuotaSourceUiModel(expiredCreditsOnly, referenceNow = now, zone = shanghai, today = today)
-        assertEquals(100, resetCreditsUi.primaryRemainingPct)
-        assertEquals("100%", resetCreditsUi.compactChipText)
-        assertEquals("剩 100%", resetCreditsUi.windows.single().metaText)
+        assertNull(resetCreditsUi.primaryRemainingPct)
+        assertEquals("待刷新", resetCreditsUi.compactChipText)
+        assertEquals("待刷新", resetCreditsUi.windows.single().metaText)
         assertFalse(resetCreditsUi.windows.single().metaText.contains("120"))
         assertFalse(resetCreditsUi.detailLine.orEmpty().contains("120"))
 
         val expiredCycleWithCredits = expiredCreditsOnly.copy(cycleUsedPct = 94.0, cycleWindowKind = "monthly")
         val resetCycleUi = deriveQuotaSourceUiModel(expiredCycleWithCredits, referenceNow = now, zone = shanghai, today = today)
-        assertEquals(100, resetCycleUi.primaryRemainingPct)
-        assertEquals("剩 100%", resetCycleUi.windows.single().metaText)
+        assertNull(resetCycleUi.primaryRemainingPct)
+        assertEquals("待刷新", resetCycleUi.windows.single().metaText)
         assertFalse(resetCycleUi.detailLine.orEmpty().contains("120"))
 
         // Wide screen without horizontal overflow (maxValue == 0) never shows +N badge.
@@ -435,7 +434,7 @@ class UsageQuotaModelsTest {
 
     @Test
     fun kimiStaleWhileIdlePreservesCachedWindowShowsNeutralColdStartAndSeparatesTrueAuthExpired() {
-        // 1. Stale with cached percentage windows: shows normal 64% + progress bar (never overwritten by "需授权"),
+        // 1. Stale with cached percentage windows: shows a marked 64% + progress bar (never overwritten by "需授权"),
         // and expanded detail line softly indicates cached balance awaiting next session refresh.
         val kimiStaleCached = UsageSourceSummary(
             source = Source.KIMI_CODE,
@@ -451,7 +450,7 @@ class UsageQuotaModelsTest {
         val cachedUi = deriveQuotaSourceUiModel(kimiStaleCached, referenceNow = now, zone = shanghai, today = today)
         assertEquals(64, cachedUi.primaryRemainingPct)
         assertEquals(QuotaSeverity.NORMAL, cachedUi.severity)
-        assertEquals("64%", cachedUi.compactChipText)
+        assertEquals("旧 64%", cachedUi.compactChipText)
         assertTrue(cachedUi.showProgressBar)
         assertFalse(cachedUi.isAuthExpired)
         assertEquals("今日 180K", cachedUi.todayBadgeText)
