@@ -56,11 +56,12 @@ def _parse_utc_epoch(value):
 
 
 class Outbox:
-    def __init__(self, path, max_queue_size=4096, producer_id="mac-collector", *, timeout=0.15):
+    def __init__(self, path, max_queue_size=4096, producer_id="mac-collector", *, timeout=0.15, clock=None):
         if type(max_queue_size) is not int or max_queue_size < 1:
             raise ValueError("Invalid queue capacity")
         self.capacity = max_queue_size
         self.producer = producer_id
+        self._now = now_utc if clock is None else clock
         self.epoch = uuid4().hex
         self.seq = 0
         self._peek_cache = None
@@ -190,7 +191,7 @@ class Outbox:
     def _make_envelope(self, kind, payload):
         self.seq += 1
         return dict(protocol_version=1, event_id=uuid4().hex, producer_id=self.producer,
-                    producer_epoch=self.epoch, seq=self.seq, observed_at=now_utc(),
+                    producer_epoch=self.epoch, seq=self.seq, observed_at=self._now(),
                     event_type=kind, payload=payload)
 
     def _emit(self, kind, payload):

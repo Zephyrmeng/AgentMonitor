@@ -289,7 +289,7 @@ def test_fallback_kimi_with_installer_hook_tables(tmp_path, monkeypatch, source)
 
 def test_fallback_kimi_skips_multiline_hook_strings(tmp_path, monkeypatch):
     (tmp_path / "config.toml").write_text(
-        '[[hooks]]\nevent = "Stop"\ncommand = """\nline1\nline2\n"""\n'
+        '[[hooks]]\nevent = "Stop"\n"command" = """\nline1 \\""" still multiline\nline2\n"""\n'
         '[providers.kimi]\napi_key = "fixture-multiline-ok"\n',
         encoding="utf-8",
     )
@@ -297,7 +297,8 @@ def test_fallback_kimi_skips_multiline_hook_strings(tmp_path, monkeypatch):
     assert creds.discover_kimi_credentials(tmp_path, env={})["token"] == "fixture-multiline-ok"
 
 
-def test_desktop_configure_sender_telemetry_preserves_dsh_symlink_rejection(tmp_path):
+@pytest.mark.parametrize("dsh_home_expr", [None, "$LINK_ROOT/dsh-link", "%LINK_ROOT%/dsh-link"])
+def test_desktop_configure_sender_telemetry_preserves_dsh_symlink_rejection(tmp_path, dsh_home_expr):
     from types import SimpleNamespace
     from desktop_runtime._quota_settings import QuotaSettings, configure_sender_telemetry
 
@@ -305,16 +306,19 @@ def test_desktop_configure_sender_telemetry_preserves_dsh_symlink_rejection(tmp_
     actual.mkdir()
     (actual / ".credentials.yaml").write_text("api_key: fixture-file-key\n", encoding="utf-8")
     (actual / ".credentials.yaml").chmod(0o600)
-    link = tmp_path / "home" / ".dsh"
-    link.parent.mkdir()
+    link = (tmp_path / "home" / ".dsh") if dsh_home_expr is None else (tmp_path / "dsh-link")
+    link.parent.mkdir(exist_ok=True)
     link.symlink_to(actual, target_is_directory=True)
+    env = {"DEEPSEEK_API_KEY": "fixture-env-key", "LINK_ROOT": str(tmp_path)}
+    if dsh_home_expr is not None:
+        env["DSH_HOME"] = dsh_home_expr
     sender = SimpleNamespace(telemetry=None, _telemetry_lock=None)
     loop = configure_sender_telemetry(
         sender,
         data_dir=tmp_path / "data",
         quota=QuotaSettings(online_quota_enabled=True, online_quota_sources=("deepseek_harness",)),
         home_dir=tmp_path / "home",
-        env={"DEEPSEEK_API_KEY": "fixture-env-key"},
+        env=env,
     )
     assert loop.dsh_dir.is_symlink()
     assert probe_deepseek_online_quota(

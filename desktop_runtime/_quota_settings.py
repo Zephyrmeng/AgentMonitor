@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
 
 from collector.telemetry_loop import TelemetryLoop
 from collector.usage_probe_common import find_cli_binary
@@ -204,14 +205,21 @@ def _make_dsh_passive_callbacks(sender, resolved_data_dir: Path, board_observer=
     return is_enabled, active_hook_sessions, on_passive_events
 
 
+def _expand_dsh_env_path(base: Path, raw_value: str, env: dict[str, str]) -> Path:
+    value = re.sub(r"%([^%]+)%", lambda m: env.get(m[1], m[0]), raw_value)
+    value = re.sub(r"\$(?:\{([^}]+)\}|([A-Za-z_]\w*))", lambda m: env.get(m[1] or m[2], m[0]), value)
+    if value == "~" or value.startswith(("~/", "~\\")):
+        return base / value[2:]
+    cand = Path(value)
+    return cand if cand.is_absolute() else (base / cand)
+
+
 def _resolve_dsh_dir_unfollowed(base: Path, env: dict[str, str], config_dir=None) -> Path:
     """Locate DSH home while preserving a symlink leaf so downstream probes still reject symlinks."""
     for key in ("AGENT_MONITOR_DSH_DIR", "DSH_HOME"):
         val = (env.get(key) or "").strip()
         if val:
-            raw = Path(val).expanduser()
-            if not raw.is_absolute():
-                raw = base / raw
+            raw = _expand_dsh_env_path(base, val, env)
             if raw.is_symlink():
                 return raw
             return config_dir(base, val, ".dsh", env) if config_dir is not None else raw.resolve()

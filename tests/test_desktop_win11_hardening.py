@@ -394,7 +394,8 @@ def test_stop_without_live_descriptor_uses_core_lock(tmp_path, monkeypatch, desc
     None, "user-status", "python _statusline_script.py", "python 'claude_statusline_bridge.py",
     "agent-monitor-hook --claude-statusline-bridge --state-dir other",
     "echo -IB -m collector.claude_statusline_bridge --state-dir {state_dir}",
-    "echo -IB /tmp/desktop_runtime/_statusline_script.py --state-dir {state_dir}"])
+    "echo -IB /tmp/desktop_runtime/_statusline_script.py --state-dir {state_dir}",
+    "python3.11-config -IB -m collector.claude_statusline_bridge --state-dir {state_dir}"])
 def test_uninstall_preserves_unowned_claude_settings_bytes(tmp_path, command):
     from desktop_runtime._claude_bridge_ops import apply_claude_statusline_bridge
 

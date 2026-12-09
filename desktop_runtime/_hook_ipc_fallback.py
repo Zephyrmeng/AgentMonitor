@@ -269,7 +269,18 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
         capacity = redactor.config.get("max_queue_size", 4096)
         outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
+        raw_clock = None
+        if source == "deepseek_harness" and isinstance(record.get("observed_at"), str):
+            try:
+                from datetime import datetime, timezone
+                from shared.protocol.control import parse_utc_timestamp
+                obs_dt = parse_utc_timestamp(record["observed_at"])
+                if obs_dt <= datetime.now(timezone.utc).replace(microsecond=999999) + __import__("datetime").timedelta(seconds=60):
+                    raw_ts = obs_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                    raw_clock = lambda ts=raw_ts: ts
+            except ValueError:
+                raw_clock = None
+        with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25, clock=raw_clock) as queue:
             max_row = queue.db.execute("SELECT COALESCE(MAX(position), 0) FROM queue").fetchone()
             prev_max = int(max_row[0]) if max_row else 0
             observe_record(record, source, redactor, queue)

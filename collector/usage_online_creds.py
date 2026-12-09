@@ -112,6 +112,19 @@ _TOML_SECTION = re.compile(rf"\[ *({_TOML_PART}(?: *\. *{_TOML_PART})*) *\] *(?:
 _TOML_ARRAY_SECTION = re.compile(rf"\[\[ *({_TOML_PART}(?: *\. *{_TOML_PART})*) *\]\] *(?:#.*)?")
 
 
+def _scan_multiline_delim(line: str, delim: str) -> bool:
+    """Return True if an unescaped closing triple-quote delimiter appears in line."""
+    i, n = 0, len(line)
+    while i < n:
+        if delim == '"""' and line[i] == "\\":
+            i += 2
+            continue
+        if line.startswith(delim, i):
+            return True
+        i += 1
+    return False
+
+
 def _fallback_kimi_providers(text: str) -> dict | None:
     """Read simple TOML tables on 3.10. Ambiguous syntax invalidates discovery."""
     providers: dict = {}
@@ -120,8 +133,7 @@ def _fallback_kimi_providers(text: str) -> dict | None:
     for raw in text.split("\n"):
         line = raw.strip()
         if ml_delim is not None:
-            probe = line.replace("\\\\", "").replace('\\"', "") if ml_delim == '"""' else line
-            if ml_delim in probe:
+            if _scan_multiline_delim(line, ml_delim):
                 ml_delim = None
             continue
         if not line or line.startswith("#"):
@@ -144,15 +156,15 @@ def _fallback_kimi_providers(text: str) -> dict | None:
                 providers[name] = current = {}
             continue
         if current is None:
-            ml = re.match(r'^[\w-]+\s*=\s*("""|\'\'\')(.*)$', line)
+            if re.match(r"""^(?:"providers"|'providers'|providers)\s*\.""", line):
+                return None
+            ml = re.match(rf'^{_TOML_PART}\s*=\s*("""|\'\'\')(.*)$', line)
             if ml:
                 delim, rest = ml.group(1), ml.group(2)
-                probe = rest.replace("\\\\", "").replace('\\"', "") if delim == '"""' else rest
-                if delim not in probe:
+                if not _scan_multiline_delim(rest, delim):
                     ml_delim = delim
                 continue
-            # Installer-generated hook commands use JSON-compatible escaped quotes.
-            if re.fullmatch(r'[\w-]+\s*=\s*"(?:[^"\\]|\\.)*"\s*(?:#.*)?', line):
+            if re.match(rf'^{_TOML_PART}\s*=', line):
                 continue
         assignment = re.fullmatch(
             r"""([\w-]+)\s*=\s*(?:"([^"\\]*)"|'([^']*)'|([\w.+:-]+))\s*(?:#.*)?""", line,
