@@ -114,6 +114,10 @@ def load_kimi_quota_key(secret_store) -> str | None:
         raw = secret_store.load(KIMI_QUOTA_SECRET_SLOT)
     except Exception:
         return None
+    return _valid_kimi_key(raw)
+
+
+def _valid_kimi_key(raw):
     if isinstance(raw, str):
         stripped = raw.strip()
         if stripped and len(stripped) <= _MAX_KIMI_KEY_LEN and all(33 <= ord(c) <= 126 for c in stripped):
@@ -353,16 +357,21 @@ def configure_sender_telemetry(
 
 
 def build_public_quota_settings(core) -> dict:
-    storage_kind = (
-        core.secret_store.storage_kind()
-        if hasattr(core.secret_store, "storage_kind")
-        else "protected_file"
-    )
+    store = core.secret_store
+    if hasattr(store, "load_with_storage_kind"):
+        try:
+            value, storage_kind = store.load_with_storage_kind(KIMI_QUOTA_SECRET_SLOT)
+        except (OSError, RuntimeError, ValueError):
+            value, storage_kind = None, "unavailable"
+        has_key = _valid_kimi_key(value) is not None
+    else:
+        has_key = has_kimi_quota_key(store)
+        storage_kind = "unknown" if has_key else "none"
     return {
         **load_quota_settings(core.settings).to_public_dict(),
         "agy_cli_installed": probe_cli_installed("agy", home_dir=core.home, env=core.env),
         "codex_cli_installed": probe_cli_installed("codex", home_dir=core.home, env=core.env),
-        "has_kimi_quota_key": has_kimi_quota_key(core.secret_store),
+        "has_kimi_quota_key": has_key,
         "kimi_key_storage": storage_kind,
     }
 

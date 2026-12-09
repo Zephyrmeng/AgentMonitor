@@ -349,7 +349,7 @@ class MainWindow(QMainWindow):
         p_cnt, f_cnt, r_cnt = int(board.get("pending_count") or 0), int(board.get("failed_count") or 0), int(board.get("running_count") or 0)
         if self.agents._agents is None and (rep_ids := board.get("repairable_agents")):
             self.tabs.nav.set_badge(1, len(rep_ids), tone="warn")
-        self.tray.setToolTip(format_tray_tooltip(monitoring, p_cnt, f_cnt, r_cnt))
+        self.tray.setToolTip(format_tray_tooltip(monitoring, p_cnt, f_cnt, r_cnt, int(board.get("read_failed_count") or 0)))
         self._sync_tray_badge(p_cnt, f_cnt)
         if self.tray_popover.isVisible():
             self.tray_popover.update_snapshot(data, can_toggle=not self._busy, can_pair=not self._busy)

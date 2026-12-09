@@ -169,7 +169,10 @@ def test_dismiss_all_failed_runs_persists_and_survives_reload(tmp_path):
     core._board_mirror.observe_batch(_failed_pair())
     result = dismiss_board_failed_runs(core, now=NOW)
     assert result["dismissed"] == 2 and result["failed_count"] == 0
+    assert result["board"]["read_failed_count"] == 2
     assert result["board"]["attention_items"] == []
+    later = build_board_summary(core, core._board_mirror, now=NOW + timedelta(days=2))
+    assert later["read_failed_count"] == 2 and later["failed_count"] == 0
     watermarks = core.settings["dismissed_failed_runs"]
     assert watermarks == {
         "run-1": _iso(NOW - timedelta(minutes=5)), "run-2": _iso(NOW - timedelta(minutes=2)),

@@ -335,6 +335,7 @@ class StatusPage:
             board.get("attention_items") or [],
             int(board.get("pending_count") or 0),
             int(board.get("failed_count") or 0),
+            int(board.get("read_failed_count") or 0),
         )
         self.running_section.render(
             board.get("running_items") or [],

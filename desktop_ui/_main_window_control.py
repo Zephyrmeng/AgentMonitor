@@ -39,7 +39,7 @@ def enable_all_agents(window) -> None:
 
 
 def dismiss_failed_runs(window, run_ids=None) -> bool:
-    """Clear failed runs from the board mirror without polluting MainWindow."""
+    """Mark failure reminders as read and render the updated board."""
     if window._busy or window._quitting or window.client.runtime is None:
         return False
     window.feedback.set_shown(False); window._busy = True; window._update_controls()
@@ -54,7 +54,7 @@ def dismiss_failed_runs(window, run_ids=None) -> bool:
         board = result.data.get("board") if isinstance(result.data, dict) else None
         if isinstance(board, dict):
             window._status = {**window._status, "board_summary": board}; window._render_status(window._status)
-            window.show_toast("已清除失败记录")
+            window.show_toast("已将失败提醒标为已读")
         window.refresh()
 
     window.client.dismiss_failed(run_ids=run_ids, callback=finished)

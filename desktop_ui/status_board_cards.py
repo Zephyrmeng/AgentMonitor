@@ -131,7 +131,7 @@ class AttentionBoardSection:
         head.addWidget(self.title_lbl)
         head.addStretch()
         head.addWidget(self.count_pill)
-        self.dismiss_failed_btn = button("清除失败", self._trigger_dismiss_failed)
+        self.dismiss_failed_btn = button("标记失败为已读", self._trigger_dismiss_failed)
         self.dismiss_failed_btn.setStyleSheet("min-height: 24px; padding: 2px 10px; font-size: 12px;")
         self.dismiss_failed_btn.hide()
         head.addWidget(self.dismiss_failed_btn)
@@ -153,8 +153,8 @@ class AttentionBoardSection:
         if self._on_dismiss_failed is not None:
             self._on_dismiss_failed()
 
-    def render(self, items: list[dict], pending_count: int, failed_count: int) -> None:
-        has_any = bool(items) or (pending_count + failed_count) > 0
+    def render(self, items: list[dict], pending_count: int, failed_count: int, read_failed: int = 0) -> None:
+        has_any = bool(items) or (pending_count + failed_count + read_failed) > 0
         if not has_any:
             for r in self.rows:
                 r.hide()
@@ -167,7 +167,9 @@ class AttentionBoardSection:
             parts.append(f"{pending_count} 待处理")
         if failed_count > 0:
             parts.append(f"{failed_count} 失败")
-        pill_tone = "bad" if failed_count > 0 else "warn"
+        if read_failed:
+            parts.append(f"{read_failed} 项失败（已读）")
+        pill_tone = "bad" if failed_count else "warn" if pending_count else "neutral"
         set_pill(self.count_pill, " · ".join(parts) or f"{len(items)} 项", pill_tone)
         for idx, r in enumerate(self.rows):
             if idx < len(items):
@@ -175,7 +177,7 @@ class AttentionBoardSection:
                 r.show()
             else:
                 r.hide()
-        self.banner.set_shown(bool(items))
+        self.banner.set_shown(has_any)
 
 
 class RunningBoardSection:
@@ -253,12 +255,14 @@ class _QuotaTile(_ClickableTile):
         self.name_lbl.setText(item.get("label") or agent_display_name(brand_id))
         badge_txt = item.get("state_badge") or ""
         self.state_chip.setText(badge_txt)
+        observed_at = item.get("source_updated_at")
+        self.state_chip.setToolTip(f"来源观测时间 {observed_at}" if observed_at else "")
         self.state_chip.setVisible(bool(badge_txt))
         q_state = item.get("quota_state") or "fresh"
         rem = item.get("min_remaining_pct")
         if q_state in ("auth_expired", "probe_error"):
             self.state_chip.setStyleSheet(f"padding: 1px 6px; font-size: 10px; background: {p.failed_soft}; color: {p.failed};")
-        elif q_state == "stale":
+        elif q_state in ("stale", "window_reset"):
             self.state_chip.setStyleSheet(f"padding: 1px 6px; font-size: 10px; background: {p.attention_soft}; color: {p.attention};")
         else:
             self.state_chip.setStyleSheet("padding: 1px 6px; font-size: 10px;")

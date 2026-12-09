@@ -25,7 +25,7 @@ from ._core_control_ops import (
 from ._core_remote import build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile
 from ._core_status import inspect_activity
 from ._core_v12_ops import (
-    _default_display_name, _packaged_commands, build_core_offer_uri, core_diagnostics_summary, core_enable_all_agents, core_hook_health,
+    _default_display_name, _packaged_commands, activate_profile_mirror, build_core_offer_uri, core_diagnostics_summary, core_enable_all_agents, core_hook_health,
     core_run_doctor, core_run_doctor_probe, dismiss_board_failed_runs, enrich_core_interfaces, enrich_core_status, make_guarded_remote_transport,
     snapshot_core_for_doctor)
 from ._quota_settings import build_public_quota_settings, disable_core_claude_bridge, load_quota_settings, update_core_settings
@@ -137,7 +137,7 @@ class DesktopCore:
             self.data_dir, self.mapping_path, local_ingest=self._ingest_local,
             secret_store=self.secret_store, remote_transport=self._guard_remote,
             quota_settings=load_quota_settings(self.settings), home_dir=self.home,
-            env=self.env, board_observer=self._board_mirror.observe_batch,
+            env=self.env,
         )
         self.store = self.controller.profiles
         profiles = self.store.list_profiles()
@@ -153,6 +153,7 @@ class DesktopCore:
         self._save_settings(active_profile_id=active, lan_profile_id=lan_profile.profile_id,
                             restart_count=self.settings.get("restart_count", -1) + 1)
         self.controller._publish(active_profile_id=active)
+        self._bind_board(BoardMirror(active))
         init_core_control(self)
         app = create_lan_app(self.relay_path, self.pairings, control_gate=self.control_gate)
         self.lan = LanServer(app, self.identity, host=self.lan_host or self.settings.get("selected_ip"),
@@ -162,13 +163,18 @@ class DesktopCore:
                                    last_signal=lambda agent: self._signals.get(agent, (None, False)),
                                    control_enabled_provider=self.control_gate.is_enabled)
 
+    def _bind_board(self, mirror):
+        self._board_mirror = mirror
+        self.controller._board_observer = mirror.bind_sender()
+
     def _guard_remote(self, endpoint, bearer):
         return make_guarded_remote_transport(self, endpoint, bearer)
 
     async def _ingest_local(self, batch, *, drain_more=False):
+        mirror = self._board_mirror
         with delivery_lock(self.data_dir):
             res = await self.lan.ingest_local_events(batch, drain_more=drain_more)
-            self._board_mirror.observe_batch(batch)
+            mirror.observe_batch(batch, profile_id=self.settings["lan_profile_id"])
             core_observe_local_resolution(self, batch)
             return res
 
@@ -214,17 +220,7 @@ class DesktopCore:
         await self._activate(profile)
 
     async def _activate(self, profile):
-        started_lan = profile.mode == "lan" and not self.lan_running
-        if started_lan:
-            if self.lan._task is not None:
-                await self.lan.stop()
-            await self.lan.start()
-        try:
-            await self.controller.switch_profile(profile.profile_id)
-        except BaseException:
-            if started_lan:
-                await self.lan.stop()
-            raise
+        await activate_profile_mirror(self, profile)
 
     async def monitor_stop(self):
         await self.controller.stop()
@@ -414,7 +410,21 @@ class DesktopCore:
         return serialize_profiles(self)
 
     async def switch_profile(self, profile_id):
-        old = self.selected
+        # Keep the IPC gate until both the controller and persisted selection have settled.
+        task = asyncio.create_task(self._switch_profile(profile_id))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            settled = asyncio.gather(task, return_exceptions=True)
+            while not settled.done():
+                try:
+                    await asyncio.shield(settled)
+                except asyncio.CancelledError:
+                    continue
+            raise
+
+    async def _switch_profile(self, profile_id):
+        old, old_board = self.selected, self._board_mirror
         profile = self.store.get(profile_id)
         if old != profile or self.settings["active_profile_id"] != profile_id:
             if self.monitoring:
@@ -432,12 +442,15 @@ class DesktopCore:
                 self._save_settings(active_profile_id=profile_id)
             except OSError:
                 if self.monitoring:
+                    self._board_mirror = old_board
                     await self._start_profile(old)
                     if old.mode == "remote":
                         await self.lan.stop()
                 else:
                     self.controller._publish(active_profile_id=old.profile_id)
                 raise
+            if not self.monitoring:
+                self._bind_board(BoardMirror(profile_id))
             if profile.mode == "remote":
                 self.cancel_offer()
                 self.control_gate.handback_all("switched_to_remote", clear_grace=True)

@@ -393,7 +393,7 @@ def test_attention_dismiss_failed_button_ipc_and_mainwindow_wiring(monkeypatch):
         app.processEvents()
         assert win.tray_popover.isVisible() and not win.tray_popover.rows[0].isHidden()
 
-        cleared_board = {**board, "failed_count": 0, "attention_items": []}
+        cleared_board = {**board, "failed_count": 0, "read_failed_count": 1, "attention_items": []}
         dismiss_calls: list[dict] = []
 
         def fake_dismiss(run_ids=None, callback=None):
@@ -408,9 +408,11 @@ def test_attention_dismiss_failed_button_ipc_and_mainwindow_wiring(monkeypatch):
         assert dismiss_calls == [{"run_ids": None}]
         assert win._status["board_summary"]["failed_count"] == 0
         assert win.status.attention_section.dismiss_failed_btn.isHidden()
-        assert win.status.attention_section.banner._expanded is False
+        assert win.status.attention_section.banner._expanded is True
+        assert "已读" in win.status.attention_section.count_pill.text()
         assert win.tray_popover.rows[0].isHidden() and not win.tray_popover.empty_lbl.isHidden()
-        assert "全部正常" in win.tray.toolTip()
+        assert "1 项失败（已读）" in win.tray.toolTip() and "全部正常" not in win.tray.toolTip()
+        assert "已读" in win.tray_popover.attn_pill.text()
     finally:
         win.tray_popover.close(); win.tray.hide(); win.timer.stop(); win.close()
 
