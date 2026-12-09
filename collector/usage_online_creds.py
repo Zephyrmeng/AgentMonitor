@@ -158,7 +158,11 @@ def _fallback_kimi_providers(text: str) -> dict | None:
         if current is None:
             if re.match(r"""^(?:"providers"|'providers'|providers)\s*(?:\.|=)""", line):
                 return None
-            dotted = rf"{_TOML_PART}(?:\s*\.\s*{_TOML_PART})*"
+            # Fail closed on escaped first-segment quoted keys that could spell "providers".
+            if re.match(r'^"[^"]*\\[^"]*"\s*(?:\.|=)', line):
+                return None
+            skip_part = r"""(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')"""
+            dotted = rf"{skip_part}(?:\s*\.\s*{skip_part})*"
             ml = re.match(rf'^{dotted}\s*=\s*("""|\'\'\')(.*)$', line)
             if ml:
                 delim, rest = ml.group(1), ml.group(2)

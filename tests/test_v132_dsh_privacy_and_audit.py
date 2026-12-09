@@ -289,8 +289,8 @@ def test_fallback_kimi_with_installer_hook_tables(tmp_path, monkeypatch, source)
 
 def test_fallback_kimi_skips_multiline_hook_strings(tmp_path, monkeypatch):
     (tmp_path / "config.toml").write_text(
-        '[[hooks]]\nevent = "Stop"\ndetails."command" = """\nline1 \\""" still multiline\nline2\n"""\n'
-        '[providers.kimi]\napi_key = "fixture-multiline-ok"\n',
+        '[[hooks]]\nevent = "Stop"\ndetails."com\\u006dand" = """\nline1 \\""" still multiline\nline2\n"""\n'
+        'details."" = "ok"\n[providers.kimi]\napi_key = "fixture-multiline-ok"\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(creds, "tomllib", None)
