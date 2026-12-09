@@ -526,11 +526,12 @@ def test_desktop_core_rejects_symlink_root_before_writes(tmp_path):
     assert list(target.iterdir()) == []
 
 
-def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path):
+@pytest.mark.parametrize("raw_source", ["deepseek_harness", "dsh", "deepseek", "deepseek-harness"])
+def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path, raw_source):
     from types import SimpleNamespace
     from collector.outbox import Outbox
-    from collector.redactor import Redactor, alias
-    from desktop_runtime._core_control_ops import core_observe_local_resolution, core_observe_raw_hook_settlement
+    from collector.redactor import alias
+    from desktop_runtime._core_control_ops import core_observe_local_resolution
     from desktop_runtime._hook_ipc_fallback import ingest_raw_hook_record
 
     gate = ApprovalGate(tmp_path / "gate", enabled=True, clock=lambda: 2000.0)
@@ -547,7 +548,7 @@ def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path):
     core = SimpleNamespace(monitoring=True, control_gate=gate, _board_mirror=None,
                            controller=SimpleNamespace(state=state, state_path=state_path))
     late_record = {"hook_event_name": "Stop", "session_id": "dsh-sess-1", "observed_at": "2026-12-09T03:00:01Z"}
-    assert ingest_raw_hook_record(core, {"source": "deepseek_harness", "record": late_record})["accepted"] >= 1
+    assert ingest_raw_hook_record(core, {"source": raw_source, "record": late_record})["accepted"] >= 1
     with Outbox(profiles_root / profile_id / "outbox.sqlite") as q:
         persisted = [json.loads(body) for (body,) in q.db.execute("SELECT body FROM queue ORDER BY position").fetchall()]
     assert persisted and persisted[-1]["observed_at"].startswith("2026-12-09T03:00:01")

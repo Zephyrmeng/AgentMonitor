@@ -156,15 +156,16 @@ def _fallback_kimi_providers(text: str) -> dict | None:
                 providers[name] = current = {}
             continue
         if current is None:
-            if re.match(r"""^(?:"providers"|'providers'|providers)\s*\.""", line):
+            if re.match(r"""^(?:"providers"|'providers'|providers)\s*(?:\.|=)""", line):
                 return None
-            ml = re.match(rf'^{_TOML_PART}\s*=\s*("""|\'\'\')(.*)$', line)
+            dotted = rf"{_TOML_PART}(?:\s*\.\s*{_TOML_PART})*"
+            ml = re.match(rf'^{dotted}\s*=\s*("""|\'\'\')(.*)$', line)
             if ml:
                 delim, rest = ml.group(1), ml.group(2)
                 if not _scan_multiline_delim(rest, delim):
                     ml_delim = delim
                 continue
-            if re.match(rf'^{_TOML_PART}\s*=', line):
+            if re.match(rf'^{dotted}\s*=', line):
                 continue
         assignment = re.fullmatch(
             r"""([\w-]+)\s*=\s*(?:"([^"\\]*)"|'([^']*)'|([\w.+:-]+))\s*(?:#.*)?""", line,

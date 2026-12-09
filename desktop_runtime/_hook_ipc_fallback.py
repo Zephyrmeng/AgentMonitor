@@ -270,7 +270,7 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
         outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         raw_clock = None
-        if source == "deepseek_harness" and isinstance(record.get("observed_at"), str):
+        if source in {"deepseek_harness", "dsh", "deepseek", "deepseek-harness"} and isinstance(record.get("observed_at"), str):
             try:
                 from datetime import datetime, timezone
                 from shared.protocol.control import parse_utc_timestamp

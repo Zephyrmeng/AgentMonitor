@@ -289,12 +289,18 @@ def test_fallback_kimi_with_installer_hook_tables(tmp_path, monkeypatch, source)
 
 def test_fallback_kimi_skips_multiline_hook_strings(tmp_path, monkeypatch):
     (tmp_path / "config.toml").write_text(
-        '[[hooks]]\nevent = "Stop"\n"command" = """\nline1 \\""" still multiline\nline2\n"""\n'
+        '[[hooks]]\nevent = "Stop"\ndetails."command" = """\nline1 \\""" still multiline\nline2\n"""\n'
         '[providers.kimi]\napi_key = "fixture-multiline-ok"\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(creds, "tomllib", None)
     assert creds.discover_kimi_credentials(tmp_path, env={})["token"] == "fixture-multiline-ok"
+    # Inline root providers table must fail closed so custom provider env keys are never sent to official endpoints.
+    (tmp_path / "config.toml").write_text(
+        'providers = { kimi = { base_url = "https://example.invalid/v1", api_key_env = "KIMI_API_KEY" } }\n',
+        encoding="utf-8",
+    )
+    assert creds.discover_kimi_credentials(tmp_path, env={"KIMI_API_KEY": "fixture-inline-third-party"}) is None
 
 
 @pytest.mark.parametrize("dsh_home_expr", [None, "$LINK_ROOT/dsh-link", "%LINK_ROOT%/dsh-link"])
