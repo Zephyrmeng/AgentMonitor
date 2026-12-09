@@ -1,7 +1,7 @@
 """Read-only local SQLite usage probes for WorkBuddy and ZCode."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -22,6 +22,21 @@ from collector.usage_probe_common import (
 def _day_context(now, local_tz):
     from collector.usage_probe import resolve_local_day_bounds
     return resolve_local_day_bounds(now=now, local_tz=local_tz)
+
+
+def _day_query(column, start, end):
+    # SQLite columns may mix seconds, milliseconds, microseconds, nanoseconds
+    # and timezone-bearing ISO strings. Use indexable ranges for numeric rows.
+    ranges = [f"({column} >= ? AND {column} < ?)" for _ in range(4)]
+    params = [bound * scale for scale in (1, 1000, 10**6, 10**9) for bound in (start, end)]
+    # Text offsets can cross the UTC date. Keep adjacent dates and non-ISO
+    # strings for the same precise Python timestamp check as the numeric rows.
+    lower = datetime.fromtimestamp(start, timezone.utc).date() - timedelta(days=1)
+    upper = datetime.fromtimestamp(end, timezone.utc).date() + timedelta(days=1)
+    date_prefix = f"substr(trim({column}), 1, 10)"
+    ranges.append(f"({column} >= '' AND typeof({column}) = 'text' AND "
+                  f"(substr({column}, 5, 1) != '-' OR {date_prefix} BETWEEN ? AND ?))")
+    return " OR ".join(ranges), [*params, lower.isoformat(), upper.isoformat()]
 
 
 def _sum_credit_json(raw_credit_json: object) -> float:
@@ -69,16 +84,16 @@ def probe_workbuddy_local_usage(
     total_credits = 0.0
     latest_epoch: float | None = None
     try:
+        con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         cols = {row[1] for row in con.execute("PRAGMA table_info(session_usage)").fetchall()}
         if "credit_json" not in cols or "updated_at" not in cols:
             return None
-        cur = con.execute(
-            "SELECT updated_at, credit_json FROM session_usage "
-            "WHERE credit_json IS NOT NULL AND credit_json != '' ORDER BY updated_at DESC LIMIT 5000"
-        )
+        where, params = _day_query("updated_at", day_start_ts, day_end_ts)
+        cur = con.execute(f"SELECT updated_at, credit_json FROM session_usage WHERE ({where}) "
+                          "AND credit_json IS NOT NULL AND credit_json != ''", params)
         for updated_raw, credit_raw in cur:
             if time.monotonic() >= deadline:
-                break
+                return None
             dt = parse_timestamp(updated_raw)
             if dt is None or not (day_start_ts <= dt.timestamp() < day_end_ts):
                 continue
@@ -133,6 +148,7 @@ def probe_zcode_local_usage(
     today_in = today_cached = today_out = today_tot = 0
     latest_epoch: float | None = None
     try:
+        con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         cols = {row[1] for row in con.execute("PRAGMA table_info(model_usage)").fetchall()}
         ts_col = next((c for c in ("time_created", "created_at", "timestamp", "updated_at", "time_updated", "time", "date") if c in cols), None)
         in_col = next((c for c in ("input_tokens", "prompt_tokens", "inputTokens", "promptTokens", "tokens_input") if c in cols), None)
@@ -144,9 +160,10 @@ def probe_zcode_local_usage(
             return None
         select_cols = [c for c in (ts_col, in_col, cc_col, cr_col, out_col, tot_col) if c is not None]
         is_sep_cache = cr_col in ("cache_read_input_tokens", "cache_read_tokens", "cacheReadInputTokens")
-        for row in con.execute(f"SELECT {', '.join(select_cols)} FROM model_usage ORDER BY {ts_col} DESC LIMIT 10000"):
+        where, params = _day_query(ts_col, day_start_ts, day_end_ts)
+        for row in con.execute(f"SELECT {', '.join(select_cols)} FROM model_usage WHERE {where}", params):
             if time.monotonic() >= deadline:
-                break
+                return None
             mapped = dict(zip(select_cols, row))
             dt = parse_timestamp(mapped.get(ts_col))
             if dt is None or not (day_start_ts <= dt.timestamp() < day_end_ts):

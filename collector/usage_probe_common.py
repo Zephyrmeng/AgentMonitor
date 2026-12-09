@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import datetime
 import math
 import os
 from pathlib import Path
@@ -110,8 +110,10 @@ def read_jsonl_tail_raw(path: Path, base_resolved: Path, tail_bytes: int) -> tup
         fh = os.fdopen(fd, "rb")
         with fh:
             truncated = st.st_size > tail_bytes
+            partial_line = False
             if truncated:
-                fh.seek(st.st_size - tail_bytes)
+                fh.seek(st.st_size - tail_bytes - 1)
+                partial_line = fh.read(1) != b"\n"
             raw = fh.read(tail_bytes)
     except OSError:
         return None
@@ -121,7 +123,7 @@ def read_jsonl_tail_raw(path: Path, base_resolved: Path, tail_bytes: int) -> tup
                 os.close(fd)
             except OSError:
                 pass
-    if truncated:
+    if partial_line:
         nl = raw.find(b"\n")
         raw = raw[nl + 1:] if nl != -1 else b""
     if not raw:
@@ -211,6 +213,17 @@ def open_readonly_sqlite(db_path: Path, base_resolved: Path | None = None) -> sq
     return None
 
 
+def mark_expired_windows(entry: dict, now: datetime) -> dict:
+    """Mark elapsed reset predictions while retaining every observed quota value."""
+    if entry.get("quota_state") in ("stale", "auth_expired", "probe_error"):
+        return entry
+    resets = [entry.get(k) for k in ("window_5h_reset_at", "window_7d_reset_at", "cycle_reset_at")]
+    resets.extend(b.get("reset_at") for b in entry.get("buckets") or ())
+    if any((dt := parse_timestamp(value)) is not None and dt <= now for value in resets):
+        entry["quota_state"] = "window_reset"
+    return entry
+
+
 def base_source_summary(
     source: str,
     *,
@@ -264,7 +277,6 @@ def normalize_antigravity_buckets(buckets: object, *, now=None) -> list[dict]:
     """Normalize and sort Antigravity quota buckets so the Gemini primary pool is always first."""
     if not isinstance(buckets, (list, tuple)):
         return []
-    now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
     parsed_items: list[tuple[int, bool, bool, dict]] = []
     for idx, raw in enumerate(buckets):
         if not isinstance(raw, dict):
@@ -272,19 +284,15 @@ def normalize_antigravity_buckets(buckets: object, *, now=None) -> list[dict]:
         raw_id = raw.get("bucket_id") or raw.get("id") or f"bucket_{idx + 1}"
         raw_label = raw.get("bucket_label") or raw.get("label") or str(raw_id)
         bid = _sanitize_bucket_id(raw_id, f"bucket_{idx + 1}")
-        blabel = sanitize_display_text(str(raw_label), max_len=64) or bid
-        wkind = raw.get("window_kind") if raw.get("window_kind") in _VALID_BUCKET_WINDOWS else "rolling"
+        blabel = sanitize_display_text(str(raw_label), max_len=64) or f"Pool {idx + 1}"
+        wkind = raw.get("window_kind") if isinstance(raw.get("window_kind"), str) and raw["window_kind"] in _VALID_BUCKET_WINDOWS else "rolling"
         pct = normalize_pct(
             raw.get("used_pct") if "used_pct" in raw else raw.get("used_percent", raw.get("used_percentage"))
         )
         reset_dt = parse_timestamp(raw.get("reset_at") if "reset_at" in raw else raw.get("resets_at"))
-        if now_dt is not None and reset_dt is not None and reset_dt <= now_dt:
-            pct, reset_iso = 0.0, None
-        else:
-            reset_iso = format_utc(reset_dt)
         entry = {
             "bucket_id": bid, "bucket_label": blabel, "window_kind": wkind,
-            "is_primary_bucket": False, "used_pct": pct, "reset_at": reset_iso,
+            "is_primary_bucket": False, "used_pct": pct, "reset_at": format_utc(reset_dt),
         }
         parsed_items.append((idx, _is_gemini_bucket(bid, blabel), raw.get("is_primary_bucket") is True, entry))
 

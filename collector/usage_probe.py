@@ -1,7 +1,8 @@
 """Read-only local Codex rollout JSONL quota probe and multi-agent offline usage aggregator."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as midnight, timedelta, timezone
+from itertools import count
 import json
 import math
 import os
@@ -14,11 +15,11 @@ try:
 except ModuleNotFoundError:  # Python 3.10 fallback
     tomllib = None  # type: ignore[assignment]
 
-from collector.claude_statusline_bridge import format_utc as _format_utc, normalize_pct as _normalize_pct
+from collector.claude_statusline_bridge import format_utc as _format_utc, normalize_pct as _normalize_pct, parse_timestamp as _parse_datetime
 from collector.usage_probe_common import (
     MAX_COUNT as _MAX_COUNT, format_plan_label as _format_plan_label,
     nonneg_int as _nonneg_int, nonneg_number as _nonneg_number,
-    normalize_antigravity_buckets, read_jsonl_tail_raw,
+    mark_expired_windows, normalize_antigravity_buckets, read_jsonl_tail_raw,
     select_antigravity_primary_bucket, walk_jsonl_files,
 )
 
@@ -28,7 +29,6 @@ _DEFAULT_ALL_TIME_BUDGET = 0.45
 _MAX_CONFIG_BYTES = 65536
 _RECENT_LOOKBACK_SECONDS = 7 * 86400
 _MINUTE_CUTOFF_5H_VS_7D = 1440  # <= 24h maps to 5h slot; > 24h maps to 7d slot
-_ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$")
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _SQLITE_HOME_LINE_RE = re.compile(r'^\s*sqlite_home\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|\'([^\']*)\')\s*(?:#.*)?$')
 
@@ -110,63 +110,22 @@ def resolve_codex_sqlite_dir(explicit=None, *, codex_dir=None) -> Path | None:
 
 
 def _current_local_now() -> datetime:
-    return datetime.now().astimezone()
-
-
-def _parse_datetime(value) -> datetime | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-    if isinstance(value, (int, float)):
-        ts = float(value)
-        if not math.isfinite(ts):
-            return None
-        for cutoff, scale in ((1e17, 1e9), (1e14, 1e6), (1e11, 1e3)):
-            if abs(ts) > cutoff:
-                ts /= scale
-                break
-        try:
-            return datetime.fromtimestamp(ts, tz=timezone.utc)
-        except (OSError, OverflowError, ValueError):
-            return None
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        if text.isdigit():
-            return _parse_datetime(int(text))
-        if not _ISO_TS_RE.fullmatch(text):
-            return None
-        norm = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"),
-                      text[:-1] + "+00:00" if text.endswith("Z") else text)
-        try:
-            dt = datetime.fromisoformat(norm)
-            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-        except ValueError:
-            return None
-    return None
+    return datetime.now()
 
 
 def resolve_local_day_bounds(now=None, *, local_tz=None) -> tuple[datetime, str, float, float] | None:
     """Resolve current instant, wire UTC timestamp, and [day_start_ts, day_end_ts) in local calendar time."""
-    if now is None:
-        now_dt = _current_local_now()
-        if local_tz is not None:
-            now_dt = now_dt.astimezone(local_tz)
-    else:
-        parsed = _parse_datetime(now)
-        if parsed is None:
-            return None
-        if not isinstance(now, bool) and isinstance(now, (int, float)):
-            now_dt = parsed.astimezone(local_tz) if local_tz is not None else parsed.astimezone()
-        else:
-            now_dt = parsed.astimezone(local_tz) if local_tz is not None else parsed
-    captured_at = _format_utc(now_dt)
-    if captured_at is None:
+    instant = _current_local_now() if now is None else _parse_datetime(now)
+    if instant is None:
         return None
-    day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    return now_dt, captured_at, day_start.timestamp(), (day_start + timedelta(days=1)).timestamp()
+    # Naive midnight.timestamp() consults the OS timezone separately for each date.
+    system_local = local_tz is None and (instant.tzinfo is None or isinstance(now, (int, float)))
+    now_dt = instant.astimezone(local_tz) if local_tz is not None or system_local else instant
+    tz = None if system_local else now_dt.tzinfo
+    day = now_dt.date()
+    start = datetime.combine(day, midnight.min, tzinfo=tz)
+    end = datetime.combine(day + timedelta(days=1), midnight.min, tzinfo=tz)
+    return now_dt, _format_utc(now_dt), start.timestamp(), end.timestamp()
 
 
 def _extract_usage_tuple(raw) -> tuple[int, int, int, int] | None:
@@ -317,6 +276,7 @@ def _probe_codex_source(
     seen_sessions: set[str] = set()
     today_input = today_cached = today_output = today_total = 0
     has_today_tokens = False
+    complete_day = True
     latest_obs_epoch: float | None = None
     best_rl_key: tuple[int, float, int] | None = None
     best_rl: dict | None = None
@@ -340,10 +300,13 @@ def _probe_codex_source(
         if tail is None:
             continue
         lines, truncated = tail
+        missing_baseline = truncated and (not use_mtime_prune or file_mtime >= day_start_ts)
         prev_total: tuple[int, int, int, int] | None = None
         prev_last_sig: tuple[float | None, tuple[int, int, int, int]] | None = None
 
         for line_idx, line in enumerate(lines):
+            if time.monotonic() >= deadline:
+                break
             if "token_count" not in line and "rate_limits" not in line:
                 continue
             try:
@@ -372,6 +335,8 @@ def _probe_codex_source(
             in_today = (day_start_ts <= rec_epoch < day_end_ts) if rec_ts is not None else (
                 use_mtime_prune and (day_start_ts <= file_mtime < day_end_ts)
             )
+            if rec_ts is not None and rec_epoch < day_start_ts and total_usage is not None:
+                missing_baseline = False  # This chronological tail contains the pre-midnight counter.
             delta: tuple[int, int, int, int] | None = None
             if total_usage is not None:
                 if prev_total is None:
@@ -397,29 +362,27 @@ def _probe_codex_source(
                 if latest_obs_epoch is None or rec_epoch > latest_obs_epoch:
                     latest_obs_epoch = rec_epoch
 
+        if missing_baseline:
+            complete_day = False
+
+    has_today_tokens = has_today_tokens and complete_day and time.monotonic() < deadline
     if best_rl is None and not has_today_tokens:
         return None
     w5_pct = w5_reset = w7_pct = w7_reset = credits_rem = plan_label = None
-    w5_expired = w7_expired = False
     quota_kind = "local_usage_only"
     if best_rl is not None:
         credits_rem, plan_label = best_rl["credits_remaining"], best_rl["plan_label"]
         if best_rl["has_windows"]:
             quota_kind = "rolling_windows"
             r5_dt, r7_dt = best_rl["w5_reset_dt"], best_rl["w7_reset_dt"]
-            if r5_dt is not None and r5_dt <= now_dt:
-                w5_pct, w5_reset, w5_expired = 0.0, None, True
-            else:
-                w5_pct, w5_reset = best_rl["w5_pct"], _format_utc(r5_dt)
-            if r7_dt is not None and r7_dt <= now_dt:
-                w7_pct, w7_reset, w7_expired = 0.0, None, True
-            else:
-                w7_pct, w7_reset = best_rl["w7_pct"], _format_utc(r7_dt)
+            w5_pct, w5_reset = best_rl["w5_pct"], _format_utc(r5_dt)
+            w7_pct, w7_reset = best_rl["w7_pct"], _format_utc(r7_dt)
         elif credits_rem is not None:
             quota_kind = "balance_only"
 
-    obs_epochs = [ep for ep in (best_rl_epoch, latest_obs_epoch) if ep is not None]
-    source_updated_at = _format_utc(datetime.fromtimestamp(max(obs_epochs), tz=timezone.utc)) if obs_epochs else captured_at
+    # When quota exists, its observation clock must be independent of token activity.
+    epoch = best_rl_epoch if best_rl_epoch is not None else latest_obs_epoch
+    source_updated_at = _format_utc(datetime.fromtimestamp(epoch, tz=timezone.utc)) if epoch is not None else captured_at
     entry: dict = {
         "source": "codex_cli",
         "window_5h_used_pct": w5_pct, "window_5h_reset_at": w5_reset,
@@ -429,11 +392,11 @@ def _probe_codex_source(
         "today_output_tokens": today_output if has_today_tokens else None,
         "today_cached_input_tokens": today_cached if has_today_tokens else None,
         "quota_kind": quota_kind, "source_updated_at": source_updated_at,
-        "quota_state": "window_reset" if (w5_expired or w7_expired) else "fresh",
+        "quota_state": "fresh",
         **({"plan_label": plan_label} if plan_label is not None else {}),
         **({"credits_remaining": credits_rem, "credits_unit": "Credits"} if credits_rem is not None else {}),
     }
-    return captured_at, entry
+    return captured_at, mark_expired_windows(entry, now_dt)
 
 
 def probe_codex_usage(
@@ -446,21 +409,40 @@ def probe_codex_usage(
     return {"captured_at": probed[0], "sources": [probed[1]]} if probed is not None else None
 
 
+class LocalUsageRotation:
+    """Each telemetry loop tracks its own progress through a budget-limited sweep."""
+    def __init__(self):
+        self.cursor = count()
+        self.day_start = None
+        self.checked = set()
+
+    def start(self, day_start, size):
+        if self.day_start != day_start:
+            self.checked.clear()
+            self.day_start = day_start
+        return next(self.cursor) % size
+
+
+_DEFAULT_ROTATION = count()
+
+
 def probe_all_local_usage(
     *, now=None, local_tz=None, time_budget: float = _DEFAULT_ALL_TIME_BUDGET,
     codex_dir=None, antigravity_dir=None, claude_dir=None, kimi_dir=None,
     workbuddy_dir=None, codebuddy_dir=None, zcode_dir=None, qwen_dir=None, qoder_dir=None, dsh_dir=None,
-    state_dir=None, claude_rate_limits_path=None,
+    state_dir=None, claude_rate_limits_path=None, previous=None, rotation=None,
 ) -> dict | None:
-    """Aggregate read-only offline usage and local quota windows across all 9 supported agents."""
+    """Rotate the first probe; replace attempted sources and retain skipped observations."""
     if isinstance(time_budget, bool) or not isinstance(time_budget, (int, float)) or not math.isfinite(time_budget) or time_budget <= 0:
         return None
     bounds = resolve_local_day_bounds(now=now, local_tz=local_tz)
     if bounds is None:
         return None
-    now_dt, captured_at, _, _ = bounds
+    now_dt, captured_at, day_start, day_end = bounds
     eff_now = None if now is None else now_dt
-    eff_tz = now_dt.tzinfo if local_tz is None else local_tz
+    eff_tz = local_tz
+    if isinstance(now, (int, float)) and local_tz is None:
+        eff_now = now
 
     from collector.usage_dsh_probe import probe_deepseek_harness_local_usage
     from collector.usage_local_probes import (
@@ -469,29 +451,44 @@ def probe_all_local_usage(
     )
 
     deadline = time.monotonic() + float(time_budget)
-    sources: list[dict] = []
-    runners = (
-        lambda b: (_probe_codex_source(codex_dir=codex_dir, now=eff_now, local_tz=eff_tz, time_budget=b) or (None, None))[1],
-        lambda b: probe_antigravity_local_usage(antigravity_dir=antigravity_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-        lambda b: probe_claude_local_usage(
+    runners = {
+        "codex_cli": lambda b: (_probe_codex_source(codex_dir=codex_dir, now=eff_now, local_tz=eff_tz, time_budget=b) or (None, None))[1],
+        "antigravity": lambda b: probe_antigravity_local_usage(antigravity_dir=antigravity_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        "claude_code": lambda b: probe_claude_local_usage(
             claude_dir=claude_dir, state_dir=state_dir, rate_limits_path=claude_rate_limits_path, now=eff_now, local_tz=eff_tz, time_budget=b,
         ),
-        lambda b: probe_kimi_local_usage(kimi_dir=kimi_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-        lambda b: probe_workbuddy_local_usage(workbuddy_dir=workbuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-        lambda b: probe_codebuddy_local_usage(codebuddy_dir=codebuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-        lambda b: probe_zcode_local_usage(zcode_dir=zcode_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-        lambda b: probe_qwen_local_usage(qwen_dir=qwen_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-        lambda b: probe_qoder_local_usage(qoder_dir=qoder_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-        lambda b: probe_deepseek_harness_local_usage(dsh_dir=dsh_dir, state_dir=state_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
-    )
-    for runner in runners:
-        rem = deadline - time.monotonic()
-        if rem <= 0:
+        "kimi_code": lambda b: probe_kimi_local_usage(kimi_dir=kimi_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        "workbuddy": lambda b: probe_workbuddy_local_usage(workbuddy_dir=workbuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        "codebuddy": lambda b: probe_codebuddy_local_usage(codebuddy_dir=codebuddy_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        "zcode": lambda b: probe_zcode_local_usage(zcode_dir=zcode_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        "qwen_code": lambda b: probe_qwen_local_usage(qwen_dir=qwen_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        "qoder": lambda b: probe_qoder_local_usage(qoder_dir=qoder_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+        "deepseek_harness": lambda b: probe_deepseek_harness_local_usage(dsh_dir=dsh_dir, state_dir=state_dir, now=eff_now, local_tz=eff_tz, time_budget=b),
+    }
+    from collector._usage_merge import retained_local_sources
+
+    sources = retained_local_sources(previous, now_dt, day_start, day_end)
+    order = list(runners)
+    start = next(_DEFAULT_ROTATION) % len(order) if rotation is None else rotation.start(day_start, len(order))
+    for source in order[start:] + order[:start]:
+        started = time.monotonic()
+        remaining = deadline - started
+        if remaining <= 0:
             break
         try:
-            item = runner(min(0.15, rem))
-            if isinstance(item, dict):
-                sources.append(item)
+            budget = min(0.15, remaining)
+            attempt_deadline = started + budget
+            item = runners[source](budget)
         except Exception:
             continue
-    return {"captured_at": captured_at, "sources": sources} if sources else None
+        if item is not None:
+            sources[source] = item
+        elif time.monotonic() >= attempt_deadline:
+            continue
+        else:
+            sources.pop(source, None)
+        if rotation is not None:
+            rotation.checked.add(source)
+    if sources or previous is not None or (rotation is not None and rotation.checked == runners.keys()):
+        return {"captured_at": captured_at, "sources": [sources[k] for k in order if k in sources]}
+    return None

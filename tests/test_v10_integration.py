@@ -362,7 +362,8 @@ def test_exported_relay_snapshot_contract_and_cross_platform_pairing_vectors(tmp
                  "tool_input": {"cmd": "pytest tests/test_v10_integration.py -q"}},
                 "codex_cli", Redactor.load(mapping_path), queue,
             )
-            sender = Sender(queue, post, usage_probe=lambda: usage_fixture)
+            sender = Sender(queue, post, usage_probe=lambda: usage_fixture,
+                            clock=lambda: datetime(2026, 12, 5, 15, 20, tzinfo=timezone.utc).timestamp())
             assert sender.tick() is True
 
         exported = client.get("/api/v1/snapshot", headers={

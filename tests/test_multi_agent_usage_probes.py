@@ -178,8 +178,8 @@ def test_antigravity_gemini_primary_bucket_ordering_and_expiry():
     assert normalized[1]["is_primary_bucket"] is False
     assert normalized[1]["used_pct"] == 82
     assert normalized[2]["bucket_id"] == "expired-pool"
-    assert normalized[2]["used_pct"] == 0.0
-    assert normalized[2]["reset_at"] is None
+    assert normalized[2]["used_pct"] == 95
+    assert normalized[2]["reset_at"] == "2026-12-07T05:00:00Z"
 
     primary = select_antigravity_primary_bucket(raw_buckets, now="2026-12-07T08:00:00Z")
     assert primary is not None and primary["bucket_id"] == "gemini" and primary["used_pct"] == 15
@@ -211,13 +211,15 @@ def test_claude_statusline_bridge_cache_privacy_expiry_and_chaining(tmp_path):
     raw_saved = cache_file.read_text(encoding="utf-8")
     assert secret_cwd not in raw_saved and "secret-session-id" not in raw_saved
 
-    # At 08:00Z, five_hour (resets_at 07:00Z) is expired -> zeroed to 0.0; seven_day remains 28.
+    # At 08:00Z, five_hour (resets_at 07:00Z) has elapsed with 64.5% last observed; seven_day remains 28.
     cached = read_claude_rate_limits_cache(state_dir=state_dir, now="2026-12-07T08:00:00Z")
     assert cached is not None
-    assert cached["window_5h_used_pct"] == 0.0 and cached["window_5h_reset_at"] is None
+    assert cached["window_5h_used_pct"] == 64.5 and cached["window_5h_reset_at"] == "2026-12-07T07:00:00Z"
     assert cached["window_7d_used_pct"] == 28 and cached["window_7d_reset_at"] == "2026-12-12T00:00:00Z"
     assert cached["quota_state"] == "window_reset"
     assert cached["plan_label"] == "Max"
+    EVENT_VALIDATOR.validate(_hb_event(1, {"captured_at": "2026-12-07T08:00:00Z",
+                                          "sources": [{"source": "claude_code", **cached}]}))
 
     # Pure in-memory wrap & unwrap preserves user's original statusLine command idempotently.
     orig_settings = {"theme": "dark", "statusLine": {"type": "command", "command": "npx ccstatusline", "padding": 2}}

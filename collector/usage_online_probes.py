@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 import http.client, json, math, os, ssl, subprocess, threading, time, urllib.parse
 from pathlib import Path
 
+from collector._usage_merge import merge_local_and_online_usage
 from collector.claude_statusline_bridge import format_utc, parse_timestamp
 from collector.usage_dsh_probe import probe_deepseek_online_quota
 from collector.usage_online_cache import (
-    load_online_quota_cache, refresh_cached_overlay_expiry as _refresh_cached_overlay_expiry,
+    load_online_quota_cache,
     resolve_online_quota_cache_path, sanitize_cached_overlay, save_online_quota_cache,
 )
 from collector.usage_online_codex import default_codex_rpc_runner, probe_codex_online_quota
@@ -18,7 +19,7 @@ from collector.usage_online_parsers import (
     is_auth_error_text, parse_antigravity_cli_usage_output, parse_kimi_coding_usages,
     parse_moonshot_balance, parse_qoder_usage_info, parse_zcode_quota_limit,
 )
-from collector.usage_probe_common import base_source_summary, build_augmented_cli_path, find_cli_binary
+from collector.usage_probe_common import build_augmented_cli_path, find_cli_binary
 
 ONLINE_QUOTA_SOURCES = ("codex_cli", "antigravity", "kimi_code", "qoder", "zcode", "deepseek_harness")
 ONLINE_QUOTA_SUPPORTED_SOURCES = ONLINE_QUOTA_SOURCES
@@ -246,53 +247,6 @@ def probe_zcode_online_quota(
     return parsed if parsed is not None else _status_to_error_overlay(status, now_iso, data)
 
 
-def merge_local_and_online_usage(
-    local_summary: dict | None, online_overlays: dict[str, dict], *, now=None,
-) -> dict | None:
-    """Non-destructively overlay opt-in online quota onto local offline token/credit summaries."""
-    if not online_overlays:
-        return deepcopy(local_summary) if local_summary is not None else None
-    now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
-    captured_at = (
-        local_summary["captured_at"]
-        if isinstance(local_summary, dict) and isinstance(local_summary.get("captured_at"), str)
-        else (format_utc(now_dt) or "1970-01-01T00:00:00Z")
-    )
-    existing_list = deepcopy(local_summary.get("sources", [])) if isinstance(local_summary, dict) else []
-    by_source = {item["source"]: item for item in existing_list if isinstance(item, dict) and "source" in item}
-    ordered_sources = [item["source"] for item in existing_list if isinstance(item, dict) and "source" in item]
-
-    for src_name, raw_overlay in online_overlays.items():
-        if not isinstance(raw_overlay, dict):
-            continue
-        overlay = _refresh_cached_overlay_expiry(raw_overlay, now_dt) if now_dt is not None else deepcopy(raw_overlay)
-        has_quota_payload = "quota_kind" in overlay
-        if src_name in by_source:
-            merged = by_source[src_name]
-            if has_quota_payload:
-                for key, val in overlay.items():
-                    if key not in (
-                        "today_total_tokens", "today_input_tokens",
-                        "today_output_tokens", "today_cached_input_tokens", "today_used_credits",
-                    ):
-                        merged[key] = val
-            elif "quota_state" in overlay:
-                merged["quota_state"] = overlay["quota_state"]
-        else:
-            entry = base_source_summary(
-                src_name, quota_kind=overlay.get("quota_kind", "local_usage_only"),
-                quota_state=overlay.get("quota_state", "fresh"), source_updated_at=overlay.get("source_updated_at") or captured_at,
-            )
-            for key, val in overlay.items():
-                if val is not None or key in entry:
-                    entry[key] = val
-            by_source[src_name] = entry
-            ordered_sources.append(src_name)
-
-    final_sources = [by_source[s] for s in ordered_sources if s in by_source]
-    return {"captured_at": captured_at, "sources": final_sources} if final_sources else None
-
-
 class OnlineQuotaCoordinator:
     """Thread-safe >=300s cooldown coordinator; refreshes online quotas on background daemon threads by default."""
 
@@ -332,9 +286,15 @@ class OnlineQuotaCoordinator:
             self._cache_path, allowed_sources=ONLINE_QUOTA_ALLOWED_SET,
         )
         self._cached_overlays: dict[str, dict | None] = {
-            s: {**deepcopy(self._persisted_quotas[s]), "quota_state": "stale"}
+            s: self._restored_overlay(s)
             for s in self.sources if self.enabled and s in self._persisted_quotas
         }
+
+    def _restored_overlay(self, source: str) -> dict:
+        entry = deepcopy(self._persisted_quotas[source])
+        if entry["quota_state"] not in ("auth_expired", "probe_error"):
+            entry["quota_state"] = "stale"
+        return entry
 
     def configure(
         self, *, enabled: bool | None = None, sources=None, interval_s=None, kimi_api_key_provider=_UNSET,
@@ -364,7 +324,7 @@ class OnlineQuotaCoordinator:
                     self._in_flight.discard(key)
             for s in self.sources:
                 if s not in self._cached_overlays and s in self._persisted_quotas:
-                    self._cached_overlays[s] = {**deepcopy(self._persisted_quotas[s]), "quota_state": "stale"}
+                    self._cached_overlays[s] = self._restored_overlay(s)
             self._cond.notify_all()
 
     def invalidate(self) -> None:

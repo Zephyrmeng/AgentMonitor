@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .telemetry import (
     DISPLAY_FIELDS,
@@ -393,7 +393,7 @@ class Reducer:
         return (run is not None and run.identity["session_id"] == p["session_id"]
                 and (p["turn_id"], p["request_id"], state) in run.pending)
 
-    def apply_event(self, event: dict, *, is_replay=False) -> ApplyResult:
+    def apply_event(self, event: dict, *, is_replay=False, received_at=None) -> ApplyResult:
         """Ingest one redacted observation. Only live, actionable critical edges alert."""
         validate_event(event)
         eid, kind = event["event_id"], event["event_type"]
@@ -404,6 +404,9 @@ class Reducer:
         stream = event["producer_id"], event["producer_epoch"]
         seq = event["seq"]
         at = _utc(event["observed_at"])
+        if kind == "collector.heartbeat":
+            receipt = _utc(received_at) if received_at is not None else datetime.now(timezone.utc)
+            heartbeat_at = min(at, receipt)
         high = self._high_seq.get(stream, 0)
         cursor = len(self._timeline) + 1
         applied = alert = False
@@ -411,8 +414,8 @@ class Reducer:
             self._positions.add((stream, seq))
             self._high_seq[stream] = max(high, seq)
             if kind == "collector.heartbeat":
-                if self._mac_seen is None or at > self._mac_seen:
-                    self._mac_seen, applied = at, True
+                if self._mac_seen is None or heartbeat_at > self._mac_seen:
+                    self._mac_seen, applied = heartbeat_at, True
                 usage = event["payload"].get("usage_summary")
                 if usage is not None:
                     usage_stamp = (_utc(usage["captured_at"]), at)

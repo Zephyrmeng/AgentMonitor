@@ -268,10 +268,10 @@ def test_committed_batch_recovers_before_independent_request(tmp_path, monkeypat
             else:
                 original_apply = relay.reducer.apply_event
 
-                def fail_second(event):
+                def fail_second(event, **kwargs):
                     if event == batch["events"][1]:
                         raise RuntimeError("test projection failure")
-                    return original_apply(event)
+                    return original_apply(event, **kwargs)
 
                 monkeypatch.setattr(relay.reducer, "apply_event", fail_second)
             failed = client.post("/api/v1/events", headers=COLLECTOR, json=batch)
@@ -313,10 +313,10 @@ def double_fault(tmp_path, monkeypatch):
         relay = application.state.relay
         original_apply = relay.reducer.apply_event
         original_arrivals = relay.store.arrivals
-        def fail_second(event):
+        def fail_second(event, **kwargs):
             if event == waits[1]:
                 raise RuntimeError("second projection failed")
-            return original_apply(event)
+            return original_apply(event, **kwargs)
 
         def failed_read(*args):
             raise sqlite3.OperationalError("temporary read failure")
@@ -879,3 +879,20 @@ def test_relay_cli_secret_file_resolution_and_dual_config_rejection(tmp_path):
     }
     with pytest.raises(ValueError, match="not both"):
         resolve_secret("AGENT_MONITOR_COLLECTOR_TOKEN", "AGENT_MONITOR_COLLECTOR_TOKEN_FILE", environ=ambiguous)
+
+
+def test_future_heartbeat_uses_durable_receipt_for_live_and_restored_health(tmp_path):
+    path = tmp_path / "skew.sqlite"
+    future = heartbeat(1, age=-1800)
+    for first_start in (True, False):
+        application = app(path, stale=90)
+        with TestClient(application) as client:
+            if first_start:
+                assert client.post("/api/v1/heartbeat", headers=COLLECTOR, json=future).status_code == 200
+            arrival, = client.get("/api/v1/events", headers=VIEWER).json()["events"]
+            assert arrival["event"]["observed_at"] == future["observed_at"]
+            assert client.get("/healthz", headers=VIEWER).json()["mac_last_seen_at"] == arrival["received_at"]
+            reducer = application.state.relay.reducer
+            received = _parse_utc(arrival["received_at"])
+            assert reducer.build_snapshot(received + timedelta(seconds=90))["link_health"] == "online"
+            assert reducer.build_snapshot(received + timedelta(seconds=91))["link_health"] == "collector_stale"

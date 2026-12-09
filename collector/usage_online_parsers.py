@@ -14,7 +14,7 @@ from collector.usage_online_creds import (
     read_readonly_json,
     read_readonly_text,
 )
-from collector.usage_probe_common import format_plan_label, nonneg_number, normalize_antigravity_buckets
+from collector.usage_probe_common import mark_expired_windows, format_plan_label, nonneg_number, normalize_antigravity_buckets
 
 _AUTH_ERROR_TEXT_RE = re.compile(
     r"\b(?:not\s+logged\s+in|login\s+required|please\s+(?:sign|log)\s+in|unauthenticated|"
@@ -46,11 +46,7 @@ def _apply_expiry(
     pct: int | float | None, reset_raw: object, now_dt: datetime,
 ) -> tuple[int | float | None, str | None, bool]:
     reset_dt = parse_timestamp(reset_raw)
-    if pct is None and reset_dt is None:
-        return None, None, False
-    if reset_dt is not None and reset_dt <= now_dt:
-        return 0.0, None, True
-    return pct, format_utc(reset_dt), False
+    return pct, format_utc(reset_dt), reset_dt is not None and reset_dt <= now_dt
 
 
 def _ratio_to_pct(used: object, limit: object, fallback_pct: object = None) -> int | float | None:
@@ -167,7 +163,7 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
         result["credits_unit"] = "Credits"
         if credits_tot is not None:
             result["credits_total"] = credits_tot
-    return result
+    return mark_expired_windows(result, now_dt)
 
 
 def parse_kimi_coding_usages(payload: dict, *, now=None) -> dict | None:
@@ -275,9 +271,7 @@ def parse_qoder_usage_info(payload: dict, *, now=None) -> dict | None:
         or data.get("resetAt") or data.get("expireAt") or data.get("periodEnd") or data.get("nextResetTime")
     )
     cycle_pct, cycle_reset, expired = _apply_expiry(pct, reset_raw, now_dt)
-    if expired and credits_tot is not None:
-        credits_rem = credits_tot
-    if cycle_pct is None and credits_rem is None:
+    if all(v is None for v in (cycle_pct, cycle_reset, credits_rem, credits_tot)):
         return None
     res: dict = {
         "quota_kind": "credits_pool",

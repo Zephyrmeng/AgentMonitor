@@ -18,6 +18,7 @@ import time
 
 from collector.claude_statusline_bridge import format_utc, normalize_pct, parse_timestamp
 from collector.usage_probe_common import (
+    mark_expired_windows,
     build_augmented_cli_path,
     find_cli_binary,
     format_plan_label,
@@ -117,33 +118,21 @@ def parse_codex_app_server_rate_limits(result: dict, *, now=None) -> dict | None
     if not has_windows and credits_rem is None:
         return None
 
-    w5_reset = w7_reset = None
-    w5_exp = w7_exp = False
-    if has_windows:
-        if w5_reset_dt is not None and w5_reset_dt <= now_dt:
-            w5_pct, w5_reset, w5_exp = 0.0, None, True
-        else:
-            w5_reset = format_utc(w5_reset_dt)
-        if w7_reset_dt is not None and w7_reset_dt <= now_dt:
-            w7_pct, w7_reset, w7_exp = 0.0, None, True
-        else:
-            w7_reset = format_utc(w7_reset_dt)
-
     overlay: dict = {
         "quota_kind": "rolling_windows" if has_windows else "balance_only",
-        "quota_state": "window_reset" if (has_windows and (w5_exp or w7_exp)) else "fresh",
+        "quota_state": "fresh",
         "source_updated_at": format_utc(now_dt),
         "window_5h_used_pct": w5_pct,
-        "window_5h_reset_at": w5_reset,
+        "window_5h_reset_at": format_utc(w5_reset_dt),
         "window_7d_used_pct": w7_pct,
-        "window_7d_reset_at": w7_reset,
+        "window_7d_reset_at": format_utc(w7_reset_dt),
     }
     if plan_label is not None:
         overlay["plan_label"] = plan_label
     if credits_rem is not None:
         overlay["credits_remaining"] = credits_rem
         overlay["credits_unit"] = "Credits"
-    return overlay
+    return mark_expired_windows(overlay, now_dt)
 
 
 def _terminate_process_safely(proc: subprocess.Popen) -> None:

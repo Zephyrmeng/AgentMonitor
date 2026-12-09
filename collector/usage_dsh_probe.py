@@ -57,41 +57,43 @@ def _parse_tuple4(raw: object) -> tuple[int, int, int, int] | None:
     return (vals[0], vals[1], vals[2], vals[3])  # type: ignore[return-value]
 
 
-def _load_baseline_state(path: Path | None) -> tuple[str | None, dict[str, tuple[int, int, int, int]], dict[str, tuple[int, int, int, int]]]:
+def _load_baseline_state(path: Path | None):
     if path is None:
-        return None, {}, {}
+        return None, {}, {}, {}, None
     try:
         if path.is_symlink() or not path.exists():
-            return None, {}, {}
+            return None, {}, {}, {}, None
         parent = path.parent
         if parent.is_symlink() or not parent.is_dir():
-            return None, {}, {}
+            return None, {}, {}, {}, None
         parent_res = parent.resolve(strict=True)
         text = read_readonly_text(path, base_resolved=parent_res, max_bytes=_MAX_BASELINE_BYTES)
         if not text:
-            return None, {}, {}
+            return None, {}, {}, {}, None
         obj = json.loads(text)
     except (OSError, ValueError):
-        return None, {}, {}
+        return None, {}, {}, {}, None
     if not isinstance(obj, dict):
-        return None, {}, {}
+        return None, {}, {}, {}, None
     cur_day = obj.get("current_day") if isinstance(obj.get("current_day"), str) else None
-    baselines: dict[str, tuple[int, int, int, int]] = {}
-    latest: dict[str, tuple[int, int, int, int]] = {}
-    if isinstance(obj.get("baselines"), dict):
-        for k, v in obj["baselines"].items():
-            if isinstance(k, str) and (parsed := _parse_tuple4(v)) is not None:
-                baselines[k] = parsed
-    if isinstance(obj.get("latest_totals"), dict):
-        for k, v in obj["latest_totals"].items():
-            if isinstance(k, str) and (parsed := _parse_tuple4(v)) is not None:
-                latest[k] = parsed
-    return cur_day, baselines, latest
+
+    def counters(field):
+        values = obj.get(field)
+        if not isinstance(values, dict):
+            return {}
+        return {key: parsed for key, raw in values.items() if (parsed := _parse_tuple4(raw)) is not None}
+
+    latest = counters("latest_totals")
+    if obj.get("version") == 2:
+        return cur_day, counters("previous_totals"), latest, counters("today_counts"), parse_timestamp(obj.get("updated_at"))
+    # V1 stored a day-start baseline and the most recent lifetime counters.
+    baseline = counters("baselines")
+    counts = {k: tuple(max(0, c - b) for c, b in zip(v, baseline.get(k, v))) for k, v in latest.items()}
+    return cur_day, {}, latest, counts, None
 
 
 def _save_baseline_state(
-    path: Path | None, *, may_create_dir: bool, day_key: str,
-    baselines: dict[str, tuple[int, int, int, int]], latest: dict[str, tuple[int, int, int, int]],
+    path: Path | None, *, may_create_dir: bool, day_key: str, previous: dict, latest: dict, counts: dict, updated_at,
 ) -> None:
     if path is None:
         return
@@ -105,12 +107,14 @@ def _save_baseline_state(
             parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not parent.is_dir() or (path.exists() and path.is_symlink()):
             return
-        trimmed_keys = list(latest.keys())[-_MAX_BASELINE_SESSIONS:]
-        keep = set(trimmed_keys)
+
+        saved_latest = dict(list(latest.items())[-_MAX_BASELINE_SESSIONS:])
+        saved_previous = dict(list(previous.items())[-_MAX_BASELINE_SESSIONS:])
+
         payload = json.dumps({
-            "version": 1, "current_day": day_key,
-            "baselines": {k: list(v) for k, v in baselines.items() if k in keep or len(baselines) <= _MAX_BASELINE_SESSIONS},
-            "latest_totals": {k: list(latest[k]) for k in trimmed_keys},
+            "version": 2, "current_day": day_key, "previous_totals": saved_previous,
+            "latest_totals": saved_latest, "today_counts": {k: counts[k] for k in saved_latest if k in counts},
+            "updated_at": format_utc(updated_at),
         }, separators=(",", ":")).encode("utf-8")
         tmp_path = parent / f".{DSH_BASELINE_FILENAME}.{secrets.token_hex(6)}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -137,7 +141,7 @@ def probe_deepseek_harness_local_usage(
     bounds = resolve_local_day_bounds(now=now, local_tz=local_tz)
     if bounds is None:
         return None
-    _, captured_at, day_start_ts, day_end_ts = bounds
+    now_dt, captured_at, day_start_ts, day_end_ts = bounds
     day_key = format_utc(datetime.fromtimestamp(day_start_ts, tz=timezone.utc)) or str(int(day_start_ts))
 
     base = resolve_dsh_dir(dsh_dir)
@@ -175,27 +179,24 @@ def probe_deepseek_harness_local_usage(
     except OSError:
         return None
 
-    if not candidates:
-        return None
     candidates.sort(key=lambda item: item[0], reverse=True)
 
     baseline_path, may_create = _resolve_baseline_path(
         state_dir, explicit_dsh_dir=(dsh_dir is not None or "AGENT_MONITOR_DSH_DIR" in os.environ),
     )
-    old_day, loaded_baselines, loaded_latest = _load_baseline_state(baseline_path)
-    if old_day == day_key:
-        baselines = dict(loaded_baselines)
-        latest = dict(loaded_latest)
-    else:
-        baselines = dict(loaded_latest)
-        latest = dict(loaded_latest)
-    orig_snapshot = (old_day, dict(loaded_baselines), dict(loaded_latest))
+    old_day, previous, latest, counts, updated_at = _load_baseline_state(baseline_path)
+    orig_snapshot = (old_day, previous.copy(), latest.copy(), counts.copy(), updated_at)
+    if old_day != day_key:
+        updated_at = None
+        # Only the immediately preceding natural day's observations are anchors.
+        # The instant before midnight also selects the right side of a DST change.
+        zone = local_tz or (now_dt.tzinfo if now is not None and not isinstance(now, (int, float)) else None)
+        prior_bounds = resolve_local_day_bounds(now=day_start_ts - 1, local_tz=zone)
+        prior_key = format_utc(datetime.fromtimestamp(prior_bounds[2], tz=timezone.utc))
+        previous, latest, counts = latest if old_day == prior_key else {}, {}, {}
 
-    today_in = today_cr = today_out = today_tot = 0
-    has_today = False
-    latest_obs_epoch: float | None = None
-
-    for file_mtime, sid, file_path in candidates:
+    zero = (0, 0, 0, 0)
+    for _, sid, file_path in candidates:
         if time.monotonic() >= deadline:
             break
         loaded = read_dsh_projcache_file(file_path, base_resolved=base_res)
@@ -212,44 +213,37 @@ def probe_deepseek_harness_local_usage(
         obs_epoch = prompt_dt.timestamp() if prompt_dt is not None else mtime
 
         created_today = created_dt is not None and (day_start_ts <= created_dt.timestamp() < day_end_ts)
-        if created_today:
-            baselines[sid_hash] = (0, 0, 0, 0)
+        if obs_epoch >= day_end_ts:
+            continue
+        if obs_epoch < day_start_ts:
+            # Inactive files can supply a more recent end-of-yesterday reading.
             latest[sid_hash] = cur
-            delta = cur
-        else:
-            if not (day_start_ts <= obs_epoch < day_end_ts):
-                baselines.setdefault(sid_hash, cur)
-                latest[sid_hash] = cur
-                continue
-            if sid_hash in baselines:
-                b = baselines[sid_hash]
-                if cur[3] >= b[3] and all(c >= p for c, p in zip(cur, b)):
-                    delta = (cur[0] - b[0], cur[1] - b[1], cur[2] - b[2], cur[3] - b[3])
-                else:
-                    baselines[sid_hash] = cur
-                    delta = cur
-            else:
-                baselines[sid_hash] = cur
-                delta = (0, 0, 0, 0)
-            latest[sid_hash] = cur
+            continue
+        anchor = latest.get(sid_hash, previous.get(sid_hash))
+        if anchor is None:
+            anchor = zero if created_today else cur
+        delta = counts.get(sid_hash, zero)
+        if all(c >= p for c, p in zip(cur, anchor)):
+            delta = tuple(min(MAX_COUNT, d + c - p) for d, c, p in zip(delta, cur, anchor))
+        # If a counter rolled back, retain confirmed increments and start the
+        # next comparison at the new reading. Repeated polls add nothing.
+        latest[sid_hash], counts[sid_hash] = cur, delta
+        if delta[3] > 0 and (updated_at is None or obs_epoch > updated_at.timestamp()):
+            updated_at = datetime.fromtimestamp(obs_epoch, tz=timezone.utc)
 
-        if delta[3] > 0:
-            has_today = True
-            today_in = min(today_in + delta[0], MAX_COUNT)
-            today_cr = min(today_cr + delta[1], MAX_COUNT)
-            today_out = min(today_out + delta[2], MAX_COUNT)
-            today_tot = min(today_tot + delta[3], MAX_COUNT)
-            if latest_obs_epoch is None or obs_epoch > latest_obs_epoch:
-                latest_obs_epoch = obs_epoch
-
-    if (day_key, baselines, latest) != orig_snapshot:
+    if time.monotonic() >= deadline:
+        return None
+    if (previous or latest or counts) and (day_key, previous, latest, counts, updated_at) != orig_snapshot:
         _save_baseline_state(
-            baseline_path, may_create_dir=may_create, day_key=day_key, baselines=baselines, latest=latest,
+            baseline_path, may_create_dir=may_create, day_key=day_key, previous=previous, latest=latest, counts=counts, updated_at=updated_at,
         )
 
-    if not has_today or today_tot <= 0:
+    if not counts:
         return None
-    updated_iso = format_utc(datetime.fromtimestamp(latest_obs_epoch, tz=timezone.utc)) if latest_obs_epoch is not None else captured_at
+    today_in, today_cr, today_out, today_tot = (min(sum(column), MAX_COUNT) for column in zip(*counts.values()))
+    if today_tot <= 0:
+        return None
+    updated_iso = format_utc(updated_at) or captured_at
     return base_source_summary(
         DSH_SOURCE, quota_kind="local_usage_only", quota_state="fresh", source_updated_at=updated_iso,
         today_total=today_tot, today_input=today_in, today_output=today_out, today_cached=today_cr,
