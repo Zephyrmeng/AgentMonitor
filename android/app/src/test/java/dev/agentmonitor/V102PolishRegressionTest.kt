@@ -111,14 +111,14 @@ class V102PolishRegressionTest {
         assertFalse("failureAcknowledged" in encoded)
         assertFalse("failure_acknowledged" in encoded)
 
-        // Alert channels (AttentionQueue, Super Island, Live Update chips, Deck KPI count) drop to 0 and muted gray.
+        // Attention clears, while the deck still counts the actual failure.
         val queue = buildAttentionQueue(projected)
         assertEquals(0, queue.failedCount)
         assertEquals(0L, queue.totalBadgeCount)
         val kpiCells = buildDeckKpiCells(overviewCounts(projected))
         val failedCell = kpiCells.single { it.filter == RunFilter.FAILED }
-        assertEquals(0, failedCell.count)
-        assertEquals(KpiCellTone.MUTED, failedCell.tone)
+        assertEquals(1, failedCell.count)
+        assertEquals(KpiCellTone.FAIL, failedCell.tone)
         assertEquals(StatusNotificationTone.IDLE, statusNotificationTone(projected, TransportState.CONNECTED))
         assertEquals("当前空闲", buildSuperIslandContent(projected, TransportState.CONNECTED, zone = zone, today = today).title)
 

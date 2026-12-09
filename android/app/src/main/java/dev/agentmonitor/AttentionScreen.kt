@@ -410,7 +410,7 @@ private fun AttentionEmptyCard(
                     V3CheckIcon(colors.ended, size = 22.dp)
                 }
                 Text(
-                    "当前无待处理与失败项",
+                    "当前无待处理项或未读失败",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,

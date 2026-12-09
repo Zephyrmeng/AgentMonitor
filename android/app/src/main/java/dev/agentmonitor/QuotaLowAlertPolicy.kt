@@ -8,12 +8,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 internal enum class QuotaStateBadge(val label: String, val tone: V3Tone) {
+    WINDOW_RESET("待刷新", V3Tone.MUTED),
     CACHED("缓存", V3Tone.MUTED),
     AUTH_EXPIRED("登录过期", V3Tone.ATTENTION),
     PROBE_ERROR("查询失败", V3Tone.FAILED);
 
     companion object {
         fun fromQuotaState(quotaState: String?): QuotaStateBadge? = when (quotaState) {
+            "window_reset" -> WINDOW_RESET
             "stale" -> CACHED
             "auth_expired" -> AUTH_EXPIRED
             "probe_error" -> PROBE_ERROR
@@ -44,6 +46,7 @@ internal data class QuotaLowAlertCandidate(
     val resetAtKey: String,
     val resetDisplay: String?,
 ) {
+    val recordKey: String get() = "$profileScope|${source.wireName}|$poolKey"
     val notificationTag: String get() = "quota_low:$profileScope:${source.wireName}:$poolKey"
 }
 
@@ -70,7 +73,7 @@ internal class QuotaLowAlertStore(
     }
 
     @Synchronized
-    fun evaluate(
+    fun publishPending(
         profileScope: String,
         usage: UsageSummary?,
         enabled: Boolean,
@@ -78,6 +81,34 @@ internal class QuotaLowAlertStore(
         referenceNow: Instant?,
         zone: ZoneId = ZoneId.systemDefault(),
         today: LocalDate = LocalDate.now(zone),
+        publish: (QuotaLowAlertCandidate) -> Boolean,
+    ): List<QuotaLowAlertCandidate> {
+        val candidates = evaluate(profileScope, usage, enabled, threshold, referenceNow, zone, today)
+        val sent = mutableListOf<QuotaLowAlertCandidate>()
+        for (candidate in candidates) {
+            if (records[candidate.recordKey]?.resetAtKey == candidate.resetAtKey) continue
+            val posted = try {
+                publish(candidate)
+            } catch (_: Exception) {
+                false
+            }
+            if (posted) {
+                records[candidate.recordKey] = StoredLowQuotaRecord(candidate.resetAtKey, threshold.pct)
+                persistRecords()
+                sent += candidate
+            }
+        }
+        return sent
+    }
+
+    private fun evaluate(
+        profileScope: String,
+        usage: UsageSummary?,
+        enabled: Boolean,
+        threshold: QuotaLowAlertThreshold,
+        referenceNow: Instant?,
+        zone: ZoneId,
+        today: LocalDate,
     ): List<QuotaLowAlertCandidate> {
         if (!enabled || usage == null || profileScope.isBlank()) return emptyList()
         val dedupedSources = deduplicateQuotaSources(usage.sources)
@@ -97,11 +128,12 @@ internal class QuotaLowAlertStore(
                 val resetKey = win.resetAt?.takeIf { it.isNotBlank() } ?: "no_reset"
                 val existing = records[mapKey]
 
-                if (win.wasExpiredReset || win.remainingPct >= recoveryFloor) {
+                val remaining = win.remainingPct
+                if (remaining == null || remaining >= recoveryFloor) {
                     if (records.remove(mapKey) != null) dirty = true
                     continue
                 }
-                if (win.remainingPct > threshold.pct) {
+                if (remaining > threshold.pct) {
                     // Window rotated into a fresh cycle above threshold: clear old cycle lock so future drops alert.
                     if (existing != null && existing.resetAtKey != resetKey) {
                         records.remove(mapKey)
@@ -112,8 +144,6 @@ internal class QuotaLowAlertStore(
                 if (existing != null && existing.resetAtKey == resetKey) {
                     continue
                 }
-                records[mapKey] = StoredLowQuotaRecord(resetAtKey = resetKey, thresholdPct = threshold.pct)
-                dirty = true
                 val resetLabel = win.resetAt?.let { DisplayMapper.displayMinutes(it, zone, today) }?.takeIf { it != "—" }
                 triggered += QuotaLowAlertCandidate(
                     profileScope = profileScope,
@@ -121,21 +151,22 @@ internal class QuotaLowAlertStore(
                     displayName = sourceName,
                     poolKey = win.id,
                     poolLabel = win.label,
-                    remainingPct = win.remainingPct,
+                    remainingPct = remaining,
                     resetAtKey = resetKey,
                     resetDisplay = resetLabel,
                 )
             }
         }
 
-        if (dirty) {
-            while (records.size > MAX_STORED_QUOTA_ALERT_RECORDS) {
-                val oldestKey = records.keys.firstOrNull() ?: break
-                records.remove(oldestKey)
-            }
-            storage.write(mapOf(QUOTA_LOW_ALERT_STORAGE_KEY to Json.encodeToString<Map<String, StoredLowQuotaRecord>>(records)))
-        }
+        if (dirty) persistRecords()
         return triggered
+    }
+
+    private fun persistRecords() {
+        while (records.size > MAX_STORED_QUOTA_ALERT_RECORDS) {
+            records.remove(records.keys.first())
+        }
+        storage.write(mapOf(QUOTA_LOW_ALERT_STORAGE_KEY to Json.encodeToString<Map<String, StoredLowQuotaRecord>>(records)))
     }
 
     @Synchronized
@@ -165,17 +196,17 @@ internal fun MonitorRuntime.evaluateAndNotifyQuotaLowAlerts(snapshot: MonitorSna
     val scopeKey = activeAlertScope() ?: return
     val threshold = appearance.quotaLowAlertThreshold.value
     val refNow = resolveQuotaReferenceNow(snapshot, snapshot.usageSummary, Instant.now())
-    val candidates = quotaLowAlertStore.evaluate(
+    val posted = quotaLowAlertStore.publishPending(
         profileScope = scopeKey,
         usage = snapshot.usageSummary,
         enabled = true,
         threshold = threshold,
         referenceNow = refNow,
-    )
-    for (candidate in candidates) {
+    ) { candidate ->
         val (title, body) = formatQuotaLowAlertNotification(candidate, threshold)
-        if (notices.publishQuotaLowAlert(candidate.notificationTag, title, body)) {
-            record("配额低余量提醒已发送 · ${candidate.displayName} ${candidate.poolLabel} 剩 ${candidate.remainingPct}%")
-        }
+        notices.publishQuotaLowAlert(candidate.notificationTag, title, body)
+    }
+    for (candidate in posted) {
+        record("配额低余量提醒已发送 · ${candidate.displayName} ${candidate.poolLabel} 剩 ${candidate.remainingPct}%")
     }
 }

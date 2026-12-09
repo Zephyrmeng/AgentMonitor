@@ -186,7 +186,7 @@ private fun resolveWidgetEmptyReason(snapshot: MonitorSnapshot?, link: LinkHealt
     snapshot == null || link == LinkHealth.UNSYNCED -> WidgetEmptyReason.UNSYNCED
     else -> {
         val hasUnresolvedActive = snapshot.summary.runningCount > 0 ||
-            snapshot.summary.pendingAttentionCount > 0 || snapshot.summary.failedCount > 0
+            snapshot.summary.pendingAttentionCount > 0 || snapshot.reportedUnreadFailureCount > 0
         if (snapshot.hasUnknownOrMissingRuns() || hasUnresolvedActive) WidgetEmptyReason.UNKNOWN_STATE
         else WidgetEmptyReason.ALL_IDLE
     }

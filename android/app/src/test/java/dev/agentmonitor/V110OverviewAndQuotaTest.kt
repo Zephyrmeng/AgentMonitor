@@ -260,39 +260,67 @@ class V110OverviewAndQuotaTest {
         )
 
         // 1. Disabled -> never alerts even at 12% remaining.
-        assertTrue(store.evaluate("auth:mac1", usageWithAg(88.0), enabled = false, QuotaLowAlertThreshold.PCT_20, now, zone, today).isEmpty())
+        assertTrue(store.publishPending("auth:mac1", usageWithAg(88.0), enabled = false, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.isEmpty())
 
         // 2. Stale / probe_error / auth_expired -> never triggers false low-quota notifications.
         for (badState in listOf("stale", "auth_expired", "probe_error")) {
-            assertTrue(store.evaluate("auth:mac1", usageWithAg(88.0, state = badState), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).isEmpty())
+            assertTrue(store.publishPending("auth:mac1", usageWithAg(88.0, state = badState), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.isEmpty())
         }
 
         // 3. Enabled at 20% threshold, Claude/GPT drops to 18% remaining (82% used) -> alerts once.
-        val first = store.evaluate("auth:mac1", usageWithAg(82.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today)
+        val first = store.publishPending("auth:mac1", usageWithAg(82.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }
         assertEquals(1, first.size)
         assertEquals("claude_gpt", first.single().poolKey)
         assertEquals(18, first.single().remainingPct)
 
         // 4. Same reset window T1 at 18% and 12% -> deduplicated (0 alerts), survives store reload from persistence.
-        assertTrue(store.evaluate("auth:mac1", usageWithAg(88.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).isEmpty())
+        assertTrue(store.publishPending("auth:mac1", usageWithAg(88.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.isEmpty())
         val reloadedStore = QuotaLowAlertStore(storage)
-        assertTrue(reloadedStore.evaluate("auth:mac1", usageWithAg(88.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).isEmpty())
+        assertTrue(reloadedStore.publishPending("auth:mac1", usageWithAg(88.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.isEmpty())
 
         // 5. Different computer profileScope ("auth:mac2") is isolated and alerts independently.
-        assertEquals(1, reloadedStore.evaluate("auth:mac2", usageWithAg(82.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).size)
+        assertEquals(1, reloadedStore.publishPending("auth:mac2", usageWithAg(82.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.size)
 
         // 6. Small bounce to 23% (< 20% + 5% = 25% hysteresis) then back to 19% in same window T1 -> still suppressed.
-        assertTrue(reloadedStore.evaluate("auth:mac1", usageWithAg(77.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).isEmpty())
-        assertTrue(reloadedStore.evaluate("auth:mac1", usageWithAg(81.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).isEmpty())
+        assertTrue(reloadedStore.publishPending("auth:mac1", usageWithAg(77.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.isEmpty())
+        assertTrue(reloadedStore.publishPending("auth:mac1", usageWithAg(81.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.isEmpty())
 
         // 7. Recovery >= 25% (threshold + 5%) resets lock -> subsequent drop to 19% alerts again.
-        assertTrue(reloadedStore.evaluate("auth:mac1", usageWithAg(75.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).isEmpty())
-        assertEquals(1, reloadedStore.evaluate("auth:mac1", usageWithAg(81.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today).size)
+        assertTrue(reloadedStore.publishPending("auth:mac1", usageWithAg(75.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.isEmpty())
+        assertEquals(1, reloadedStore.publishPending("auth:mac1", usageWithAg(81.0), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }.size)
 
         // 8. Window rotates to T2 while still at 17% remaining -> new reset window alerts once.
-        val newWindowAlert = reloadedStore.evaluate("auth:mac1", usageWithAg(83.0, resetAt = resetT2), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today)
+        val newWindowAlert = reloadedStore.publishPending("auth:mac1", usageWithAg(83.0, resetAt = resetT2), enabled = true, QuotaLowAlertThreshold.PCT_20, now, zone, today) { true }
         assertEquals(1, newWindowAlert.size)
         assertEquals(resetT2, newWindowAlert.single().resetAtKey)
+    }
+
+    @Test
+    fun failedQuotaPostsRemainRetryableAcrossRestartsAndOnlySuccessLocksTheWindow() {
+        val storage = InMemoryStringStorage()
+        val source = UsageSourceSummary(source = Source.CODEX_CLI, window5hUsedPct = 90.0,
+            window5hResetAt = time(3600), window7dUsedPct = 82.0, window7dResetAt = time(7200))
+        fun post(item: UsageSourceSummary, send: (QuotaLowAlertCandidate) -> Boolean) =
+            QuotaLowAlertStore(storage).publishPending("profile-A", UsageSummary(time(0), listOf(item)), true,
+                QuotaLowAlertThreshold.PCT_20, now, zone, today, send)
+
+        val attempts = mutableListOf<String>()
+        val first = post(source) { attempts += it.poolKey; it.poolKey == "7d" }
+        assertEquals(listOf("5h", "7d"), attempts)
+        assertEquals(listOf("7d"), first.map { it.poolKey })
+        assertEquals(setOf("profile-A|${Source.CODEX_CLI.wireName}|7d"), QuotaLowAlertStore(storage).snapshotRecords().keys)
+        assertTrue(post(source) { throw SecurityException("permission revoked") }.isEmpty())
+        val retried = post(source) { true }
+        assertEquals(listOf("5h"), retried.map { it.poolKey })
+        assertEquals(2, QuotaLowAlertStore(storage).snapshotRecords().size)
+        assertTrue(post(source) { throw AssertionError("duplicate post") }.isEmpty())
+
+        val low = source.copy(window7dUsedPct = null, window7dResetAt = null)
+        for (expired in listOf(low.copy(window5hResetAt = time(0)),
+            low.copy(window5hResetAt = time(-1), quotaState = "window_reset"),
+            low.copy(window5hResetAt = null, window5hUsedPct = 0.0, quotaState = "window_reset"))) {
+            assertTrue(post(expired) { throw AssertionError("expired quota was offered for sending") }.isEmpty())
+        }
     }
 
     @Test

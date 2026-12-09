@@ -231,13 +231,14 @@ internal fun PrimaryTabContent(tab: Tab, reduceMotion: Boolean, content: @Compos
 internal fun AcknowledgeDetailFailureEffect(
     runtime: MonitorRuntime,
     page: MonitorPage,
-    rawSnapshot: MonitorSnapshot?,
+    snapshot: MonitorSnapshot?,
     scenario: SampleScenario,
 ) {
     val detailRunId = (page as? MonitorPage.Detail)?.visit?.id ?: return
-    val run = rawSnapshot?.runs?.firstOrNull { it.runId == detailRunId }
-    LaunchedEffect(detailRunId, run?.turnId, run?.stateObservedAt, rawSnapshot?.authorityId, scenario) {
-        if (run != null) runtime.acknowledgeFailure(run, rawSnapshot, scenario)
+    val run = snapshot?.runs?.firstOrNull { it.runId == detailRunId }
+    if (run == null || !run.isUnreadFailed) return
+    LaunchedEffect(detailRunId, run.turnId, run.stateObservedAt, runtime.ackScopeFor(snapshot, scenario)) {
+        runtime.acknowledgeFailure(run, snapshot, scenario)
     }
 }
 
@@ -245,7 +246,6 @@ internal fun AcknowledgeDetailFailureEffect(
 internal fun OverviewRouteHost(
     runtime: MonitorRuntime,
     received: ReceivedSnapshot?,
-    effectiveSnapshot: MonitorSnapshot?,
     transport: TransportState,
     contentPadding: PaddingValues,
     scenario: SampleScenario,
@@ -294,7 +294,6 @@ internal fun OverviewRouteHost(
 
     OverviewScreen(
         received = received,
-        effectiveSnapshot = effectiveSnapshot,
         transport = transport,
         contentPadding = contentPadding,
         sampleScenario = scenario,
@@ -357,7 +356,7 @@ internal fun OverviewRouteHost(
         runtime = runtime,
         profiles = profiles,
         activePhase = phase,
-        activeLink = DisplayMapper.link(transport, effectiveSnapshot ?: received?.snapshot),
+        activeLink = DisplayMapper.link(transport, received?.snapshot),
         activeDirectRoute = activeDirectRoute,
         onDismiss = { hostSwitcherOpen = false },
         onStop = onStop,
@@ -365,4 +364,17 @@ internal fun OverviewRouteHost(
         onAddComputer = onConnect,
         onManageConnections = onProfileClick,
     )
+}
+
+internal fun SampleBundle?.displayWithFailureAcks(
+    current: ReceivedSnapshot?,
+    connection: TransportState,
+    state: FailureAckState,
+    profileId: String?,
+): MonitorDisplay {
+    val display = display(current, connection)
+    val received = display.received ?: return display
+    val scope = failureAckScope(received.snapshot.authorityId, profileId, this?.scenario ?: SampleScenario.NONE)
+    val snapshot = applyFailureAcksToSnapshot(received.snapshot, state.acksFor(scope))
+    return if (snapshot === received.snapshot) display else display.copy(received = received.copy(snapshot = snapshot))
 }
