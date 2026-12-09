@@ -8,154 +8,25 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import secrets
 import stat
 import time
-import urllib.parse
 
+from collector._dsh_online_creds import DEEPSEEK_BALANCE_URL, DEEPSEEK_OFFICIAL_HOST, discover_deepseek_credentials
 from collector.claude_statusline_bridge import format_utc, parse_timestamp, resolve_claude_rate_limits_dirs
 from collector.local_titles_dsh import (
     is_safe_dsh_session_id, parse_dsh_projcache_doc, read_dsh_projcache_file, resolve_dsh_dir,
 )
 from collector.redactor import sanitize_display_text
-from collector.usage_online_creds import clean_token, read_readonly_text
+from collector.usage_online_creds import read_readonly_text
 from collector.usage_probe import resolve_local_day_bounds
 from collector.usage_probe_common import MAX_COUNT, base_source_summary, no_symlink_between, nonneg_int, nonneg_number
 
 DSH_SOURCE = "deepseek_harness"
 DSH_BASELINE_FILENAME = "dsh_usage_baseline.json"
-DEEPSEEK_OFFICIAL_HOST = "api.deepseek.com"
-DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 
 _MAX_BASELINE_BYTES = 524288
 _MAX_BASELINE_SESSIONS = 512
-_MAX_CRED_YAML_BYTES = 65536
-_YAML_KV_RE = re.compile(r"^(?P<indent>[ \t]*)(?:-\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*:\s*(?P<val>.*?)\s*$")
-_OTHER_PROVIDERS = frozenset({
-    "openai", "anthropic", "claude", "openrouter", "siliconflow", "moonshot",
-    "kimi", "qwen", "dashscope", "zhipu", "bigmodel", "zai", "gemini", "google", "ollama",
-})
-_KEY_FIELD_NAMES = frozenset({"apikey", "api_key", "deepseek_api_key", "accesstoken", "access_token", "token"})
-_URL_FIELD_NAMES = frozenset({"baseurl", "base_url", "apibase", "api_base", "deepseek_base_url", "endpoint"})
-
-
-def _unquote_yaml_scalar(raw: str) -> str:
-    val = raw.strip()
-    if not val:
-        return ""
-    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-        return val[1:-1].strip()
-    hash_idx = val.find(" #")
-    if hash_idx != -1:
-        val = val[:hash_idx].rstrip()
-    return "" if val in ("null", "~", "{}", "[]") else val
-
-
-def _is_non_official_base_url(raw_url: object) -> bool:
-    if not isinstance(raw_url, str) or not raw_url.strip():
-        return False
-    text = raw_url.strip()
-    candidate = text if "://" in text else f"https://{text}"
-    try:
-        parsed = urllib.parse.urlsplit(candidate)
-    except ValueError:
-        return True
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return False
-    return host != DEEPSEEK_OFFICIAL_HOST
-
-
-def _scan_dsh_yaml_fields(text: str) -> tuple[str | None, bool]:
-    """Extract DeepSeek API key and detect non-official base URLs without PyYAML."""
-    section_stack: list[tuple[int, str]] = []
-    deepseek_token: str | None = None
-    root_token: str | None = None
-
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        match = _YAML_KV_RE.match(raw_line)
-        if not match:
-            continue
-        indent = len(match.group("indent").expandtabs(2))
-        key_low = match.group("key").strip().lower()
-        val_raw = match.group("val")
-
-        while section_stack and indent <= section_stack[-1][0]:
-            section_stack.pop()
-
-        if not val_raw or val_raw.startswith("#"):
-            section_stack.append((indent, key_low))
-            continue
-
-        scalar = _unquote_yaml_scalar(val_raw)
-        if not scalar:
-            continue
-
-        ancestors = {sec for _, sec in section_stack}
-        in_other_provider = bool(ancestors & _OTHER_PROVIDERS) and "deepseek" not in ancestors
-        in_deepseek = "deepseek" in ancestors or key_low.startswith("deepseek")
-
-        if key_low in _URL_FIELD_NAMES and not in_other_provider:
-            if _is_non_official_base_url(scalar):
-                return None, True
-
-        if key_low in _KEY_FIELD_NAMES and not in_other_provider:
-            tok = clean_token(scalar)
-            if tok:
-                if in_deepseek and deepseek_token is None:
-                    deepseek_token = tok
-                elif root_token is None:
-                    root_token = tok
-
-    return (deepseek_token or root_token), False
-
-
-def _read_private_yaml_nofollow(path: Path, *, base_resolved: Path) -> tuple[str | None, bool]:
-    """Read a strictly private (0600/0400, same-UID, regular non-symlink) YAML file on one fd."""
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return None, False
-    except OSError:
-        return None, True
-    try:
-        if path.is_symlink():
-            return None, True
-        resolved = path.resolve(strict=True)
-        if not resolved.is_relative_to(base_resolved) or not no_symlink_between(base_resolved, resolved):
-            return None, True
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        fd = os.open(resolved, flags)
-    except (OSError, ValueError):
-        return None, True
-    fh = None
-    try:
-        st = os.fstat(fd)
-        posix_perm_invalid = (
-            os.name == "posix"
-            and hasattr(os, "getuid")
-            and (st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0)
-        )
-        if not stat.S_ISREG(st.st_mode) or posix_perm_invalid or not (0 < st.st_size <= _MAX_CRED_YAML_BYTES):
-            return None, True
-        fh = os.fdopen(fd, "rb")
-        with fh:
-            raw = fh.read(_MAX_CRED_YAML_BYTES + 1)
-    except OSError:
-        return None, True
-    finally:
-        if fh is None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-    if len(raw) > _MAX_CRED_YAML_BYTES:
-        return None, True
-    return raw.decode("utf-8-sig", errors="ignore"), False
 
 
 def _resolve_baseline_path(state_dir: str | Path | None, *, explicit_dsh_dir: bool) -> tuple[Path | None, bool]:
@@ -383,56 +254,6 @@ def probe_deepseek_harness_local_usage(
         DSH_SOURCE, quota_kind="local_usage_only", quota_state="fresh", source_updated_at=updated_iso,
         today_total=today_tot, today_input=today_in, today_output=today_out, today_cached=today_cr,
     )
-
-
-def discover_deepseek_credentials(
-    *, dsh_dir: str | Path | None = None, env: Mapping[str, str] | None = None,
-) -> dict | None:
-    """Discover DeepSeek official API credentials read-only; blocks custom base URLs and non-0600 files."""
-    eff_env = os.environ if env is None else env
-    explicit_dir = dsh_dir is not None or "AGENT_MONITOR_DSH_DIR" in eff_env
-    use_env_vars = (env is not None) or (not explicit_dir)
-
-    if use_env_vars:
-        for url_env in ("DEEPSEEK_BASE_URL", "DEEPSEEK_API_BASE"):
-            if _is_non_official_base_url(eff_env.get(url_env)):
-                return {"custom_base_url": True}
-
-    base = resolve_dsh_dir(dsh_dir, env=eff_env)
-    if base is None:
-        return None
-
-    file_token: str | None = None
-    rejected_cred_file = False
-    try:
-        if base.is_dir() and not base.is_symlink():
-            base_res = base.resolve(strict=True)
-            settings_text = read_readonly_text(
-                base_res / "settings.yaml", base_resolved=base_res, max_bytes=_MAX_CRED_YAML_BYTES,
-            )
-            if settings_text:
-                _, custom_in_settings = _scan_dsh_yaml_fields(settings_text)
-                if custom_in_settings:
-                    return {"custom_base_url": True}
-
-            cred_text, rejected_cred_file = _read_private_yaml_nofollow(
-                base_res / ".credentials.yaml", base_resolved=base_res,
-            )
-            if cred_text:
-                cand_token, custom_in_creds = _scan_dsh_yaml_fields(cred_text)
-                if custom_in_creds:
-                    return {"custom_base_url": True}
-                file_token = cand_token
-    except OSError:
-        pass
-
-    token = file_token
-    if token is None and not rejected_cred_file and use_env_vars:
-        token = clean_token(eff_env.get("DEEPSEEK_API_KEY"))
-
-    if not token:
-        return None
-    return {"url": DEEPSEEK_BALANCE_URL, "token": token, "custom_base_url": False}
 
 
 def parse_deepseek_balance(data: dict, *, now=None) -> dict | None:

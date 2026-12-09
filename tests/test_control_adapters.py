@@ -20,7 +20,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from collector.redactor import alias
 from desktop_runtime._agent_hooks import codex_trust_hash, expected_groups, hook_command
 from desktop_runtime._agent_hooks_extended import (
     normalize_codex_handler_for_hash,
@@ -28,7 +27,7 @@ from desktop_runtime._agent_hooks_extended import (
     with_control_wait_arg,
 )
 from desktop_runtime._control_hook_bridge import build_hook_pending_action, run_permission_hook_bridge
-from desktop_runtime._core_control_ops import core_observe_local_resolution
+from desktop_runtime._core_control_ops import core_observe_local_resolution, core_toggle_control
 from desktop_runtime._hook_ipc_fallback import ingest_raw_hook_record
 from desktop_runtime._route_config import write_route_config
 from desktop_runtime.control_gate import ApprovalGate
@@ -39,10 +38,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOW = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
 DENY_DEFAULT = "已在移动端拒绝此操作"
 PERMISSION = "PermissionRequest"
+BINDING = {"launch_id": "test-launch", "control_epoch": 1, "admission_id": "test-admission"}
 
 
 def _record(*, event=PERMISSION, session="sess-1", turn="turn-1", tool_name="Bash", tool_input=None):
-    """Exactly nine stdin keys, intentionally without call_id / tool_use_id / request_id."""
     return {
         "hook_event_name": event, "session_id": session, "turn_id": turn, "tool_name": tool_name,
         "tool_input": tool_input if tool_input is not None else {"command": "ls -la"},
@@ -71,7 +70,7 @@ class _Stub:
                 return self.admit_status, {}
             if self.admit_body is not None:
                 return 200, dict(self.admit_body)
-            return 200, {"admitted": True, "action_id": body["action"]["action_id"]}
+            return 200, {**BINDING, "admitted": True, "action_id": body["action"]["action_id"]}
         if name == "wait":
             self.wait_started.set()
             with self.lock:
@@ -112,7 +111,7 @@ def _gate_server(**kwargs):
             except ValueError:
                 body = {}
             status, payload = stub.handle(self.path, body if isinstance(body, dict) else {})
-            data = json.dumps(payload).encode()
+            data = json.dumps({"launch_id": "test-launch", **payload}).encode()
             try:
                 self.send_response(status)
                 for key, value in (("Content-Type", "application/json"),
@@ -138,7 +137,7 @@ def _gate_server(**kwargs):
 def _write_route(root, port, token="hook-secret", *, control=True, mode=0o600):
     route = write_route_config(root, ipc_port=port, ipc_bearer=token,
                                state_path=root / "runtime-state.json", version="test",
-                               control_enabled=control)
+                               control_enabled=control, launch_id="test-launch")
     if mode != 0o600 and os.name == "posix":
         os.chmod(route, mode)
     return route
@@ -149,11 +148,11 @@ def _feed_stdin(monkeypatch, record):
         sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(record).encode()), encoding="utf-8"))
 
 
-@pytest.mark.parametrize("source", ["codebuddy", "claude_code", "codex"])
-def test_three_sources_exact_allow_deny_schema(tmp_path, monkeypatch, source):
+@pytest.mark.parametrize("source", ["codebuddy", "claude_code"])
+def test_controllable_sources_exact_allow_deny_schema(tmp_path, monkeypatch, source):
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):
         monkeypatch.setenv(name, "http://127.0.0.1:1")
-    for name in ("NO_PROXY", "no_proxy", "AGENT_MONITOR_CODEX_SOURCE"):
+    for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
     record = _record(tool_input={
         "command": "cat /srv/example/.env", "file_path": "/opt/example/.ssh/id_rsa",
@@ -185,12 +184,7 @@ def test_three_sources_exact_allow_deny_schema(tmp_path, monkeypatch, source):
             raw = json.dumps(action, ensure_ascii=False)
             for marker in ("Bearer", "sk-live", "abcdefghijklmnop", "/srv/", "/opt/"):
                 assert marker not in raw
-        if source == "codex":
-            expected = alias("req", "codex_cli", "sess-1", "turn-1", "Bash")
-            assert stub.actions[0]["request_id"] == expected
-            assert build_hook_pending_action(record, "codex")["request_id"] == expected
-            changed = {**record, "turn_id": "turn-2"}
-            assert build_hook_pending_action(changed, "codex")["request_id"] != expected
+        assert len({a["action_id"] for a in stub.actions}) == len(stub.actions)
 
 
 def test_disabled_or_unsafe_route_and_observer_events_never_block(tmp_path, monkeypatch, capsys):
@@ -257,18 +251,19 @@ def test_handback_segments_renew_and_max_wait_resolve(tmp_path):
     def post(port, path, bearer, payload, **timings):
         name = path.rsplit("/", 1)[-1]
         if name == "admit":
-            return 200, {"admitted": True, "action_id": payload["action"]["action_id"]}
+            return 200, {**BINDING, "admitted": True, "action_id": payload["action"]["action_id"]}
         if name == "renew":
             renews.append(clock[0])
             return 200, {"renewed": True}
         if name == "resolve":
             resolves.append(payload["reason"])
             return 200, {"resolved": []}
+        assert payload["admission_id"] == BINDING["admission_id"] and payload["control_epoch"] == 1
         waits.append(payload["timeout_seconds"])
         clock[0] += float(payload["timeout_seconds"])
         if not renews:
-            return 200, {"outcome": "handback", "reason": "timeout"}
-        return 200, {"outcome": "decided", "kind": "approve"}
+            return 200, {"launch_id": "test-launch", "outcome": "handback", "reason": "timeout"}
+        return 200, {"launch_id": "test-launch", "outcome": "decided", "kind": "approve"}
 
     out = run_permission_hook_bridge(
         _record(), "codebuddy", route_path=route, max_wait_seconds=115, segment_seconds=20,
@@ -286,14 +281,14 @@ def test_handback_segments_renew_and_max_wait_resolve(tmp_path):
             name = path.rsplit("/", 1)[-1]
             _n.append(name)
             if name == "admit":
-                return 200, {"admitted": True, "action_id": payload["action"]["action_id"]}
+                return 200, {**BINDING, "admitted": True, "action_id": payload["action"]["action_id"]}
             if name == "renew":
                 return 200, {"renewed": True}
             if name == "resolve":
                 _r.append(payload["reason"])
                 return 200, {"resolved": []}
             _c[0] += float(payload["timeout_seconds"])
-            return 200, {"outcome": "handback", "reason": _reason}
+            return 200, {"launch_id": "test-launch", "outcome": "handback", "reason": _reason}
 
         assert run_permission_hook_bridge(
             _record(), "codebuddy", route_path=route, max_wait_seconds=max_wait, segment_seconds=20,
@@ -324,21 +319,21 @@ def test_subprocess_sigterm_withdraws_card(tmp_path):
         assert stub.resolves and stub.resolves[-1]["reason"] == "hook_signal"
 
 
-def test_codex_ppid_change_withdraws_card(tmp_path):
+def test_claude_ppid_change_withdraws_card(tmp_path):
     route = _write_route(tmp_path, 9, "hook-secret")
     paths, resolves, ppids = [], [], iter([1000, 1])
 
     def post(port, path, bearer, payload, **timings):
         paths.append(path)
         if path.endswith("/admit"):
-            return 200, {"admitted": True, "action_id": payload["action"]["action_id"]}
+            return 200, {**BINDING, "admitted": True, "action_id": payload["action"]["action_id"]}
         if path.endswith("/resolve"):
             resolves.append(payload)
             return 200, {"resolved": []}
         raise AssertionError("wait must not run once the parent has changed")
 
     assert run_permission_hook_bridge(
-        _record(), "codex", route_path=route, http_post=post,
+        _record(), "claude", route_path=route, http_post=post,
         getppid=lambda: next(ppids), install_signals=False) == {}
     assert [p.rsplit("/", 1)[-1] for p in paths] == ["admit", "resolve"]
     assert resolves[0]["reason"] == "parent_exited"
@@ -456,10 +451,7 @@ def test_hook_timeout_split_codex_trust_hash_and_plans():
 
 
 def test_core_toggle_control_syncs_owned_claude_and_codebuddy_permission_timeouts_only(tmp_path):
-    from types import SimpleNamespace
-    from desktop_runtime._core_control_ops import core_toggle_control
     from desktop_runtime.agent_manager import AgentManager
-    from desktop_runtime.control_gate import ApprovalGate
 
     home = tmp_path / "home"
     for rel, filename in ((".claude", "settings.json"), (".codebuddy", "settings.json"), (".codex", "hooks.json")):

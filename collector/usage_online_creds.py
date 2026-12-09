@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from urllib.parse import urlparse
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10 fallback
@@ -21,11 +22,24 @@ from collector.usage_probe_common import no_symlink_between, resolve_single_dir
 
 _MAX_CRED_BYTES = 65536
 _KIMI_OVERSEAS_RE = re.compile(r"(?:^|[^a-z0-9])(?:ai|intl|international|global|overseas)(?:$|[^a-z0-9])", re.I)
-_ZCODE_OFFICIAL_HOSTS = ("api.z.ai", "z.ai", "open.bigmodel.cn", "bigmodel.cn", "chatglm.cn")
-_THIRD_PARTY_BYOK_HINTS = (
-    "openai.com", "anthropic.com", "openrouter.ai", "deepseek.com",
-    "siliconflow", "together.xyz", "groq.com", "volces.com", "aliyuncs.com",
-)
+_KIMI_NAMES = ("managed:kimi-code", "kimi-code", "kimi", "moonshot")
+_KIMI_ENV_KEYS = ("KIMI_CODE_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY")
+_KIMI_HOSTS = {"api.kimi.com", "api.kimi.ai", "api.moonshot.cn", "api.moonshot.ai"}
+_ZCODE_OFFICIAL_HOSTS = {"api.z.ai", "z.ai", "open.bigmodel.cn", "bigmodel.cn", "chatglm.cn"}
+_ZCODE_PROVIDERS = {"zcode", "zai", "z.ai", "bigmodel", "zhipu", "glm"}
+
+
+def official_https_host(value: object, hosts: set[str]) -> str | None:
+    if not isinstance(value, str) or not value or any(c.isspace() or ord(c) < 32 for c in value):
+        return None
+    try:
+        url = urlparse(value)
+        if (url.scheme == "https" and url.hostname in hosts and url.username is None
+                and url.port in (None, 443) and url.netloc.lower() in (url.hostname, f"{url.hostname}:443")):
+            return url.hostname
+    except ValueError:
+        pass
+    return None
 
 
 def read_readonly_text(
@@ -41,13 +55,13 @@ def read_readonly_text(
         ):
             return None
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        fd = os.open(resolved, flags)
+        fd = os.open(path, flags)
     except (OSError, ValueError):
         return None
     fh = None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or not (0 < st.st_size <= max_bytes):
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             return None
         fh = os.fdopen(fd, "rb")
         with fh:
@@ -62,7 +76,10 @@ def read_readonly_text(
                 pass
     if len(raw) > max_bytes:
         return None
-    return raw.decode("utf-8-sig", errors="ignore")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
 
 
 def read_readonly_json(path: Path, *, base_resolved: Path | None = None) -> dict | None:
@@ -87,33 +104,94 @@ def clean_token(value: object) -> str | None:
     return tok
 
 
-def _parse_kimi_config_toml(text: str) -> tuple[str | None, str | None]:
-    base_url = token = None
-    if tomllib is not None:
+_TOML_PART = r"""(?:[A-Za-z0-9_-]+|"[^"\\]+"|'[^']+')"""
+_TOML_SECTION = re.compile(rf"\[ *({_TOML_PART}(?: *\. *{_TOML_PART})*) *\] *(?:#.*)?")
+
+
+def _fallback_kimi_providers(text: str) -> dict | None:
+    """Read simple TOML tables on 3.10. Ambiguous syntax invalidates discovery."""
+    providers: dict = {}
+    current = None
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        section = _TOML_SECTION.fullmatch(line)
+        if section:
+            current = None
+            path = [part[1:-1] if part[0] in ("'", '"') else part for part in re.findall(_TOML_PART, section[1])]
+            if path[0] == "providers" and len(path) >= 3 and path[2] in ("base_url", "api_key", "api_key_env"):
+                return None
+            if path[0] == "providers" and len(path) == 2:
+                name = path[1]
+                if name in providers:
+                    return None
+                providers[name] = current = {}
+            continue
+        assignment = re.fullmatch(
+            r"""([\w-]+)\s*=\s*(?:"([^"\\]*)"|'([^']*)'|([\w.+:-]+))\s*(?:#.*)?""", line,
+        )
+        if not assignment:
+            # Model capabilities and similar settings often use single-line arrays.
+            array = re.fullmatch(r"([\w-]+)\s*=\s*(\[.*\])\s*(?:#.*)?", line)
+            if not array or array[1] in ("api_key", "api_key_env", "base_url"):
+                return None
+            try:
+                json.loads(array[2])
+            except (ValueError, RecursionError):
+                return None
+            continue
+        if current is not None:
+            key, double, single, bare = assignment.groups()
+            if key in current or (bare is not None and key in ("base_url", "api_key", "api_key_env")):
+                return None
+            current[key] = next(v for v in (double, single, bare) if v is not None)
+    return providers
+
+
+def _kimi_credential(host: str, token: str) -> dict:
+    if host in {"api.moonshot.cn", "api.moonshot.ai"}:
+        return {"mode": "moonshot_balance", "url": f"https://{host}/v1/users/me/balance",
+                "token": token, "unit": "$" if host.endswith(".ai") else "¥"}
+    return {"mode": "coding", "url": f"https://{host}/coding/v1/usages", "token": token}
+
+
+def _parse_kimi_config_toml(
+    text: str, region_host: str, env: Mapping[str, str], rejected: set[str],
+) -> dict[str, dict] | None:
+    if tomllib is None:
+        providers = _fallback_kimi_providers(text)
+    else:
         try:
-            doc = tomllib.loads(text)
-            providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
-            for name in ("managed:kimi-code", "kimi-code", "kimi", "moonshot", *providers.keys()):
-                p = providers.get(name)
-                if not isinstance(p, dict):
-                    continue
-                b_url = p.get("base_url") if isinstance(p.get("base_url"), str) else None
-                key = clean_token(p.get("api_key"))
-                if not key and isinstance(p.get("api_key_env"), str):
-                    key = clean_token(os.environ.get(p["api_key_env"].strip()))
-                if key:
-                    return b_url, key
-                if b_url and base_url is None:
-                    base_url = b_url
-        except Exception:
-            pass
-    for line in text.splitlines():
-        s = line.strip()
-        if s.startswith("base_url") and "=" in s and base_url is None:
-            base_url = s.split("=", 1)[1].strip().strip("\"'")
-        elif s.startswith("api_key") and "api_key_env" not in s and "=" in s and token is None:
-            token = clean_token(s.split("=", 1)[1].strip().strip("\"'"))
-    return base_url, token
+            providers = tomllib.loads(text).get("providers", {})
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(providers, dict):
+        return None
+    configured = {}
+    # Prefer canonical names. An alias must establish ownership via its own HTTPS URL.
+    for name in sorted(providers, key=lambda n: _KIMI_NAMES.index(n) if n in _KIMI_NAMES else len(_KIMI_NAMES)):
+        record = providers[name]
+        if not isinstance(record, dict):
+            continue
+        host = official_https_host(record.get("base_url"), _KIMI_HOSTS)
+        if "base_url" not in record and name in _KIMI_NAMES:
+            host = "api.moonshot.cn" if name == "moonshot" else region_host
+        key = clean_token(record.get("api_key"))
+        env_name = record.get("api_key_env")
+        env_name = env_name.strip() if isinstance(env_name, str) else ""
+        if not host:
+            # These values may also appear in a lower-priority default environment slot.
+            if key:
+                rejected.add(key)
+            if env_name in _KIMI_ENV_KEYS and (env_key := clean_token(env.get(env_name))):
+                rejected.add(env_key)
+            continue
+        if not key and env_name:
+            key = clean_token(env.get(env_name))
+        if key:
+            configured.setdefault(key, _kimi_credential(host, key))
+    return configured
 
 
 def discover_kimi_credentials(
@@ -132,37 +210,47 @@ def discover_kimi_credentials(
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
     explicit = kimi_dir is not None or "AGENT_MONITOR_KIMI_DIR" in eff_env
     use_env = (env is not None) or (not explicit)
-    base = resolve_single_dir(kimi_dir, "AGENT_MONITOR_KIMI_DIR", ".kimi-code", ("KIMI_CODE_HOME",))
+    location = kimi_dir if kimi_dir is not None else eff_env.get("AGENT_MONITOR_KIMI_DIR")
+    if location is None:
+        location = eff_env.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code"
+    base = Path(str(location).strip()).expanduser() if str(location).strip() else None
     dirs = [base] if (explicit or base is None) else [base, Path.home() / ".kimi"]
 
-    region_host = "api.kimi.com"
-    cfg_url = cfg_token = valid_oauth_tok = None
+    default_region = None
+    configured: dict[str, dict] = {}
+    rejected: set[str] = set()
+    oauth_cred = None
     saw_expired_oauth = False
 
     for cand_dir in dirs:
         if cand_dir is None:
             continue
         try:
-            if not cand_dir.is_dir() or cand_dir.is_symlink():
+            if cand_dir.is_symlink():
+                return None
+            if not cand_dir.is_dir():
                 continue
             base_res = cand_dir.resolve(strict=True)
         except OSError:
             continue
 
         reg_text = read_readonly_text(base_res / "region", base_resolved=base_res, max_bytes=256)
-        if reg_text and _KIMI_OVERSEAS_RE.search(reg_text):
-            region_host = "api.kimi.ai"
+        region_host = "api.kimi.ai" if reg_text and _KIMI_OVERSEAS_RE.search(reg_text) else "api.kimi.com"
+        default_region = default_region or region_host
 
-        cfg_text = read_readonly_text(base_res / "config.toml", base_resolved=base_res)
-        if cfg_text:
-            u, t = _parse_kimi_config_toml(cfg_text)
-            cfg_url = cfg_url or u
-            cfg_token = cfg_token or t
-            if cfg_url and "api.kimi.ai" in cfg_url:
-                region_host = "api.kimi.ai"
+        config_path = base_res / "config.toml"
+        cfg_text = read_readonly_text(config_path, base_resolved=base_res)
+        if cfg_text is not None:
+            bindings = _parse_kimi_config_toml(cfg_text, region_host, eff_env, rejected)
+            if bindings is None:
+                return None
+            for token, credential in bindings.items():
+                configured.setdefault(token, credential)
+        elif os.path.lexists(config_path):
+            return None
 
         cred_dir = base_res / "credentials"
-        if valid_oauth_tok is None and not cred_dir.is_symlink() and cred_dir.is_dir():
+        if oauth_cred is None and not cred_dir.is_symlink() and cred_dir.is_dir():
             for fname in ("kimi-code.json", "credentials.json", "oauth.json"):
                 cred_obj = read_readonly_json(cred_dir / fname, base_resolved=base_res)
                 if not cred_obj:
@@ -174,36 +262,25 @@ def discover_kimi_credentials(
                 if now_dt is not None and exp_dt is not None and exp_dt <= now_dt:
                     saw_expired_oauth = True
                     continue
-                valid_oauth_tok = tok
+                oauth_cred = _kimi_credential(region_host, tok)
                 break
 
-    override_tok = clean_token(override_api_key)
-    if override_tok:
-        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": override_tok}
+    region_host = default_region or "api.kimi.com"
+    priority_keys = [clean_token(override_api_key)]
+    if use_env:
+        priority_keys.extend(clean_token(eff_env.get(name)) for name in _KIMI_ENV_KEYS[:2])
+    for key in priority_keys:
+        if key and key not in rejected:
+            return configured.get(key) or _kimi_credential(region_host, key)
+    for token, credential in configured.items():
+        if token not in rejected:
+            return credential
+    if oauth_cred and oauth_cred["token"] not in rejected:
+        return oauth_cred
 
-    env_kimi_tok = (
-        clean_token(eff_env.get("KIMI_CODE_API_KEY") or eff_env.get("KIMI_API_KEY"))
-        if use_env
-        else None
-    )
-    if env_kimi_tok:
-        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": env_kimi_tok}
-
-    if cfg_token:
-        if cfg_url and ("moonshot.cn" in cfg_url or "moonshot.ai" in cfg_url) and not cfg_token.startswith("sk-kimi-"):
-            host = "api.moonshot.ai" if "moonshot.ai" in cfg_url else "api.moonshot.cn"
-            unit = "$" if host == "api.moonshot.ai" else "¥"
-            return {"mode": "moonshot_balance", "url": f"https://{host}/v1/users/me/balance", "token": cfg_token, "unit": unit}
-        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": cfg_token}
-
-    if valid_oauth_tok:
-        return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": valid_oauth_tok}
-
-    env_ms_tok = clean_token(eff_env.get("MOONSHOT_API_KEY")) if use_env else None
-    if env_ms_tok:
-        if env_ms_tok.startswith("sk-kimi-") or (cfg_url and "coding" in cfg_url):
-            return {"mode": "coding", "url": f"https://{region_host}/coding/v1/usages", "token": env_ms_tok}
-        return {"mode": "moonshot_balance", "url": "https://api.moonshot.cn/v1/users/me/balance", "token": env_ms_tok, "unit": "¥"}
+    moonshot = clean_token(eff_env.get("MOONSHOT_API_KEY")) if use_env else None
+    if moonshot and moonshot not in rejected:
+        return _kimi_credential(region_host if moonshot.startswith("sk-kimi-") else "api.moonshot.cn", moonshot)
 
     if saw_expired_oauth:
         return {"idle_oauth_expired": True}
@@ -253,6 +330,34 @@ def discover_qoder_credentials(qoder_dir: str | Path | list | tuple | None = Non
     return None
 
 
+def _zcode_routing(config: dict) -> str | None:
+    """Any custom route vetoes discovery, including secondary aliases and profiles."""
+    pending = [config]
+    host = ""
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+            continue
+        if not isinstance(item, dict):
+            continue
+        for key, value in item.items():
+            if key in ("base_url", "baseUrl", "endpoint", "apiBase") and value not in ("", None):
+                parsed = official_https_host(value, _ZCODE_OFFICIAL_HOSTS)
+                if not parsed:
+                    return None
+                if item is config:
+                    host = "api.z.ai" if parsed in ("api.z.ai", "z.ai") else "open.bigmodel.cn"
+            elif key in ("provider", "model_provider"):
+                if not isinstance(value, str) or value.strip().lower() not in _ZCODE_PROVIDERS:
+                    return None
+                if item is config and not host and value.strip().lower() in ("zai", "z.ai"):
+                    host = "api.z.ai"
+            elif isinstance(value, (dict, list)):
+                pending.append(value)
+    return host
+
+
 def discover_zcode_credentials(zcode_dir: str | Path | None = None) -> dict | None:
     """Discover ZCode GLM Coding Plan credentials; return {'is_byok': True} for third-party BYOK."""
     explicit = zcode_dir is not None or "AGENT_MONITOR_ZCODE_DIR" in os.environ
@@ -263,7 +368,7 @@ def discover_zcode_credentials(zcode_dir: str | Path | None = None) -> dict | No
     else:
         home = Path.home()
         bases = [home / ".zcode/cli", home / ".zcode"]
-    host = "open.bigmodel.cn"
+    host = None
     token = org_id = proj_id = None
 
     rel_candidates = (
@@ -272,34 +377,35 @@ def discover_zcode_credentials(zcode_dir: str | Path | None = None) -> dict | No
         ("cli", "config.json"), ("cli", "credentials.json"),
     )
     for base in bases:
-        if token is not None:
-            break
         try:
-            if not base.is_dir() or base.is_symlink():
+            if base.is_symlink():
+                return {"is_byok": True}
+            if not base.is_dir():
                 continue
             base_res = base.resolve(strict=True)
             for rel_parts in rel_candidates:
-                obj = read_readonly_json(base_res.joinpath(*rel_parts), base_resolved=base_res)
-                if not obj:
-                    continue
-                b_url = str(obj.get("base_url") or obj.get("baseUrl") or obj.get("endpoint") or obj.get("apiBase") or "").lower()
-                prov = str(obj.get("provider") or obj.get("model_provider") or "").lower()
-                if any(hint in b_url or hint in prov for hint in _THIRD_PARTY_BYOK_HINTS) and not any(
-                    h in b_url for h in _ZCODE_OFFICIAL_HOSTS
-                ):
+                path = base_res.joinpath(*rel_parts)
+                if path.parent.is_symlink():
                     return {"is_byok": True}
-                if "z.ai" in b_url or prov in ("zai", "z.ai"):
-                    host = "api.z.ai"
-                elif "bigmodel.cn" in b_url:
-                    host = "open.bigmodel.cn"
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                obj = read_readonly_json(path, base_resolved=base_res)
+                if obj is None:
+                    return {"is_byok": True}
+                routing = _zcode_routing(obj)
+                if routing is None or (routing and host and routing != host):
+                    return {"is_byok": True}
+                host = routing or host
                 for k in ("api_key", "apiKey", "access_token", "accessToken", "token", "glm_api_key"):
                     cand = clean_token(obj.get(k))
                     if cand and token is None:
                         token = cand
                 org_id = org_id or clean_token(obj.get("organization") or obj.get("org_id"))
                 proj_id = proj_id or clean_token(obj.get("project") or obj.get("project_id"))
-        except OSError:
-            continue
+        except (OSError, RecursionError):
+            return {"is_byok": True}
 
     if token is None and not explicit:
         zai_tok = clean_token(os.environ.get("ZAI_API_KEY"))
@@ -312,6 +418,7 @@ def discover_zcode_credentials(zcode_dir: str | Path | None = None) -> dict | No
 
     if not token:
         return None
+    host = host or "open.bigmodel.cn"
     headers: dict[str, str] = {}
     if org_id:
         headers["bigmodel-organization"] = org_id

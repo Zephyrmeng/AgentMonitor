@@ -1,12 +1,14 @@
-"""Blocking `PermissionRequest` bridge for CodeBuddy CLI, Claude Code and Codex hooks; always fails closed."""
+"""Blocking `PermissionRequest` bridge for CodeBuddy CLI and Claude Code hooks; always fails closed."""
 from __future__ import annotations
 import http.client, json, os
 from contextlib import suppress
 from pathlib import Path
-import re, signal, threading, time
+import re, secrets, signal, threading, time
 from collector.redactor import _contains_credential, alias, sanitize_display_text
+from platform_adapters.process import is_pid_alive
 from shared.protocol.control import _ID_RE, utc_now_iso, validate_pending_action
 from ._route_config import read_route_config
+from .profiles import _read_json
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _WHITESPACE = re.compile(r"\s+")
 _SAFE_BASENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -17,7 +19,7 @@ _ADMIT_KW = {"connect_timeout": 0.3, "total_timeout": 1.5}
 _RESOLVE_KW = {"connect_timeout": 0.2, "total_timeout": 0.5}
 _SOURCE_ALIASES = {
     "codebuddy": "codebuddy", "cbc": "codebuddy", "claude": "claude_code",
-    "claude_code": "claude_code", "codex_cli": "codex_cli", "codex_desktop": "codex_desktop",
+    "claude_code": "claude_code",
 }
 
 class _HookInterrupted(BaseException):
@@ -26,20 +28,7 @@ class _HookInterrupted(BaseException):
 def normalize_control_source(source: str, record: dict | None = None, *, redactor=None) -> str | None:
     """Map host-specific source names to the closed control-v2 vocabulary."""
     raw = source.strip().lower() if isinstance(source, str) else ""
-    if not raw:
-        return None
-    if raw != "codex":
-        return _SOURCE_ALIASES.get(raw)
-    session_id = record.get("session_id") if isinstance(record, dict) else None
-    lookup = getattr(redactor, "codex_source", None)
-    if lookup is not None and isinstance(session_id, str) and session_id:
-        resolved = None
-        with suppress(Exception):
-            resolved = lookup(session_id)
-        if resolved in ("codex_cli", "codex_desktop"):
-            return resolved
-    env_source = os.environ.get("AGENT_MONITOR_CODEX_SOURCE")
-    return env_source if env_source in ("codex_cli", "codex_desktop") else "codex_cli"
+    return _SOURCE_ALIASES.get(raw)
 
 def is_control_hook_candidate(source: str, record: object) -> bool:
     """Return True only for a PermissionRequest from a controllable host."""
@@ -47,7 +36,7 @@ def is_control_hook_candidate(source: str, record: object) -> bool:
             and normalize_control_source(source, record) is not None)
 
 def build_permission_hook_output(decision: dict | None) -> dict:
-    """Build the strict two-key hook output understood by CodeBuddy, Claude and Codex."""
+    """Build the strict two-key hook output understood by CodeBuddy and Claude."""
     if not isinstance(decision, dict):
         return {}
     kind = decision.get("kind")
@@ -120,8 +109,7 @@ def build_hook_pending_action(record: dict, source: str, *, redactor=None,
         if raw_request is not None:
             request_id = raw_request if _ID_RE.fullmatch(raw_request) else alias("req", norm_source, raw_request)
         else:
-            request_id = alias("req", norm_source, session_id,
-                               str(record.get("turn_id") or "") or "noturn", tool_name)
+            request_id = "req-" + secrets.token_hex(16)
         title = sanitize_display_text(f"Permission: {tool_name}", max_len=_MAX_TITLE) or "Permission request"
         base_now = time.time() if now_ts is None else float(now_ts)
         action = {
@@ -205,6 +193,16 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
         doc = read_route_config(target)
         if not isinstance(doc, dict) or doc.get("control_enabled") is not True:
             return {}
+        pid, launch_id = doc.get("pid"), doc.get("launch_id")
+        if not is_pid_alive(pid) or not isinstance(launch_id, str) or not launch_id.strip():
+            return {}
+        runtime_path = state_path or Path(doc.get("state_path") or target.with_name("runtime-state.json"))
+        if runtime_path.exists():
+            if not runtime_path.is_file():
+                return {}
+            state = _read_json(runtime_path)
+            if state.get("core_pid") != pid or state.get("launch_id") != launch_id:
+                return {}
         port, bearer = doc.get("ipc_port"), doc.get("ipc_bearer")
         if type(port) is not int or not (1 <= port <= 65535) or not isinstance(bearer, str) or not bearer:
             return {}
@@ -216,22 +214,24 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
         action = build_hook_pending_action(record, source, redactor=redactor)
         if action is None:
             return {}
-        norm_source, conn_holder = action["source"], []
+        conn_holder = []
         def call(path: str, payload: dict, **timings):
             if real_http:
                 timings["conn_holder"] = conn_holder
             return post(port, path, bearer, payload, **timings)
         def notify_resolve(reason: str) -> None:
             try:
-                call("/ipc/v2/hook-gate/resolve", {"action_id": action_id, "reason": reason}, **_RESOLVE_KW)
+                call("/ipc/v2/hook-gate/resolve", {**binding, "reason": reason}, **_RESOLVE_KW)
             except (_HookInterrupted, Exception):
                 return
-        status, admitted = call("/ipc/v2/hook-gate/admit", {"action": action}, **_ADMIT_KW)
-        if status != 200 or not isinstance(admitted, dict) or admitted.get("admitted") is not True:
+        status, admitted = call("/ipc/v2/hook-gate/admit", {"action": action, "bind": True}, **_ADMIT_KW)
+        if (status != 200 or not isinstance(admitted, dict) or admitted.get("launch_id") != launch_id
+                or admitted.get("admitted") is not True or admitted.get("action_id") != action["action_id"]):
             return {}
-        action_id = admitted.get("action_id") or action["action_id"]
-        if not isinstance(action_id, str) or not action_id:
-            action_id = action["action_id"]
+        epoch, admission_id = admitted.get("control_epoch"), admitted.get("admission_id")
+        if type(epoch) is not int or epoch < 1 or not isinstance(admission_id, str) or not admission_id:
+            return {}
+        binding = {"action_id": action["action_id"], "control_epoch": epoch, "admission_id": admission_id}
         def on_signal(signum, frame):
             with suppress(Exception):
                 for connection in list(conn_holder):
@@ -259,7 +259,7 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
                 if now - last_renew >= renew_interval:
                     ttl = min(60.0, max(15.0, remaining + 15.0))
                     status, renewed = call("/ipc/v2/hook-gate/renew",
-                                           {"action_id": action_id, "ttl_seconds": ttl}, **_ADMIT_KW)
+                                           {**binding, "ttl_seconds": ttl}, **_ADMIT_KW)
                     if status != 200 or not isinstance(renewed, dict) or renewed.get("renewed") is not True:
                         return {}
                     last_renew = mono()
@@ -271,13 +271,11 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
                 until_renew = renew_interval - (mono() - last_renew)
                 if until_renew > 0:
                     segment = min(segment, max(0.05, until_renew))
-                if real_http and norm_source.startswith("codex"):
-                    segment = min(segment, 5.0)
                 segment = max(0.05, segment)
                 status, outcome = call("/ipc/v2/hook-gate/wait",
-                                       {"action_id": action_id, "timeout_seconds": segment},
+                                       {**binding, "timeout_seconds": segment},
                                        connect_timeout=0.3, total_timeout=segment + 2.0)
-                if status != 200 or not isinstance(outcome, dict):
+                if status != 200 or not isinstance(outcome, dict) or outcome.get("launch_id") != launch_id:
                     return {}
                 result = outcome.get("outcome")
                 if result == "decided":

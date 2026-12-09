@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import threading
 import time
 
@@ -31,7 +32,7 @@ class ControlCommandStore:
     """Single-file command journal: reserve -> dispatching -> terminal, idempotent by command_id."""
 
     def __init__(self, data_dir: Path | str, *, clock=time.time, ttl_seconds: float = 86400.0) -> None:
-        self.root = Path(data_dir).resolve()
+        self.root = Path(data_dir).absolute()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = self.root / "control-state.sqlite"
         self._clock = clock
@@ -42,9 +43,24 @@ class ControlCommandStore:
         self._harden_permissions()
         self.recover_and_prune()
 
+    def _verify_paths(self) -> None:
+        directory = self.root.lstat()
+        if (not stat.S_ISDIR(directory.st_mode) or (os.name == "posix" and
+                (directory.st_uid != os.getuid() or directory.st_mode & 0o022))):
+            raise PermissionError("Unsafe control command directory")
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                info = self.path.with_name(self.path.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or (os.name == "posix" and info.st_uid != os.getuid())):
+                raise PermissionError("Unsafe control command file")
+
     def _harden_permissions(self) -> None:
         if os.name != "posix":
             return
+        self._verify_paths()
         try:
             os.chmod(self.root, 0o700)
             os.chmod(self.path, 0o600)
@@ -52,6 +68,7 @@ class ControlCommandStore:
             raise RuntimeError("Unable to secure the control command store") from exc
 
     def _connect(self) -> sqlite3.Connection:
+        self._verify_paths()
         db = sqlite3.connect(self.path, timeout=2.0, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")

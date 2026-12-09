@@ -312,6 +312,7 @@ class OnlineQuotaCoordinator:
         self.qoder_dir = qoder_dir
         self.zcode_dir = zcode_dir
         self.dsh_dir = dsh_dir
+        self.dsh_env = None
         self.state_dir = state_dir
         self.kimi_api_key_provider = kimi_api_key_provider
         self.http_get = http_get
@@ -410,7 +411,7 @@ class OnlineQuotaCoordinator:
         if source == "zcode":
             return probe_zcode_online_quota(zcode_dir=self.zcode_dir, now=now_dt, http_get=self.http_get)
         if source == "deepseek_harness":
-            return probe_deepseek_online_quota(dsh_dir=self.dsh_dir, now=now_dt, http_get=self.http_get)
+            return probe_deepseek_online_quota(dsh_dir=self.dsh_dir, env=self.dsh_env, now=now_dt, http_get=self.http_get)
         return None
 
     def _execute_and_commit(self, src: str, gen: int) -> None:

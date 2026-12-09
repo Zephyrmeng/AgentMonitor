@@ -62,14 +62,20 @@ def mount_control_lan_routes(app):
 
     @app.post("/api/v2/control/commands")
     async def control_command(request: Request):
-        phone_id, scope = await app.state.lan.require_viewer_with_scope(request)
         body = await _read_control_body(request)
-        gate = getattr(app.state, "control_gate", None)
-        if gate is None:
-            return JSONResponse({"error": "CONTROL_DISABLED", "message": "Remote control is unavailable."},
-                                status_code=403, headers=_PRIVATE)
+        runtime = app.state.lan
+
+        async def authorized_submit():
+            async with runtime.authorization_gate:
+                phone_id, scope = await runtime.require_viewer_with_scope_locked(request)
+                gate = app.state.control_gate
+                if gate is None:
+                    raise ControlGateError(403, "CONTROL_DISABLED", "Remote control is unavailable.")
+                return await asyncio.to_thread(gate.submit_command, body, phone_id=phone_id, device_scope=scope)
+
         try:
-            cmd = await asyncio.to_thread(gate.submit_command, body, phone_id=phone_id, device_scope=scope)
+            # A cancelled HTTP task must not release the lock while its worker is still submitting.
+            cmd = await asyncio.shield(authorized_submit())
         except ControlGateError as exc:
             payload = {"error": exc.error_code, "message": exc.message}
             if exc.command is not None:

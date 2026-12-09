@@ -228,3 +228,135 @@ def test_control_v2_websocket_streams_live_state(tmp_path):
             time.sleep(0.01)
         assert gate.online_controllable_count() == 0
         assert gate.in_resume_grace() is True
+
+
+@pytest.mark.parametrize("change, expected", [("revoke", 401), ("downgrade", 403)])
+def test_command_checks_current_authorization_after_body(tmp_path, change, expected):
+    import asyncio
+    import httpx
+
+    pairings = PairingStore(tmp_path / "pairings.sqlite", device_id=str(uuid4()))
+    cred = _paired(pairings, "control")
+    gate = ApprovalGate(tmp_path / "gate", enabled=True)
+    action = {"action_id": "act", "run_id": "run", "source": "plugin", "action_kind": "approval",
+              "title": "Review", "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z"}
+    assert gate.admit_and_register(action, has_online_client=True)["admitted"]
+    app = _lan_app(tmp_path / "relay.sqlite", pairings, control_gate=gate)
+    command = {"command_id": "cmd", "action_id": "act", "kind": "approve", "expected_created_at": VALID_AT}
+
+    async def body():
+        raw = json.dumps(command).encode()
+        yield raw[:10]
+        if change == "revoke":
+            await app.state.lan.revoke_phone(cred.phone_id)
+        else:
+            assert await app.state.lan.update_phone_scope(cred.phone_id, "read_only")
+        yield raw[10:]
+
+    async def exercise():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                result = await client.post("/api/v2/control/commands", headers=_auth(cred), content=body())
+                assert result.status_code == expected
+                assert gate.get_command("cmd") is None
+                assert [a["action_id"] for a in gate.project_state_for_device("control")["pending_actions"]] == ["act"]
+
+    asyncio.run(exercise())
+
+
+def test_external_action_projection_redacts_display_fields(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    private = ["amc_sample-only", "amv_sample-only", "eyJhbGciOiJIUzI1NiJ9.e30.signature",
+               "sk-exampleCredential000", "-----BEGIN PRIVATE KEY-----", "/private/example/file"]
+    action = {"action_id": "act", "run_id": "run", "source": private[1], "action_kind": "question",
+              "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z", "title": private[0], "detail": private[1],
+              "summary": private[2], "options": ["Public option", *private]}
+    admitted = gate.admit_and_register(action, has_online_client=True)
+    assert admitted["admitted"]
+    for projection in [admitted["action"], *gate.project_state_for_device("control")["pending_actions"]]:
+        assert projection["title"] and projection["options"] == ["Public option"]
+        assert not any(value in json.dumps(projection) for value in private)
+
+
+@pytest.mark.parametrize("fault", ["pid", "empty_launch", "state_pid", "state_launch", "empty_state",
+                                   "admit_launch", "wait_launch", "missing_admit", "missing_wait"])
+def test_hook_checks_route_and_response_identity(tmp_path, fault):
+    import os
+    from desktop_runtime._control_hook_bridge import run_permission_hook_bridge
+    from desktop_runtime._route_config import write_route_config
+
+    state = tmp_path / "runtime-state.json"
+    route = write_route_config(tmp_path, ipc_port=9, ipc_bearer="test", state_path=state, version="test",
+                               launch_id=" " if fault == "empty_launch" else "current",
+                               pid=0 if fault == "pid" else os.getpid(), control_enabled=True)
+    state.write_text(json.dumps({} if fault == "empty_state" else {"core_pid": os.getppid() if fault == "state_pid" else os.getpid(),
+                                 "launch_id": "other" if fault == "state_launch" else "current"}))
+    calls = []
+
+    def post(port, path, bearer, payload, **kwargs):
+        step = path.rsplit("/", 1)[-1]
+        calls.append(step)
+        result = ({"admitted": True, "action_id": payload["action"]["action_id"],
+                   "admission_id": "admission", "control_epoch": 1} if step == "admit"
+                  else {"outcome": "decided", "kind": "approve"})
+        if fault != f"missing_{step}":
+            result["launch_id"] = "previous" if fault == f"{step}_launch" else "current"
+        return 200, result
+
+    record = {"hook_event_name": "PermissionRequest", "session_id": "test"}
+    assert run_permission_hook_bridge(record, "claude", route_path=route, http_post=post) == {}
+    if fault in ("admit_launch", "missing_admit"):
+        assert calls == ["admit"]
+    elif fault in ("wait_launch", "missing_wait"):
+        assert calls == ["admit", "wait"]
+    else:
+        assert calls == []
+
+
+def test_reused_action_id_cannot_rebind_previous_hook(tmp_path):
+    import asyncio
+
+    gate = ApprovalGate(tmp_path, enabled=True)
+    gate.register_client("ws", "phone", "control")
+    action = {"action_id": "act", "run_id": "run", "source": "plugin", "action_kind": "approval",
+              "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z", "title": "Review"}
+    first = gate.admit_and_register(action, bind=True)
+    old = {k: first[k] for k in ("control_epoch", "admission_id")}
+    assert gate.resolve_locally(action_id="act") == ["act"]
+    second = gate.admit_and_register(action, bind=True)
+    new = {k: second[k] for k in old}
+    assert new != old and gate.admit_and_register(action, bind=True)["admission_id"] == new["admission_id"]
+    for stale in [old, {}, {"control_epoch": new["control_epoch"]}, {"admission_id": new["admission_id"]}]:
+        assert not gate.renew_action("act", **stale)["renewed"]
+        assert gate.resolve_locally(action_id="act", from_hook=True, **stale) == []
+    gate.submit_command({"kind": "approve", "command_id": "cmd", "action_id": "act",
+                         "expected_created_at": VALID_AT}, phone_id="phone", device_scope="control")
+    assert asyncio.run(gate.wait_for_decision("act", **old))["outcome"] == "handback"
+    assert asyncio.run(gate.wait_for_decision("act"))["outcome"] == "handback"
+    assert asyncio.run(gate.wait_for_decision("act", **new))["outcome"] == "decided"
+
+
+def test_submit_during_epoch_change_refuses_dispatch(tmp_path, monkeypatch):
+    from desktop_runtime.control_gate import ControlGateError
+
+    gate = ApprovalGate(tmp_path, enabled=True)
+    gate.register_client("ws", "phone", "control")
+    action = {"action_id": "act", "run_id": "run", "source": "plugin", "action_kind": "approval",
+              "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z", "title": "Review"}
+    assert gate.admit_and_register(action)["admitted"]
+    reserve = gate.command_store.reserve_command
+
+    def reserve_then_toggle(**kwargs):
+        result = reserve(**kwargs)
+        gate.set_enabled(False)
+        gate.set_enabled(True)
+        assert gate.admit_and_register(action)["admitted"]
+        return result
+
+    monkeypatch.setattr(gate.command_store, "reserve_command", reserve_then_toggle)
+    with pytest.raises(ControlGateError) as refused:
+        gate.submit_command({"kind": "approve", "command_id": "cmd", "action_id": "act",
+                             "expected_created_at": VALID_AT}, phone_id="phone", device_scope="control")
+    assert refused.value.error_code == "CONTROL_DISABLED"
+    assert gate.get_command("cmd")["delivered"] == "none"
+    assert [a["action_id"] for a in gate.project_state_for_device("control")["pending_actions"]] == ["act"]

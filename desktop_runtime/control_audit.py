@@ -10,6 +10,7 @@ import secrets
 import stat
 import threading
 
+from collector.redactor import sanitize_display_text
 from ._diag_redactor import redact_diagnostic_structure, redact_diagnostic_text
 
 _AUDIT_FILENAME = "control-audit.jsonl"
@@ -222,12 +223,13 @@ class ControlAuditLog:
                        detail: str = "") -> str:
         """Durably record a pending control action before any side effect occurs."""
         audit_id = f"aud_{secrets.token_hex(12)}"
+        # Inspect the complete title before truncation to avoid keeping credential fragments.
+        safe_title = sanitize_display_text(title, max_len=120) if redact_diagnostic_text(title) == title else None
         self._append_record({
             "audit_id": audit_id, "phase": "pending", "recorded_at": _now_iso(),
             "command_id": _text(command_id), "action_id": _text(action_id),
             "phone_id": _text(phone_id), "kind": _text(kind), "scope": _text(scope),
-            "run_id": _text(run_id), "source": _text(source), "title": _text(title),
-            "summary": _text(summary), "detail": _text(detail),
+            "run_id": _text(run_id), "source": _text(source), "title": safe_title or ("[REDACTED]" if title else ""),
         })
         return audit_id
 

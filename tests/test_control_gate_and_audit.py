@@ -308,8 +308,8 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
                 question = {**_action("act-question", created_at=created, expires_at=expires),
                             "action_kind": "question", "options": ["Yes", "No"],
                             "allowed_kinds": ["reply", "cancel"]}
-                assert (await hook.post("/ipc/v2/hook-gate/admit",
-                                        json={"action": approval})).json()["admitted"] is True
+                admitted = (await hook.post("/ipc/v2/hook-gate/admit", json={"action": approval})).json()
+                assert admitted["admitted"] is True and admitted["launch_id"] == route["launch_id"]
                 assert (await hook.post("/ipc/v2/hook-gate/admit",
                                         json={"action": question})).json()["admitted"] is True
 
@@ -333,6 +333,7 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
                 assert time.monotonic() - started < 1.0
                 for response in responses:
                     outcome = response.json()
+                    assert outcome["launch_id"] == route["launch_id"]
                     assert (outcome["outcome"], outcome["reason"]) == ("handback", "control_disabled")
                 assert json.loads(route_path.read_bytes())["control_enabled"] is False
 
@@ -341,10 +342,13 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
                 assert scope.is_success and scope.json()["scope"] == "control"
 
                 final = _action("act-final", created_at=utc_now_iso(), expires_at=utc_now_iso(time.time() + 300))
-                assert (await hook.post("/ipc/v2/hook-gate/admit",
-                                        json={"action": final})).json()["admitted"] is True
+                bound = (await hook.post("/ipc/v2/hook-gate/admit", json={"action": final, "bind": True})).json()
+                assert bound["admitted"] is True
+                binding = {k: bound[k] for k in ("control_epoch", "admission_id")}
+                refused = await hook.post("/ipc/v2/hook-gate/wait", json={"action_id": "act-final", "timeout_seconds": 0.1})
+                assert refused.json()["reason"] == "action_id_conflict"
                 final_wait = asyncio.create_task(hook.post(
-                    "/ipc/v2/hook-gate/wait", json={"action_id": "act-final", "timeout_seconds": 10}))
+                    "/ipc/v2/hook-gate/wait", json={"action_id": "act-final", "timeout_seconds": 10, **binding}))
                 waits.append(final_wait)
                 await asyncio.sleep(0.15)
 
@@ -366,6 +370,7 @@ def test_desktop_core_control_end_to_end(tmp_path, monkeypatch):
 
                 await asyncio.to_thread(_lan_approve)
                 decided = (await asyncio.wait_for(final_wait, timeout=2.0)).json()
+                assert decided["launch_id"] == route["launch_id"]
                 assert (decided["outcome"], decided["kind"]) == ("decided", "approve")
 
                 assert (await gui.get("/ipc/v1/control/audit")).json()["entries"]
@@ -407,3 +412,79 @@ def test_disable_and_remote_switch_clear_resume_grace_window(tmp_path):
     assert gate.in_resume_grace() is True
     assert gate.handback_all("switched_to_remote", clear_grace=True) == ["act-no-phone"]
     assert gate.in_resume_grace() is False
+
+
+def test_pending_identity_and_one_time_delivery(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    action = {**_action("act-1"), "summary": SECRETS[0]}
+    gate.register_client("ws", "phone", "control")
+
+    async def exercise():
+        admitted = gate.admit_and_register(action)
+        assert admitted["admitted"] and admitted["control_epoch"] == 1
+        waits = [asyncio.create_task(gate.wait_for_decision("act-1")) for _ in range(2)]
+        await asyncio.sleep(0)
+        assert gate.renew_action("act-1")["renewed"]
+        assert gate.admit_and_register(dict(action))["admitted"]
+        for change in ({"summary": SECRETS[1]}, {"created_at": utc_now_iso()}):
+            assert gate.admit_and_register({**action, **change}) == {
+                "admitted": False, "decision": "handback", "reason": "action_id_conflict"}
+        gate.submit_command({"kind": "approve", "command_id": "cmd-1", "action_id": "act-1",
+                             "expected_created_at": action["created_at"]}, phone_id="phone", device_scope="control")
+        assert sorted(item["outcome"] for item in await asyncio.gather(*waits)) == ["decided", "handback"]
+        assert (await gate.wait_for_decision("act-1"))["outcome"] == "handback"
+
+    asyncio.run(exercise())
+
+
+def test_disable_invalidates_waiters_and_unclaimed_decisions(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    gate.register_client("ws", "phone", "control")
+    action = _action("act-1")
+
+    async def exercise():
+        admitted = gate.admit_and_register(action)
+        waiter = asyncio.create_task(gate.wait_for_decision("act-1"))
+        await asyncio.sleep(0)
+        gate.submit_command({"kind": "approve", "command_id": "cmd", "action_id": "act-1",
+                             "expected_created_at": action["created_at"]}, phone_id="phone", device_scope="control")
+        gate.set_enabled(False)
+        assert (await gate.wait_for_decision("act-1"))["reason"] == "control_disabled"
+        gate.set_enabled(True)
+        assert (await waiter)["reason"] == "control_disabled"
+        assert (await gate.wait_for_decision("act-1"))["reason"] == "control_disabled"
+        assert gate.admit_and_register(_action("act-1"))["control_epoch"] > admitted["control_epoch"]
+        assert not gate.renew_action("act-1", control_epoch=admitted["control_epoch"])["renewed"]
+        assert gate.resolve_locally(action_id="act-1", control_epoch=admitted["control_epoch"]) == []
+        result = await gate.wait_for_decision("act-1", control_epoch=admitted["control_epoch"])
+        assert result["outcome"] == "handback" and result["reason"] == "control_disabled"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX filesystem links and permissions")
+@pytest.mark.parametrize("kind", ["root", "writable", "symlink", "hardlink", "directory", "-wal", "-shm", "-journal"])
+def test_command_store_preflights_paths_before_sqlite_or_chmod(tmp_path, kind):
+    root = tmp_path / "state"
+    external = tmp_path / "external"
+    external.write_bytes(b"preserve")
+    external.chmod(0o640)
+    root.mkdir()
+    db = root / "control-state.sqlite"
+    if kind == "root":
+        alias = tmp_path / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        root = alias
+    elif kind == "writable":
+        root.chmod(0o777)
+    elif kind == "hardlink":
+        os.link(external, db)
+    elif kind == "directory":
+        db.mkdir()
+    else:
+        db.with_name(db.name + ("" if kind == "symlink" else kind)).symlink_to(external)
+    with pytest.raises(PermissionError):
+        ControlCommandStore(root)
+    assert external.read_bytes() == b"preserve" and stat.S_IMODE(external.stat().st_mode) == 0o640
+    if kind == "root" or kind.startswith("-"):
+        assert not db.exists()

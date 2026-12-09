@@ -10,7 +10,25 @@ const SOURCE = "deepseek_harness", TTL_MS = 60000, ADMIT_TIMEOUT_MS = 1500, RESO
 const RENEW_TTL_SECONDS = 60, MAX_REMOTE_BYTES = 65536, MAX_OPTIONS = 16;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/g;
-const CREDENTIAL_RE = /sk-[A-Za-z0-9_-]{12,}|Bearer\s+\S+|gh[pousr]_[A-Za-z0-9]{12,}|glpat-[A-Za-z0-9_-]{8,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*\S+/i;
+const CREDENTIAL_RE = new RegExp([
+  /sk-[A-Za-z0-9_-]{12,}|(?:Bearer|Authorization\s*:\s*Basic)\s+\S+|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{10,}/,
+  /glpat-[A-Za-z0-9_-]{8,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /npm_[A-Za-z0-9]{12,}|hf_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|am[cv]_[!-~]{4,}|am[cv]1-[!-~]{3,}/,
+  /eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY/,
+  /https?:\/\/[^/\s@]+:[^/\s@]+@|(?:api[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*\S+/,
+].map(pattern => pattern.source).join("|"), "i");
+// A JWT JSON header can start with whitespace and have a different base64url prefix.
+function containsCredential(text) {
+  if (CREDENTIAL_RE.test(text)) return true;
+  for (const match of text.matchAll(/\bBasic\s+([A-Za-z0-9+/]+=*)/gi)) {
+    if (Buffer.from(match[1], "base64").includes(0x3a)) return true;
+  }
+  for (const match of text.matchAll(/(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{4,})(?=\.[A-Za-z0-9_-]{2,}\.)/g)) {
+    const header = Buffer.from(match[1], "base64url").toString("utf8").trim();
+    if (header.startsWith("{") && header.endsWith("}")) return true;
+  }
+  return false;
+}
 const ABS_PATH_RE = /(?:^|[\s"'`=:(])(?:\/|~[\\/])|[A-Za-z]:[\\/]|\\\\\S/;
 
 function clampNum(value, fallback, min, max) { const n = Number(value); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback; }
@@ -18,15 +36,18 @@ function safeGet(ctx, key) { try { return ctx?.get?.(key) ?? null; } catch { ret
 function strVal(v, maxLen = 160) { return typeof v === "string" && v.trim() ? v.trim().slice(0, maxLen) : ""; }
 function cleanText(value, maxLen) {
   if (typeof value !== "string") return "";
-  const text = value.replace(CONTROL_RE, "").replace(/\s+/g, " ").trim();
-  return !text || CREDENTIAL_RE.test(text) || ABS_PATH_RE.test(text) ? "" : text.slice(0, maxLen);
+  const text = value.replace(/\s+/g, " ").replace(CONTROL_RE, "").trim();
+  return !text || containsCredential(text) || ABS_PATH_RE.test(text) ? "" : text.slice(0, maxLen);
+}
+function credentialSafeValue(value, maxLen) {
+  return typeof value === "string" && !containsCredential(value) ? strVal(value, maxLen) : "";
 }
 function aliasId(kind, ...vals) { return `${kind}-${crypto.createHash("sha256").update(JSON.stringify([kind, ...vals])).digest("hex").slice(0, 32)}`; }
 function cellVal(obj, key) { const c = obj?.[key] ?? obj?.rows?.[key]; return c && typeof c === "object" && "val" in c ? c.val : c; }
 function sanitizeToolInput(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out = {};
-  for (const k of ["command", "cmd", "file_path", "path", "pattern", "query", "url", "description"]) { const v = strVal(raw[k], 240); if (v) out[k] = v; }
+  for (const k of ["command", "cmd", "file_path", "path", "pattern", "query", "url", "description"]) { const v = credentialSafeValue(raw[k], 240); if (v) out[k] = v; }
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -174,7 +195,7 @@ export function apply(ctx, config = {}) {
     const p = sp?.get?.(sid) ?? sp?.getProjection?.(sid) ?? sp?.getSession?.(sid) ?? sp?.sessions?.get?.(sid) ?? sp?.[sid];
     if (!p || typeof p !== "object") return null;
     const turnOpen = cellVal(p, "approvalState")?.turnOpen, cmds = cellVal(p, "contextTimeline")?.commands;
-    return { title: strVal(cellVal(p, "title"), 120), cwd: strVal(p.cwd ?? p.identity?.cwd ?? cellVal(p, "sessionListMetadata")?.cwd, 512), turnOpen: typeof turnOpen === "boolean" ? turnOpen : undefined, cmds: Array.isArray(cmds) ? cmds : undefined };
+    return { title: cleanText(cellVal(p, "title"), 120), cwd: strVal(p.cwd ?? p.identity?.cwd ?? cellVal(p, "sessionListMetadata")?.cwd, 512), turnOpen: typeof turnOpen === "boolean" ? turnOpen : undefined, cmds: Array.isArray(cmds) ? cmds : undefined };
   }
   function emitRecord(sid, base) {
     if (disposed || !sid || !base?.hook_event_name || queue.length >= MAX_QUEUE) return;
@@ -303,7 +324,7 @@ export function apply(ctx, config = {}) {
     const extra = tid !== undefined && tid !== null ? { turn_id: String(tid) } : {};
     if (raw.cwd) extra.cwd = strVal(raw.cwd, 512);
     if (kind === "turn/start" || kind === "turn.start" || kind === "turn_start") {
-      const prompt = strVal(raw.prompt ?? raw.input, 200);
+      const prompt = credentialSafeValue(raw.prompt ?? raw.input, 200);
       emitRecord(sid, { hook_event_name: "UserPromptSubmit", ...(prompt ? { prompt } : {}), ...extra });
     } else if (kind === "turn/end" || kind === "turn.end" || kind === "turn_end") {
       const rk = strVal(raw.reason?.kind ?? raw.reason ?? raw.stopReason ?? "completed", 64).toLowerCase();
@@ -312,11 +333,11 @@ export function apply(ctx, config = {}) {
       else emitRecord(sid, { hook_event_name: "Stop", ...extra });
     } else if (/^tool(?:[/.:-]|Call\/|_)(?:start|call)$/i.test(kind)) {
       const cid = strVal(raw.callId ?? raw.call_id ?? raw.toolCallId ?? raw.tool_use_id ?? raw.id, 128), ti = sanitizeToolInput(raw.input ?? raw.args ?? raw.tool_input);
-      emitRecord(sid, { hook_event_name: "PreToolUse", tool_name: strVal(raw.toolName ?? raw.tool_name ?? raw.name ?? raw.tool, 80) || "Tool", ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(ti ? { tool_input: ti } : {}), ...extra });
+      emitRecord(sid, { hook_event_name: "PreToolUse", tool_name: cleanText(raw.toolName ?? raw.tool_name ?? raw.name ?? raw.tool, 80) || "Tool", ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(ti ? { tool_input: ti } : {}), ...extra });
     } else if (/^tool(?:[/.:-]|Call\/|_)(?:end|result|error)$/i.test(kind)) {
       const cid = strVal(raw.callId ?? raw.call_id ?? raw.toolCallId ?? raw.tool_use_id ?? raw.id, 128);
       const err = Boolean(raw.isError || raw.is_error || raw.error || kind.endsWith("error"));
-      emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: strVal(raw.toolName ?? raw.tool_name ?? raw.name ?? raw.tool, 80) || "Tool", ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(err ? { is_error: true, error: strVal(raw.error?.message ?? raw.error, 160) || "tool_error" } : {}), ...extra });
+      emitRecord(sid, { hook_event_name: "PostToolUse", tool_name: cleanText(raw.toolName ?? raw.tool_name ?? raw.name ?? raw.tool, 80) || "Tool", ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(err ? { is_error: true, error: credentialSafeValue(raw.error?.message ?? raw.error, 160) || "tool_error" } : {}), ...extra });
     } else if (/^(?:subagent|child)[/.:_](?:start|end|stop)$/i.test(kind)) {
       const aid = strVal(raw.agentId ?? raw.agent_id ?? raw.subagentId ?? raw.subagent_id ?? raw.childSessionId, 128);
       if (aid) emitRecord(sid, { hook_event_name: /start$/i.test(kind) ? "SubagentStart" : "SubagentStop", agent_id: aid, agent_type: strVal(raw.agentType ?? raw.role, 80) });
@@ -332,7 +353,7 @@ export function apply(ctx, config = {}) {
   }), [{ global: true }, undefined]);
   regOn(disposers, "agent/error", safeWrap((...args) => {
     const p = (typeof args[0] === "string" ? args[1] : args[0]) || {};
-    emitRecord(resolveSession(args), { hook_event_name: "StopFailure", reason: "error", error: strVal(p.error?.message ?? p.message ?? p.reason, 160) || "error" });
+    emitRecord(resolveSession(args), { hook_event_name: "StopFailure", reason: "error", error: credentialSafeValue(p.error?.message ?? p.message ?? p.reason, 160) || "error" });
   }), [{ global: true }, undefined]);
   regOn(disposers, "agent/aborted", safeWrap((...args) => emitRecord(resolveSession(args), { hook_event_name: "Interrupt", reason: "aborted", is_interrupt: true })), [{ global: true }, undefined]);
   for (const [evName, hookName] of [["job/registered", "PreToolUse"], ["job/settled", "PostToolUse"]]) {
@@ -356,7 +377,7 @@ export function apply(ctx, config = {}) {
         req = (typeof dArgs[0] === "string" ? dArgs[1] : dArgs[0]) || {};
         cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
         rid = strVal(req.requestId ?? req.request_id ?? cid, 128);
-        tName = strVal(req.toolName ?? req.tool_name ?? req.tool, 80) || "Approval";
+        tName = cleanText(req.toolName ?? req.tool_name ?? req.tool, 80) || "Approval";
         route = readPrivateRoute(getRoutePath(), routeCache);
         if (route?.controlEnabled === true && route.bearer && next && sid) action = buildPendingAction("approval", { sid, rid, tName, req });
         emitRecord(sid, { hook_event_name: "PermissionRequest", tool_name: tName, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid } : {}), supports_remote_control: Boolean(action) });
@@ -376,7 +397,7 @@ export function apply(ctx, config = {}) {
         intentKind = rk === "plan-review" || rk === "plan_review" ? "plan-review" : "question";
         cid = strVal(req.callId ?? req.call_id ?? req.toolCallId ?? req.id, 128);
         rid = strVal(req.requestId ?? req.request_id ?? req.questionId ?? cid, 128);
-        title = strVal(req.title ?? req.question ?? req.prompt ?? req.text, 120);
+        title = cleanText(req.title, 120);
         route = readPrivateRoute(getRoutePath(), routeCache);
         if (route?.controlEnabled === true && route.bearer && next && sid) action = buildPendingAction("question", { sid, rid, title, intentKind, req });
         emitRecord(sid, { hook_event_name: "Elicitation", intent: { kind: intentKind }, intent_kind: intentKind, ...(cid ? { call_id: cid, tool_use_id: cid } : {}), ...(rid ? { request_id: rid, elicitation_id: rid } : {}), supports_remote_control: Boolean(action) });

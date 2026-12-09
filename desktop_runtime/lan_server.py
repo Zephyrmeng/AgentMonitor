@@ -85,20 +85,27 @@ class LanRuntime:
 
     async def require_viewer_with_scope(self, request):
         async with self.authorization_gate:
-            phone_id = await self.authenticate(request.headers)
-            if phone_id is None:
-                raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
-            scope = await asyncio.to_thread(self.pairings.get_phone_scope, phone_id)
-            if scope is None:
-                raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
-            return phone_id, scope
+            return await self.require_viewer_with_scope_locked(request)
+
+    async def require_viewer_with_scope_locked(self, request):
+        """Caller holds authorization_gate through any operation authorized by this scope."""
+        phone_id = await self.authenticate(request.headers)
+        if phone_id is None:
+            raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
+        scope = await asyncio.to_thread(self.pairings.get_phone_scope, phone_id)
+        if scope is None:
+            raise HTTPException(401, "Unauthorized", headers={**_PRIVATE, "WWW-Authenticate": "Bearer"})
+        return phone_id, scope
 
     async def update_phone_scope(self, phone_id, scope):
-        async with self.authorization_gate:
-            updated = await asyncio.to_thread(self.pairings.update_phone_scope, phone_id, scope)
-            if updated and self.control_gate is not None:
-                self.control_gate.update_phone_scope(phone_id, scope)
-        return updated
+        async def update():
+            async with self.authorization_gate:
+                updated = await asyncio.to_thread(self.pairings.update_phone_scope, phone_id, scope)
+                if updated and self.control_gate is not None:
+                    self.control_gate.update_phone_scope(phone_id, scope)
+                return updated
+
+        return await asyncio.shield(update())
 
 
 def create_lan_app(db_path, pairing_store=None, *, device_id=None, normal_coalesce_seconds=10.0,

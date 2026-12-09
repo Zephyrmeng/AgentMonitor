@@ -223,13 +223,19 @@ def configure_sender_telemetry(
     dsh_enabled_cb, dsh_hooks_cb, dsh_events_cb = _make_dsh_passive_callbacks(
         sender, resolved_data_dir, board_observer=board_observer,
     )
+    dsh_env = os.environ if env is None else env
+    active_env = dict(dsh_env)
+    base = Path(home_dir).resolve() if home_dir is not None else Path.home().resolve()
+    dsh_resolved = resolve_dsh_home(base, active_env, config_dir)
     existing = getattr(sender, "telemetry", None)
     if (
         isinstance(existing, TelemetryLoop)
         and getattr(existing, "state_dir", None) == resolved_data_dir
+        and getattr(existing, "dsh_dir", None) == dsh_resolved
         and getattr(existing, "usage_probe", None) is not None
         and hasattr(existing, "configure_online_quota")
     ):
+        existing.online_quota.dsh_env = dsh_env
         cfg_params = inspect.signature(existing.configure_online_quota).parameters
         cfg_kw: dict = {
             "enabled": bool(active_quota.online_quota_enabled),
@@ -272,38 +278,34 @@ def configure_sender_telemetry(
         kwargs["stale_grace_seconds"] = existing.stale_grace_seconds
         if existing.codex_dir is not None:
             kwargs["codex_dir"] = existing.codex_dir
-    active_env = dict(os.environ if env is None else env)
-    if home_dir is not None or active_env:
-        base = Path(home_dir).resolve() if home_dir is not None else Path.home().resolve()
-        dsh_resolved = resolve_dsh_home(base, active_env, config_dir)
-        if home_dir is not None:
-            qoder_primary = (base / ".qoder-cn") if (base / ".qoder-cn").is_dir() and not (base / ".qoder").is_dir() else (base / ".qoder")
-            workbuddy_dir = (
-                resolve_multi_env_dir(base, active_env, ("WORKBUDDY_CONFIG_DIR",), ".workbuddy", config_dir)
-                if env is not None else base / ".workbuddy"
-            )
-            codebuddy_dir = (
-                resolve_multi_env_dir(base, active_env, ("CODEBUDDY_CONFIG_DIR",), ".codebuddy", config_dir)
-                if env is not None else base / ".codebuddy"
-            )
-            dir_kwargs = {
-                "codex_dir": kwargs.get("codex_dir") or (base / ".codex"),
-                "antigravity_dir": base / ".gemini/antigravity",
-                "claude_dir": base / ".claude",
-                "kimi_dir": base / ".kimi-code",
-                "workbuddy_dir": workbuddy_dir,
-                "codebuddy_dir": codebuddy_dir,
-                "zcode_dir": base / ".zcode",
-                "qwen_dir": base / ".qwen",
-                "qoder_dir": qoder_primary,
-                "qoder_dirs": (base / ".qoder", base / ".qoder-cn"),
-                "dsh_dir": dsh_resolved,
-            }
-        else:
-            dir_kwargs = {"dsh_dir": dsh_resolved}
-        for key, val in dir_kwargs.items():
-            if takes_var_kw or key in accepted:
-                kwargs[key] = val
+    if home_dir is not None:
+        qoder_primary = (base / ".qoder-cn") if (base / ".qoder-cn").is_dir() and not (base / ".qoder").is_dir() else (base / ".qoder")
+        workbuddy_dir = (
+            resolve_multi_env_dir(base, active_env, ("WORKBUDDY_CONFIG_DIR",), ".workbuddy", config_dir)
+            if env is not None else base / ".workbuddy"
+        )
+        codebuddy_dir = (
+            resolve_multi_env_dir(base, active_env, ("CODEBUDDY_CONFIG_DIR",), ".codebuddy", config_dir)
+            if env is not None else base / ".codebuddy"
+        )
+        dir_kwargs = {
+            "codex_dir": kwargs.get("codex_dir") or (base / ".codex"),
+            "antigravity_dir": base / ".gemini/antigravity",
+            "claude_dir": base / ".claude",
+            "kimi_dir": base / ".kimi-code",
+            "workbuddy_dir": workbuddy_dir,
+            "codebuddy_dir": codebuddy_dir,
+            "zcode_dir": base / ".zcode",
+            "qwen_dir": base / ".qwen",
+            "qoder_dir": qoder_primary,
+            "qoder_dirs": (base / ".qoder", base / ".qoder-cn"),
+            "dsh_dir": dsh_resolved,
+        }
+    else:
+        dir_kwargs = {"dsh_dir": dsh_resolved}
+    for key, val in dir_kwargs.items():
+        if takes_var_kw or key in accepted:
+            kwargs[key] = val
 
     online_kwargs = {
         "online_quota_enabled": bool(active_quota.online_quota_enabled),
@@ -321,6 +323,8 @@ def configure_sender_telemetry(
             kwargs[key] = val
 
     loop = TelemetryLoop(**kwargs)
+    if hasattr(loop, "online_quota"):
+        loop.online_quota.dsh_env = dsh_env
     if key_provider is not None and hasattr(getattr(loop, "online_quota", None), "kimi_api_key_provider"):
         loop.online_quota.kimi_api_key_provider = key_provider
     for key, val in online_kwargs.items():

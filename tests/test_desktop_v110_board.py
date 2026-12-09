@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -189,20 +190,24 @@ def test_board_summary_projection_and_lowest_subpool_quota_sorting(tmp_path):
         await core.start()
         try:
             await core.monitor_start()
+            now_utc = datetime.now(timezone.utc)
+            t1 = (now_utc - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t2 = (now_utc - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t3 = (now_utc - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
             batch = [
                 _make_v1_event(
                     1, "approval.requested", source="codex_cli", run_id="run-1",
-                    observed_at="2026-12-08T03:01:00Z", run_title="审批数据库迁移",
+                    observed_at=t1, run_title="审批数据库迁移",
                     request_id="req-1", extra_payload={"activity": "executing", "activity_detail": "执行 alembic upgrade"},
                 ),
                 _make_v1_event(
                     2, "run.failed", source="deepseek_harness", run_id="run-2",
-                    observed_at="2026-12-08T03:02:00Z", run_title="夜间回归构建",
+                    observed_at=t2, run_title="夜间回归构建",
                     extra_payload={"failure_reason": "rate_limited", "activity_detail": "连接上游超时"},
                 ),
                 _make_v1_event(
                     3, "run.started", source="claude_code", run_id="run-3",
-                    observed_at="2026-12-08T03:03:00Z", run_title="渲染看板卡片",
+                    observed_at=t3, run_title="渲染看板卡片",
                     extra_payload={"activity": "testing", "activity_detail": "正在运行单测"},
                 ),
             ]

@@ -1,8 +1,12 @@
 """Regression tests for v1.3.1 fixes discovered during fresh-install dogfooding."""
 from __future__ import annotations
 
+import io
 import json
 import os
+import sys
+
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,6 +52,25 @@ def test_antigravity_native_plugin_wraps_hooks_under_named_top_key_and_migrates_
 
     # Re-checking must remain clean and connected (no drift).
     assert mgr.check("antigravity")["status"] == "connected_idle"
+
+
+@pytest.mark.parametrize("source", ["codex", "codex_cli", "codex_desktop"])
+def test_codex_permission_hook_only_observes(tmp_path, monkeypatch, capsys, source):
+    from desktop_runtime import hook_entry
+    from desktop_runtime._control_hook_bridge import normalize_control_source
+
+    record = {"hook_event_name": "PermissionRequest", "session_id": "session"}
+    state = tmp_path / "runtime-state.json"
+    state.write_text("{}", encoding="utf-8")
+    observed, bridged = [], []
+    monkeypatch.setattr(hook_entry, "_observe_direct", lambda *args: observed.append(args[2:4]))
+    monkeypatch.setattr(hook_entry, "run_permission_hook_bridge", lambda *args, **kw: bridged.append(args))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(record).encode())))
+    assert normalize_control_source(source) is None
+    assert not hook_entry.is_control_hook_candidate(source, record)
+    assert hook_entry.run_hook_helper(["--source", source, "--state", str(state), "--control-wait-sec", "115"]) == 0
+    output = capsys.readouterr()
+    assert (observed, bridged, output.out.strip(), output.err) == ([(record, source)], [], "{}", "")
 
 
 def test_doctor_treats_real_desktop_core_as_non_isolated_and_allows_codex_control_timeout(
