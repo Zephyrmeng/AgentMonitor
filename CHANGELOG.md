@@ -2,6 +2,24 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.2] - 2026-12-09
+
+Security and stability hotfix release addressing desktop theme crashes, Windows installer uninstall cleanup, opt-in LAN Control v2 authorization/collision/epoch boundaries, Android notification quick-approval targeting and lockscreen guards, and online quota third-party credential isolation.
+
+### Security & Opt-In LAN Control v2 (`desktop_runtime/`, `collector/`, `android/`)
+- **In-flight revocation & downgrade guard (`desktop_runtime/_control_lan_routes.py`, `lan_server.py`, `control_gate.py`)**: Re-verified bearer validity and latest device scope inside the authorization gate after bounded request-body reads so revoked or downgraded phones cannot get in-flight commands accepted.
+- **Collision-proof `action_id` & `control_epoch` fail-closed boundaries (`desktop_runtime/control_gate.py`, `_control_hook_bridge.py`, `_core_control_ops.py`, `_core_ipc.py`, `collector/dsh_plugin/index.mjs`)**: Assigned 128-bit random request IDs with payload-fingerprint collision checks so concurrent approvals never share waiters; invalidated unclaimed `_decided_actions` on `set_enabled(False)` and `handback_all()`; preserved Codex strictly read-only in the control bridge; enforced `pid`/`launch_id`/`runtime-state.json` checks on loopback bridges and pre-`resolve()` symlink guards on control SQLite/WAL/SHM/journal paths.
+- **Android notification quick-approval safety (`ControlNotificationActions.kt`, `MonitorForegroundService.kt`, `StatusNotificationBuilder.kt`)**: Bound unique immutable `PendingIntent` URIs per `(profileId, actionId, expectedCreatedAt, kind)` with `.setAuthenticationRequired(true)`, restricted quick actions to single-pending co-source cards, and enforced fail-closed `KeyguardManager` + pre-POST lockscreen/toggle re-checks.
+- **Online quota allowlist binding & DSH privacy scrubbing (`collector/usage_online_creds.py`, `_dsh_online_creds.py`, `redactor.py`, `desktop_runtime/_quota_settings.py`, `control_audit.py`, `collector/dsh_plugin/index.mjs`)**: Enforced official HTTPS origin allowlists and third-party BYOK rejection for Kimi, ZCode, and DeepSeek Harness (including multiline TOML fallback hardening and unfollowed symlink checks after env/tilde expansion); unified credential redaction across Python and DSH plugin; scrubbed free-text prompt fields from persisted control audit JSONL; unified DSH `aliasId` hashing with Python `redactor.py`, serialized per-session FIFO `drain()`, and preserved raw `observed_at` timestamps across DSH source aliases.
+
+### Desktop Stability, Windows Uninstall & CI (`desktop_ui/`, `packaging/`, `.github/workflows/`)
+- **Desktop theme crash (`desktop_ui/_devices_dialogs.py`, `desktop_ui/theme.py`)**: Fixed `PairingDialog` shadowing `QWidget.layout()`, eliminating `TypeError` crashes when applying light/dark themes after opening the pairing dialog.
+- **Windows uninstall cleanup (`desktop_ui/installer_control.py`, `desktop_runtime/_claude_bridge_ops.py`, `packaging/windows/agentmonitor.iss`, `packaging/smoke_package.py`)**: Fixed online (`Endpoint.CLEANUP`) and offline (`DesktopAutostart` + `core.lock` fallback) uninstall cleanup paths, added installer uninstall retry/warning handling, and tightened Claude bridge uninstallation to preserve unowned `settings.json` byte-for-byte.
+- **CI & Release test gating (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: Expanded desktop CI coverage to include control and theme suites, and gated `release.yml` on the full macOS Python pytest suite.
+
+### Android & Packaging (`versionCode = 28`, `versionName = "1.3.2"`)
+- Synchronized desktop, packaging, and Android release version metadata (`1.3.2` / `versionCode = 28`) with exact 10 merged Android permissions (zero `ACCESS_LOCAL_NETWORK`).
+
 ## [1.3.1] - 2026-12-09
 
 Hotfix release addressing fresh-install Antigravity plugin hook discovery and macOS desktop Doctor binary probing discovered during end-to-end user verification of `v1.3.0`.

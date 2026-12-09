@@ -1,4 +1,4 @@
-#define AppVersion "1.3.1"
+#define AppVersion "1.3.2"
 #ifndef BundleDir
   #define BundleDir "..\..\dist\AgentMonitor"
 #endif

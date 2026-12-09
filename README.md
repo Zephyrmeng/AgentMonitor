@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor v1.3.1 — strictly read-only mobile companion for watching 9 local AI coding agents on macOS and Windows from your Android phone">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor v1.3.2 — strictly read-only mobile companion for watching 9 local AI coding agents on macOS and Windows from your Android phone">
 </p>
 
 # Agent Monitor
@@ -50,15 +50,15 @@ All desktop and phone screenshots below show **synthetic demo data** — no priv
 
 ## Download
 
-Grab the official `v1.3.1` installers for macOS, Windows, and Android from [GitHub Releases (`v1.3.1`)](https://github.com/Zephyrmeng/AgentMonitor/releases/latest). We recommend verifying your download against `SHA256SUMS.txt` attached on the same release page.
+Grab the official `v1.3.2` installers for macOS, Windows, and Android from [GitHub Releases (`v1.3.2`)](https://github.com/Zephyrmeng/AgentMonitor/releases/latest). We recommend verifying your download against `SHA256SUMS.txt` attached on the same release page.
 
-> **UI language note (`v1.3.1`)**: Both the desktop and Android apps currently display a **Simplified Chinese (`zh-CN`) interface** (English UI localization is planned for a future update). Every step below pairs the English button meaning with its exact on-screen label so it is easy to follow.
+> **UI language note (`v1.3.2`)**: Both the desktop and Android apps currently display a **Simplified Chinese (`zh-CN`) interface** (English UI localization is planned for a future update). Every step below pairs the English button meaning with its exact on-screen label so it is easy to follow.
 
 | Device | System | Official Installer | Notes |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon (M-series) | `AgentMonitor-1.3.1-macos-arm64.dmg` | Drag into `/Applications` and open (ad-hoc signed; see the one-time first-open tip below) |
-| **Windows** | Windows 11 (`x64`) | `AgentMonitor-1.3.1-windows-x64-setup.exe` or `AgentMonitor-1.3.1-windows-x64-portable.zip` | Per-user install, no admin rights required (currently unsigned) |
-| **Android** | Android 13–17 phones | `AgentMonitor-v1.3.1-release.apk` | Official signed Release APK; if you previously installed a CI preview `app-debug.apk`, uninstall that preview build first |
+| **macOS** | Apple Silicon (M-series) | `AgentMonitor-1.3.2-macos-arm64.dmg` | Drag into `/Applications` and open (ad-hoc signed; see the one-time first-open tip below) |
+| **Windows** | Windows 11 (`x64`) | `AgentMonitor-1.3.2-windows-x64-setup.exe` or `AgentMonitor-1.3.2-windows-x64-portable.zip` | Per-user install, no admin rights required (currently unsigned) |
+| **Android** | Android 13–17 phones | `AgentMonitor-v1.3.2-release.apk` | Official signed Release APK; if you previously installed a CI preview `app-debug.apk`, uninstall that preview build first |
 
 <details>
 <summary><strong>Seeing an OS security prompt on first open? (One-time single-app allow steps)</strong></summary>
@@ -66,8 +66,8 @@ Grab the official `v1.3.1` installers for macOS, Windows, and Android from [GitH
 Keep your operating system's global security protections turned on, and approve only this app through the standard system prompt:
 
 - **macOS 15+**: Drag `AgentMonitor.app` to `/Applications` and launch it once. When Gatekeeper prompts, click **Done / 完成**, then open **System Settings → Privacy & Security → Security** and click **Open Anyway / 仍要打开** next to `AgentMonitor`.
-- **Windows 11**: If Microsoft Defender SmartScreen appears on `AgentMonitor-1.3.1-windows-x64-setup.exe` or the portable ZIP, click **More info / 更多信息 → Run anyway / 仍要运行**.
-- **Android / HyperOS**: When opening `AgentMonitor-v1.3.1-release.apk`, allow app installation only for your browser or file manager while keeping system security scanning enabled.
+- **Windows 11**: If Microsoft Defender SmartScreen appears on `AgentMonitor-1.3.2-windows-x64-setup.exe` or the portable ZIP, click **More info / 更多信息 → Run anyway / 仍要运行**.
+- **Android / HyperOS**: When opening `AgentMonitor-v1.3.2-release.apk`, allow app installation only for your browser or file manager while keeping system security scanning enabled.
 
 </details>
 
@@ -102,7 +102,7 @@ No cloud account, Python install, or terminal commands are needed for Wi-Fi moni
 | **macOS (Apple Silicon)** | Desktop monitor | **Verified on physical Mac hardware**: clean install, drag-and-drop upgrades, menu bar operation, multi-agent hooks, and quota sync |
 | **Android 13–17** | Mobile companion | **Verified on physical Xiaomi 17 Pro (HyperOS 4 / Android 17) & emulator**: QR pairing, Super Island / Live Updates, all 4 widget sizes, and 4G/5G relay switching |
 | **Windows 11 (`x64`)** | Desktop monitor | **Verified on physical Windows 11 hardware & cloud CI builds**: 200% HiDPI UI, system-tray popover, sandbox loopback IPC delivery, multi-agent hooks, and installer upgrade smoke tests |
-| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | Not supported | Not packaged or verified in `v1.3.1` |
+| **Intel Mac / Windows 10 / Windows ARM64 / WSL2** | Not supported | Not packaged or verified in `v1.3.2` |
 
 ### Supported Local AI Coding Agents (9)
 
@@ -150,7 +150,7 @@ Before moving `AgentMonitor.app` to Trash on macOS or running the Windows uninst
 <summary><strong>How are read-only safety and privacy enforced? (Architecture diagram & privacy boundaries)</strong></summary>
 
 <p align="center">
-  <img src="./assets/readme/architecture-en.svg" width="100%" alt="Agent Monitor v1.3.1 one-way read-only architecture diagram">
+  <img src="./assets/readme/architecture-en.svg" width="100%" alt="Agent Monitor v1.3.2 one-way read-only architecture diagram">
 </p>
 
 - **Strictly one-way observation**: Local hook helpers return an empty `{}` response on every event — they never approve commands, edit files, or interfere with your coding sessions, and both the desktop LAN service and optional remote relay reject remote control requests at the protocol boundary.

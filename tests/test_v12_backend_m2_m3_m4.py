@@ -266,7 +266,7 @@ def test_route_json_proxy_bypass_codex_trust_preservation_antigravity_plugin_and
 
     # 1. route.json 0600 permissions + ProxyHandler({}) ignores poisonous HTTP_PROXY!
     r_path = write_route_config(
-        data_dir, ipc_port=19876, ipc_bearer="tok-abc", state_path=state_file, version="1.3.1",
+        data_dir, ipc_port=19876, ipc_bearer="tok-abc", state_path=state_file, version="1.3.2",
     )
     if os.name == "posix":
         assert stat.S_IMODE(r_path.stat().st_mode) == 0o600

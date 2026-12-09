@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 
 def build_bundle() -> None:
