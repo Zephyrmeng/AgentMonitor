@@ -194,6 +194,9 @@ begin
     Exit;
   HookCleanupOk := RunUninstallCleanup();
   Result := StopRunningAgentMonitor();
+  // Retry through the offline path if the core could not finish cleanup.
+  if Result and (not HookCleanupOk) then
+    HookCleanupOk := RunUninstallCleanup();
   if Result then
     Result := WaitForBundleUnlock();
   if not Result then
@@ -205,10 +208,12 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir, ManifestPath, SavedManifest: String;
 begin
-  if (CurUninstallStep = usPostUninstall) and RemoveUserData then
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  DataDir := ExpandConstant('{localappdata}\AgentMonitor');
+  ManifestPath := AddBackslash(DataDir) + 'managed-hooks.json';
+  if RemoveUserData then
   begin
-    DataDir := ExpandConstant('{localappdata}\AgentMonitor');
-    ManifestPath := AddBackslash(DataDir) + 'managed-hooks.json';
     SavedManifest := '';
     if (not HookCleanupOk) and FileExists(ManifestPath) then
     begin
@@ -225,5 +230,14 @@ begin
       MsgBox('One or more agent hook entries could not be removed automatically. managed-hooks.json was preserved so you can review and clean them safely.',
              mbInformation, MB_OK);
     end;
+  end
+  else if (not HookCleanupOk) and (not UninstallSilent) then
+  begin
+    if FileExists(ManifestPath) then
+      MsgBox('One or more agent hook entries could not be removed automatically. managed-hooks.json was kept in the AgentMonitor data folder for manual review.',
+             mbInformation, MB_OK)
+    else
+      MsgBox('One or more agent hook entries could not be removed automatically. Review your agent hook settings for any remaining AgentMonitor entries.',
+             mbInformation, MB_OK);
   end;
 end;

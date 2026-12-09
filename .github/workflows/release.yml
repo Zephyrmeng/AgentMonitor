@@ -156,6 +156,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ".[desktop,desktop-build,dev]"
 
+      - name: Run full Python test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/ -q -rs
+
       - name: Build and sign macOS app bundle and DMG
         env:
           AGENT_MONITOR_CODESIGN_IDENTITY: ${{ secrets.AGENT_MONITOR_CODESIGN_IDENTITY }}

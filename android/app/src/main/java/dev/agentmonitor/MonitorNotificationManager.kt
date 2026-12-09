@@ -184,7 +184,7 @@ internal class MonitorNotificationManager(private val context: Context) {
             islandContent = island,
             styleMode = styleMode,
             tapRouteOverride = tapRouteOverride,
-            controlActionKey = effectiveQuickApproval?.signatureKey,
+            quickApprovalSpec = effectiveQuickApproval,
         )
         return PreparedStatus(
             content, island, chips, selected, request, ongoing, isSamplePreview,

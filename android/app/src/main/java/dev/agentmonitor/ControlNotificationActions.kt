@@ -4,7 +4,12 @@ import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.app.NotificationCompat
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 internal object ControlNotificationActions {
@@ -12,19 +17,17 @@ internal object ControlNotificationActions {
     const val EXTRA_ACTION_ID = "dev.agentmonitor.extra.CONTROL_ACTION_ID"
     const val EXTRA_EXPECTED_CREATED_AT = "dev.agentmonitor.extra.CONTROL_EXPECTED_CREATED_AT"
     const val EXTRA_CONTROL_KIND = "dev.agentmonitor.extra.CONTROL_KIND"
-    const val EXTRA_ACTION_TITLE = "dev.agentmonitor.extra.CONTROL_ACTION_TITLE"
+    const val EXTRA_PROFILE_ID = "dev.agentmonitor.extra.CONTROL_PROFILE_ID"
     const val TERMINAL_DEBOUNCE_MS = 1_500L
-    private const val APPROVE_REQUEST_CODE = 1701
-    private const val DENY_REQUEST_CODE = 1702
 
     internal fun buildActions(context: Context, spec: QuickApprovalSpec?): List<NotificationCompat.Action> {
         if (spec == null) return emptyList()
         val actions = mutableListOf<NotificationCompat.Action>()
         if (spec.allowApprove) {
-            actions += notificationAction(context, spec, ControlKind.APPROVE, APPROVE_REQUEST_CODE)
+            actions += notificationAction(context, spec, ControlKind.APPROVE)
         }
         if (spec.allowDeny) {
-            actions += notificationAction(context, spec, ControlKind.DENY, DENY_REQUEST_CODE)
+            actions += notificationAction(context, spec, ControlKind.DENY)
         }
         return actions
     }
@@ -33,44 +36,50 @@ internal object ControlNotificationActions {
         context: Context,
         spec: QuickApprovalSpec,
         kind: ControlKind,
-        requestCode: Int,
     ): NotificationCompat.Action {
+        val target = NotificationControlIntentData(spec.profileId, spec.actionId, spec.expectedCreatedAt, kind)
         val intent = Intent(context, MonitorForegroundService::class.java).apply {
             setAction(ACTION_NOTIFICATION_CONTROL)
             setPackage(context.packageName)
             putExtra(EXTRA_ACTION_ID, spec.actionId)
             putExtra(EXTRA_EXPECTED_CREATED_AT, spec.expectedCreatedAt)
             putExtra(EXTRA_CONTROL_KIND, kind.wireName)
-            putExtra(EXTRA_ACTION_TITLE, spec.title)
+            putExtra(EXTRA_PROFILE_ID, target.profileId)
+            data = Uri.parse(target.dataUri)
         }
-        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val pendingIntent = PendingIntent.getService(context, requestCode, intent, flags)
-        return NotificationCompat.Action.Builder(R.drawable.ic_agent_monitor, kind.label, pendingIntent).build()
+        val flags = PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getService(context, target.requestCode, intent, flags)
+        return NotificationCompat.Action.Builder(R.drawable.ic_agent_monitor, kind.label, pendingIntent)
+            .setAuthenticationRequired(true)
+            .build()
     }
 }
 
 internal data class QuickApprovalSpec(
+    val profileId: String,
     val actionId: String,
     val expectedCreatedAt: String,
     val title: String,
     val allowApprove: Boolean,
     val allowDeny: Boolean,
-) {
-    val signatureKey: String get() = "$actionId|$expectedCreatedAt|$allowApprove|$allowDeny"
-}
+)
 
 internal fun selectQuickApprovalAction(
     controlState: ControlState,
-    isDirectLan: Boolean,
+    profileId: String?,
     quickApprovalEnabled: Boolean,
+    snapshot: MonitorSnapshot?,
 ): QuickApprovalSpec? {
-    if (!quickApprovalEnabled || !isDirectLan) return null
+    if (!quickApprovalEnabled || profileId.isNullOrBlank() || snapshot == null) return null
     if (!controlState.controlEnabled || controlState.deviceScope != ControlScope.CONTROL) return null
-    val action = controlState.pendingActions.firstOrNull {
-        it.actionKind == ControlActionKind.APPROVAL &&
-            (ControlKind.APPROVE in it.allowedKinds || ControlKind.DENY in it.allowedKinds)
+    val action = controlState.pendingActions.singleOrNull { it.isQuickApproval() } ?: return null
+    // The card puts observed approvals first in both the compact and metric layouts.
+    val focus = effectiveSnapshotCounts(snapshot).pendingItems.singleOrNull {
+        it.workState == WorkState.APPROVAL_REQUESTED
     } ?: return null
+    if (focus.runId != action.runId) return null
     return QuickApprovalSpec(
+        profileId = profileId,
         actionId = action.actionId,
         expectedCreatedAt = action.createdAt,
         title = action.title,
@@ -79,35 +88,48 @@ internal fun selectQuickApprovalAction(
     )
 }
 
+private fun PendingControlAction.isQuickApproval(): Boolean =
+    actionKind == ControlActionKind.APPROVAL && (ControlKind.APPROVE in allowedKinds || ControlKind.DENY in allowedKinds)
+
 internal fun buildQuickApprovalNotificationActions(
     context: Context,
     spec: QuickApprovalSpec?,
 ): List<NotificationCompat.Action> = ControlNotificationActions.buildActions(context, spec)
 
 internal data class NotificationControlIntentData(
+    val profileId: String,
     val actionId: String,
     val expectedCreatedAt: String,
     val kind: ControlKind,
-    val title: String?,
-)
+) {
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    val dataUri: String = "agentmonitor-ctrl://${kind.wireName}/${encode(profileId)}/${encode(actionId)}" +
+        "?created=${encode(expectedCreatedAt)}"
+    // Android also compares the complete data URI, including when two 32-bit request codes collide.
+    val requestCode: Int get() = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(dataUri.toByteArray())).int
+}
 
 internal fun parseNotificationControlIntent(intent: Intent?): NotificationControlIntentData? {
     if (intent?.action != ControlNotificationActions.ACTION_NOTIFICATION_CONTROL) return null
+    val profileId = intent.getStringExtra(ControlNotificationActions.EXTRA_PROFILE_ID)?.takeIf { it.isNotBlank() }
+        ?: return null
     val actionId = intent.getStringExtra(ControlNotificationActions.EXTRA_ACTION_ID)
         ?.takeIf { ControlWireProtocol.isId(it) } ?: return null
     val expectedCreatedAt = intent.getStringExtra(ControlNotificationActions.EXTRA_EXPECTED_CREATED_AT)
         ?.takeIf { ControlWireProtocol.isUtc(it) } ?: return null
     val kind = ControlKind.fromWire(intent.getStringExtra(ControlNotificationActions.EXTRA_CONTROL_KIND))
         ?: return null
-    val title = intent.getStringExtra(ControlNotificationActions.EXTRA_ACTION_TITLE)
-        ?.takeIf { it.isNotBlank() }
-    return NotificationControlIntentData(actionId, expectedCreatedAt, kind, title)
+    if (kind != ControlKind.APPROVE && kind != ControlKind.DENY) return null
+    return NotificationControlIntentData(profileId, actionId, expectedCreatedAt, kind).takeIf { it.dataUri == intent.dataString }
 }
 
 internal fun isDeviceKeyguardLocked(context: Context): Boolean {
     val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-    return keyguard?.isKeyguardLocked == true
+    return isDeviceKeyguardLocked(keyguard)
 }
+
+internal fun isDeviceKeyguardLocked(keyguard: KeyguardManager?): Boolean = keyguard?.isKeyguardLocked ?: true
 
 internal enum class NotificationControlOutcome {
     APPLIED,
@@ -127,6 +149,7 @@ internal class ControlNotificationActionHandler(
     private val isQuickApprovalEnabled: () -> Boolean,
     private val isLiveDirectOnline: () -> Boolean,
     private val isDeviceLocked: () -> Boolean,
+    private val currentProfileId: () -> String?,
     private val journal: ControlJournalStore,
     private val fetchLatestState: suspend () -> ControlStateFetchResult,
     private val submitCommand: suspend (ControlCommandRequest) -> ControlSubmitResult,
@@ -140,16 +163,9 @@ internal class ControlNotificationActionHandler(
         actionId: String,
         expectedCreatedAt: String,
         kind: ControlKind,
+        expectedProfileId: String,
     ): NotificationControlOutcome {
-        if (!isQuickApprovalEnabled() || !isLiveDirectOnline()) {
-            onFeedback("仅在线直连且开启快捷审批时可用", true)
-            onRefreshNotifications()
-            return NotificationControlOutcome.BLOCKED_OFFLINE
-        }
-        if (isDeviceLocked()) {
-            onFeedback("设备已锁屏，请解锁后再审批", true)
-            return NotificationControlOutcome.BLOCKED_LOCKED
-        }
+        blockedOutcome(expectedProfileId)?.let { return it }
 
         val entry = when (val claim = journal.claim(actionId, expectedCreatedAt, kind)) {
             is ControlClaimResult.InFlight -> return NotificationControlOutcome.BLOCKED_DUPLICATE
@@ -161,7 +177,14 @@ internal class ControlNotificationActionHandler(
             is ControlClaimResult.Claimed -> claim.entry
         }
 
-        val freshState = when (val fetched = fetchLatestState()) {
+        val fetched = try {
+            fetchLatestState()
+        } catch (cancelled: CancellationException) {
+            journal.releaseUnissuedClaim(actionId, expectedCreatedAt, entry.commandId)
+            throw cancelled
+        }
+        blockedOutcome(expectedProfileId, entry)?.let { return it }
+        val freshState = when (fetched) {
             is ControlStateFetchResult.Forbidden -> {
                 journal.releaseUnissuedClaim(actionId, expectedCreatedAt, entry.commandId)
                 onFeedback("远程控制已关闭或权限不足", true)
@@ -196,13 +219,35 @@ internal class ControlNotificationActionHandler(
             return NotificationControlOutcome.BLOCKED_PIN_MISMATCH
         }
 
+        if (freshState.pendingActions.singleOrNull { it.isQuickApproval() } != matched) {
+            journal.releaseUnissuedClaim(actionId, expectedCreatedAt, entry.commandId)
+            onFeedback("待审批目标已变更，请进入应用选择", true)
+            onRefreshNotifications()
+            return NotificationControlOutcome.BLOCKED_STALE_STATE
+        }
         val request = ControlCommandRequest(
             commandId = entry.commandId,
             actionId = actionId,
             kind = kind,
             expectedCreatedAt = expectedCreatedAt,
         )
+        blockedOutcome(expectedProfileId, entry)?.let { return it }
         return finish(submitCommand(request), entry)
+    }
+
+    private fun blockedOutcome(expectedProfileId: String, unissued: ControlJournalEntry? = null): NotificationControlOutcome? {
+        val (outcome, message) = when {
+            currentProfileId() != expectedProfileId ->
+                NotificationControlOutcome.BLOCKED_OFFLINE to "直连配置已变更，请进入应用核对"
+            !isQuickApprovalEnabled() || !isLiveDirectOnline() ->
+                NotificationControlOutcome.BLOCKED_OFFLINE to "仅在线直连且开启快捷审批时可用"
+            isDeviceLocked() -> NotificationControlOutcome.BLOCKED_LOCKED to "设备已锁屏，请解锁后再审批"
+            else -> return null
+        }
+        unissued?.let { journal.releaseUnissuedClaim(it.actionId, it.expectedCreatedAt, it.commandId) }
+        onFeedback(message, true)
+        if (outcome == NotificationControlOutcome.BLOCKED_OFFLINE) onRefreshNotifications()
+        return outcome
     }
 
     private suspend fun finish(

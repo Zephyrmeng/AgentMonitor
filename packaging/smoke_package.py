@@ -114,6 +114,10 @@ def smoke_core_and_hook(exe: Path, helper: Path, cwd: Path, env: dict[str, str],
         assert _queue_count(data_dir) == before_q, "Stopped hook enqueued an event"
 
         if installer is not None and stage is not None:
+            assert ipc(runtime, "agents/claude/enable", "POST")["status"] == "connected_idle"
+            assert ipc(runtime, "settings", "POST", {"claude_statusline_bridge_enabled": True})[
+                "claude_statusline_bridge_enabled"
+            ] is True
             # Stage a real pending row in the active profile outbox to verify upgrade preserves backlog + data
             outboxes = list((data_dir / "profiles").glob("*/outbox.sqlite"))
             assert outboxes, "Expected profile outbox to exist before upgrade"
@@ -193,6 +197,20 @@ def smoke_windows(bundle: Path, installer: Path | None = None, *, scratch_root: 
         Path(env["LOCALAPPDATA"]).mkdir(parents=True, exist_ok=True)
         Path(env["APPDATA"]).mkdir(parents=True, exist_ok=True)
         if installer:
+            # Keep cleanup inside the scratch profile even if the caller uses custom agent config paths.
+            for key in (
+                "AGENT_MONITOR_DSH_DIR", "CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR", "CODEX_HOME", "DSH_HOME",
+                "GEMINI_CONFIG_DIR", "KIMI_CODE_HOME", "QODER_CONFIG_DIR", "QODER_HOME", "QODERCN_CONFIG_DIR",
+                "QWEN_HOME", "QWEN_RUNTIME_DIR", "WORKBUDDY_CONFIG_DIR", "ZCODE_CONFIG_DIR",
+            ):
+                env.pop(key, None)
+            claude_config = cwd / ".claude/settings.json"
+            claude_config.parent.mkdir()
+            original_claude_config = {
+                "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo smoke-hook"}]}]},
+                "statusLine": {"type": "command", "command": "echo smoke-status", "padding": 2},
+            }
+            claude_config.write_text(json.dumps(original_claude_config), encoding="utf-8")
             subprocess.run([installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={stage}"],
                            cwd=cwd, env=env, timeout=180, check=True)
         else:
@@ -212,15 +230,30 @@ def smoke_windows(bundle: Path, installer: Path | None = None, *, scratch_root: 
                 exe, stage / "agent-monitor-hook.exe", cwd, env, data_dir,
                 installer=installer, stage=stage,
             )
+            if sentinel is not None:
+                managed_config = json.loads(claude_config.read_text(encoding="utf-8"))
+                assert managed_config["hooks"] != original_claude_config["hooks"], "Managed Claude hooks are missing"
+                assert "--claude-statusline-bridge" in managed_config["statusLine"]["command"], (
+                    "Managed Claude statusLine bridge is missing"
+                )
         finally:
             if installer:
                 uninstaller = stage / "unins000.exe"
+                if sentinel is not None:
+                    assert uninstaller.is_file(), "Windows installer did not leave an uninstaller after upgrade"
                 if uninstaller.is_file():
                     subprocess.run([uninstaller, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
                                    cwd=cwd, env=env, timeout=120, check=True)
                     if sentinel is not None:
                         assert sentinel.read_text(encoding="utf-8") == "preserve"
+                        assert json.loads(claude_config.read_text(encoding="utf-8")) == original_claude_config, (
+                            "Uninstall did not remove the managed Claude hooks and restore the original statusLine"
+                        )
+                        settings = json.loads((data_dir / "desktop-settings.json").read_text(encoding="utf-8"))
+                        assert settings["claude_statusline_bridge_enabled"] is False
     print("PASS: Windows no-Python-PATH helper, exclusive core lock and graceful shutdown")
+    if installer:
+        print("PASS: Windows installer upgrade, uninstall hook cleanup and data preservation")
 
 
 def smoke_macos(app: Path):

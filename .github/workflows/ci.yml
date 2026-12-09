@@ -91,7 +91,7 @@ jobs:
       - name: Run full pytest suite (including plutil, lsof, jq, TLS E2E)
         run: |
           set +e
-          pytest tests/ -q --junitxml=/tmp/pytest-macos.xml
+          pytest tests/ -q -rs --junitxml=/tmp/pytest-macos.xml
           rc=$?
           if [ "$rc" -ne 0 ] && [ -f /tmp/pytest-macos.xml ]; then
             python3 - <<'PY'
@@ -201,13 +201,28 @@ jobs:
       # test requires POSIX symlinks; frozen core lock contention runs below.
       - name: Run cross-platform tests
         shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           set +e
-          python -m pytest -q --junitxml=pytest-win.xml \
+          python -m pytest -q -rs --junitxml=pytest-win.xml \
             tests/test_platform_adapters.py \
             tests/test_desktop_lan_security.py tests/test_pairing.py tests/test_relay.py \
             tests/test_agent_manager_and_migration.py tests/test_desktop_core_ipc.py \
+            tests/test_control_adapters.py \
+            tests/test_control_gate_and_audit.py \
+            tests/test_control_v2_protocol.py \
+            tests/test_desktop_agents_ux.py \
+            tests/test_desktop_dsh_dual_track.py \
+            tests/test_desktop_quota_settings.py \
             tests/test_desktop_ui.py \
+            tests/test_desktop_ui_animate.py \
+            tests/test_desktop_ui_control.py \
+            tests/test_desktop_v102_fixes.py \
+            tests/test_desktop_v110_board.py \
+            tests/test_desktop_win11_hardening.py \
+            tests/test_v12_desktop_ui.py \
+            tests/test_v131_regressions.py \
             --deselect=tests/test_pairing.py::test_cli_reads_0600_files_renders_qr_and_never_leaks_token \
             --deselect=tests/test_pairing.py::test_cli_rejects_insecure_token_file_and_hides_secret_on_error \
             --deselect=tests/test_pairing.py::test_pairing_rejects_collector_write_token_prefix_and_accepts_viewer_prefix \
@@ -268,13 +283,36 @@ jobs:
       - name: Install desktop, build and test dependencies
         run: python -m pip install ".[desktop,desktop-build,dev]"
       - name: Run desktop security, IPC, agent, migration & offscreen Qt tests
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: >-
-          python -m pytest -q
+          python -m pytest -q -rs
           tests/test_platform_adapters.py
-          tests/test_desktop_lan_security.py
           tests/test_agent_manager_and_migration.py
+          tests/test_agent_manager_dsh.py
+          tests/test_antigravity_swarm_and_reconciler.py
+          tests/test_codebuddy_source.py
+          tests/test_control_adapters.py
+          tests/test_control_gate_and_audit.py
+          tests/test_control_v2_protocol.py
+          tests/test_desktop_agents_ux.py
           tests/test_desktop_core_ipc.py
+          tests/test_desktop_dsh_dual_track.py
+          tests/test_desktop_lan_security.py
+          tests/test_desktop_quota_settings.py
           tests/test_desktop_ui.py
+          tests/test_desktop_ui_animate.py
+          tests/test_desktop_ui_control.py
+          tests/test_desktop_v102_fixes.py
+          tests/test_desktop_v110_board.py
+          tests/test_desktop_win11_hardening.py
+          tests/test_new_agents_desktop_and_installer.py
+          tests/test_status_board_dismiss.py
+          tests/test_v12_backend_m2_m3_m4.py
+          tests/test_v12_desktop_ui.py
+          tests/test_v12_doctor_m3.py
+          tests/test_v12_dsh_m1.py
+          tests/test_v131_regressions.py
       - name: Build and sign app bundle and DMG
         run: python packaging/macos/build_dmg.py
       - name: Verify local network metadata and isolated helper

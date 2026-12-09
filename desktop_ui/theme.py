@@ -395,10 +395,14 @@ def apply_theme(app: QApplication, theme: str) -> SoftGlassPalette:
     for top in app.topLevelWidgets():
         for child in top.findChildren(QWidget):
             child.updateGeometry()
-            _invalidate_layout_tree(child.layout())
+            layout_fn = getattr(child, "layout", None)
+            if callable(layout_fn):
+                _invalidate_layout_tree(layout_fn())
             child.update()
         top.updateGeometry()
-        _invalidate_layout_tree(top.layout())
+        layout_fn = getattr(top, "layout", None)
+        if callable(layout_fn):
+            _invalidate_layout_tree(layout_fn())
         top.update()
     return p
 

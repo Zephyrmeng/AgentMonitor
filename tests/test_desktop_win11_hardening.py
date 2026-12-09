@@ -29,6 +29,132 @@ def _write(path: Path, data: bytes | str) -> None:
     atomic_write(path, data.encode("utf-8") if isinstance(data, str) else data)
 
 
+@pytest.mark.parametrize(("error_code", "expected"), [(None, 0), ("cleanup_conflict", 1)])
+def test_uninstall_cleanup_online(tmp_path, monkeypatch, error_code, expected):
+    from desktop_ui import installer_control
+    from desktop_ui.ipc_transport import VERSION, Endpoint, IpcError, IpcResult, Runtime
+
+    data_dir = tmp_path / "data"
+    _write(data_dir / "ipc-runtime.json", json.dumps({
+        "version": VERSION, "port": 16945, "bearer": "test-bearer", "pid": 123, "launch_id": "test-launch",
+    }))
+    monkeypatch.setenv("AGENT_MONITOR_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(installer_control, "is_pid_alive", lambda pid: pid == 123)
+    calls = []
+
+    def request(runtime, endpoint):
+        calls.append((runtime, endpoint))
+        if error_code:
+            return IpcResult(error=IpcError(error_code, "Synthetic cleanup conflict"))
+        return IpcResult(data={"preserved_data": True})
+
+    offline_calls = []
+    monkeypatch.setattr(installer_control, "request", request)
+    monkeypatch.setattr(installer_control, "_cleanup_offline", offline_calls.append)
+    assert installer_control.uninstall_cleanup() == expected
+    assert calls == [(Runtime(16945, "test-bearer", 123, "test-launch"), Endpoint.CLEANUP)]
+    assert offline_calls == []
+
+
+@pytest.mark.parametrize("failure", [None, "hook", "secret"])
+def test_uninstall_cleanup_offline(tmp_path, monkeypatch, failure):
+    from desktop_runtime import _core_autostart, agent_manager
+    from desktop_runtime._quota_settings import (
+        apply_claude_statusline_bridge,
+        load_kimi_quota_key,
+        save_kimi_quota_key,
+    )
+    from desktop_ui import installer_control
+    from platform_adapters import secrets
+
+    data_dir, home = tmp_path / "data", tmp_path / "home"
+    exe = tmp_path / "app" / "AgentMonitor.exe"
+    helper = exe.with_name("agent-monitor-hook.exe")
+    state_path = data_dir / "runtime-state.json"
+    _write(helper, "stub")
+    manager = AgentManager(data_dir, helper, state_path, home_dir=home, platform="win32", env={"PATH": ""})
+    original = {
+        "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo custom-hook"}]}]},
+        "statusLine": {"type": "command", "command": "echo custom-status", "padding": 1},
+    }
+    claude_path = manager.paths["claude"]
+    _write(claude_path, json.dumps(original))
+    assert manager.enable("claude")["status"] == "connected_idle"
+    apply_claude_statusline_bridge(
+        data_dir=data_dir, claude_settings_path=claude_path, claude_installed=True,
+        enabled=True, frozen=True, executable=exe,
+    )
+    desktop_settings = data_dir / "desktop-settings.json"
+    _write(desktop_settings, json.dumps({"theme": "dark", "claude_statusline_bridge_enabled": True}))
+    store = secrets.SecretStore(data_dir, use_keychain=False)
+    save_kimi_quota_key(store, "test-quota-key")
+    if failure == "hook":
+        codex_path = manager.paths["codex"]
+        _write(codex_path, "{}")
+        assert manager.enable("codex")["status"] == "awaiting_trust"
+        _write(codex_path, "{invalid JSON")
+    if failure == "secret":
+        def fail_delete(_name):
+            raise PermissionError("Synthetic secret storage failure")
+
+        monkeypatch.setattr(store, "delete", fail_delete)
+
+    def isolated_manager(actual_data_dir, actual_helper, actual_state_path):
+        assert (actual_data_dir, actual_helper, actual_state_path) == (data_dir, helper, state_path)
+        return manager
+
+    def isolated_store(actual_data_dir):
+        assert actual_data_dir == data_dir
+        return store
+
+    autostart_disabled = []
+
+    class FakeAutostart:
+        def __init__(self, executable, actual_data_dir):
+            assert (executable, actual_data_dir) == (exe, data_dir)
+
+        def disable(self):
+            autostart_disabled.append(True)
+
+    monkeypatch.setenv("AGENT_MONITOR_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(installer_control, "sys", SimpleNamespace(executable=str(exe), platform="win32"))
+    monkeypatch.setattr(agent_manager, "AgentManager", isolated_manager)
+    monkeypatch.setattr(secrets, "SecretStore", isolated_store)
+    monkeypatch.setattr(_core_autostart, "DesktopAutostart", FakeAutostart)
+
+    assert installer_control.uninstall_cleanup() == (1 if failure else 0)
+    assert json.loads(claude_path.read_text(encoding="utf-8")) == original
+    assert json.loads(desktop_settings.read_text(encoding="utf-8")) == {
+        "theme": "dark", "claude_statusline_bridge_enabled": False,
+    }
+    assert load_kimi_quota_key(store) == ("test-quota-key" if failure == "secret" else None)
+    assert autostart_disabled == [True]
+    records = json.loads(manager.manifest.read_text(encoding="utf-8"))["agents"]
+    assert set(records) == ({"codex"} if failure == "hook" else set())
+    if failure == "hook":
+        assert codex_path.read_text(encoding="utf-8") == "{invalid JSON"
+
+
+def test_uninstall_cleanup_leaves_offline_work_to_core_lock_owner(tmp_path, monkeypatch):
+    from desktop_ui import installer_control
+    from desktop_ui.ipc_transport import Endpoint, IpcError, IpcResult, Runtime
+    from platform_adapters.locks import ProcessLock
+
+    monkeypatch.setenv("AGENT_MONITOR_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(installer_control, "read_runtime", lambda _: Runtime(16945, "test", os.getpid(), "test"))
+
+    def unavailable(_runtime, endpoint):
+        assert endpoint is Endpoint.CLEANUP
+        return IpcResult(error=IpcError("ipc_unavailable", "Synthetic IPC timeout"))
+
+    offline_calls = []
+    monkeypatch.setattr(installer_control, "request", unavailable)
+    monkeypatch.setattr(installer_control, "_cleanup_offline", offline_calls.append)
+    with ProcessLock(tmp_path / "core.lock"):
+        assert installer_control.uninstall_cleanup() == 1
+        assert offline_calls == []
+
+
 def test_real_process_lock_runtime_error_triggers_sandbox_ipc_fallback(tmp_path, monkeypatch):
     """P0 regression: unmocked ProcessLock/RoutingLock raises RuntimeError('locking unavailable') on read-only dir."""
     pytest.importorskip("cryptography")

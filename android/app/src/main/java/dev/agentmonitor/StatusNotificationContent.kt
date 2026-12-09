@@ -407,7 +407,7 @@ internal data class StatusRenderSignature(
     val islandContent: SuperIslandContent? = null,
     val styleMode: LiveUpdateStyleMode = LiveUpdateStyleMode.COMPACT_LIST,
     val tapRouteOverride: MonitorRoute? = null,
-    val controlActionKey: String? = null,
+    val quickApprovalSpec: QuickApprovalSpec? = null,
 )
 
 internal data class StatusPublishResult(val active: Boolean, val notified: Boolean)

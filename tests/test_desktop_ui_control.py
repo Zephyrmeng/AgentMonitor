@@ -54,6 +54,25 @@ def app():
     return instance
 
 
+def test_pairing_dialog_survives_theme_switches(app):
+    from desktop_ui._devices_dialogs import PairingDialog
+    from desktop_ui.theme import apply_theme, current_palette
+
+    previous_theme = "dark" if current_palette().dark else "light"
+    parent = QWidget()
+    dialog = PairingDialog(parent)
+    try:
+        dialog.show()
+        assert apply_theme(app, "dark").dark is True
+        assert apply_theme(app, "light").dark is False
+        assert dialog.layout() is not None
+    finally:
+        dialog.close()
+        parent.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        apply_theme(app, previous_theme)
+
+
 @pytest.fixture
 def ipc_server():
     phones = [

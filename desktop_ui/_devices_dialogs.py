@@ -69,15 +69,15 @@ class PairingDialog(SoftGlassModalDialog):
     def __init__(self, parent, *, starting_monitoring: bool = False):
         super().__init__(parent, title="连接手机（添加设备）")
         self.resize(450, 640)
-        self.layout = QVBoxLayout(self.canvas)
-        self.layout.setContentsMargins(20, 18, 20, 18)
-        self.layout.setSpacing(12)
+        self._content_layout = QVBoxLayout(self.canvas)
+        self._content_layout.setContentsMargins(20, 18, 20, 18)
+        self._content_layout.setSpacing(12)
 
         header = QHBoxLayout()
         header.setSpacing(8)
         header.addWidget(label("扫码连接手机", style="section"), stretch=1)
         header.addWidget(label("一次性有效", style="chip"))
-        self.layout.addLayout(header)
+        self._content_layout.addLayout(header)
 
         guide = QFrame()
         guide.setProperty("tile", True)
@@ -89,7 +89,7 @@ class PairingDialog(SoftGlassModalDialog):
         guide_box.addWidget(label("2. 点「打开相机扫码」，对准下方二维码扫描", style="muted"))
         guide_box.addWidget(label(
             "3. 在手机确认卡片上点「确认连接」；配对完成后此窗口会自动关闭，请勿提前关闭", style="muted"))
-        self.layout.addWidget(guide)
+        self._content_layout.addWidget(guide)
 
         status_row = QHBoxLayout()
         initial_status = "◌ 正在开启监控并创建配对二维码…" if starting_monitoring else "◌ 正在创建配对二维码…"
@@ -97,18 +97,18 @@ class PairingDialog(SoftGlassModalDialog):
         self.countdown.setProperty("mono", True)
         status_row.addWidget(self.countdown)
         status_row.addStretch()
-        self.layout.addLayout(status_row)
+        self._content_layout.addLayout(status_row)
 
         self.qr_slot = QVBoxLayout()
         self.qr_slot.setContentsMargins(0, 0, 0, 0)
         self.qr_slot.addWidget(_QrSkeleton(self), stretch=1)
-        self.layout.addLayout(self.qr_slot, stretch=1)
+        self._content_layout.addLayout(self.qr_slot, stretch=1)
 
         self.close_btn = button("取消本次配对", self.reject)
         self.close_btn.setAutoDefault(False)
         self.close_btn.setDefault(False)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.layout.addWidget(self.close_btn)
+        self._content_layout.addWidget(self.close_btn)
         self.canvas.setFocus()
         self.timer = QTimer(self)
         self.timer.setInterval(250)

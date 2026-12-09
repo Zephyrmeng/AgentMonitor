@@ -360,7 +360,7 @@ internal fun buildPlatformStatusNotification(
     val useMetric = shouldUseMetricDashboardStyle(
         Build.VERSION.SDK_INT, prepared.requestPromotion, prepared.styleMode, island.metric,
     )
-    val effectiveTitle = if (useMetric) island.metricTitle else island.title
+    val effectiveTitle = prepared.quickApprovalSpec?.title ?: if (useMetric) island.metricTitle else island.title
     val iconSpec = resolveIslandIconSpec(island.brandSource, island.tone, prepared.online)
     val largeBadge = runCatching { iconFactory.getOrCreate(context, iconSpec) }.getOrNull()
 

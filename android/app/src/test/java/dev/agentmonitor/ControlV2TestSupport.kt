@@ -380,11 +380,14 @@ internal fun recordFor(status: ControlCommandStatus) = ControlCommandRecord(
 internal fun endpointFor(port: Int, fingerprint: String = "sha256:" + "A".repeat(43)) =
     pinnedEndpoint(port, fingerprint, CONTROL_DEVICE_ID)
 
+internal const val QUICK_PROFILE_ID = "direct-desktop"
+
 internal fun quickHandler(
     journal: ControlJournalStore,
-    enabled: Boolean = true,
-    online: Boolean = true,
-    locked: Boolean = false,
+    enabled: () -> Boolean = { true },
+    online: () -> Boolean = { true },
+    locked: () -> Boolean = { false },
+    profile: () -> String? = { QUICK_PROFILE_ID },
     delays: MutableList<Long> = mutableListOf(),
     refresh: () -> Unit = {},
     onState: (ControlState) -> Unit = {},
@@ -394,9 +397,10 @@ internal fun quickHandler(
     },
     query: suspend (String) -> ControlQueryResult = { ControlQueryResult.NotFound },
 ) = ControlNotificationActionHandler(
-    isQuickApprovalEnabled = { enabled },
-    isLiveDirectOnline = { online },
-    isDeviceLocked = { locked },
+    isQuickApprovalEnabled = enabled,
+    isLiveDirectOnline = online,
+    isDeviceLocked = locked,
+    currentProfileId = profile,
     journal = journal,
     fetchLatestState = fetch,
     submitCommand = submit,
@@ -407,4 +411,4 @@ internal fun quickHandler(
 )
 
 internal suspend fun ControlNotificationActionHandler.quickApprove(): NotificationControlOutcome =
-    execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
+    execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE, QUICK_PROFILE_ID)

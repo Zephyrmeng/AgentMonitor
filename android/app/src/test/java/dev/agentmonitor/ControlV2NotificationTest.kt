@@ -1,6 +1,8 @@
 package dev.agentmonitor
 
+import java.net.URI
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -14,42 +16,133 @@ import org.junit.Test
 
 class ControlV2NotificationTest {
 
+    private val snapshot = requireNotNull(SampleScenarios.build(SampleScenario.RUNNING_AND_PENDING)).received.snapshot
+    private val observed = snapshot.pendingItems.single { it.workState == WorkState.APPROVAL_REQUESTED }
+        .copy(runId = CONTROL_RUN_ID, requestId = "observed-request-alias")
+    private val matchingSnapshot = snapshot.copy(pendingItems = listOf(observed))
+
     @Test
     fun quickApprovalSelectionRequiresEnabledDirectControlScope() {
-        val state = controlState()
-        assertNull(selectQuickApprovalAction(state, isDirectLan = true, quickApprovalEnabled = false))
-        assertNull(selectQuickApprovalAction(state, isDirectLan = false, quickApprovalEnabled = true))
-        assertNull(selectQuickApprovalAction(controlState(enabled = false), true, true))
-        assertNull(selectQuickApprovalAction(controlState(scope = ControlScope.ANSWER_ONLY), true, true))
-        assertNull(selectQuickApprovalAction(controlState(scope = ControlScope.READ_ONLY), true, true))
-        assertNull(
-            selectQuickApprovalAction(
-                controlState(
-                    actions = listOf(
-                        actionFor(kind = ControlActionKind.QUESTION, allowed = listOf(ControlKind.REPLY)),
-                    ),
-                ),
-                true,
-                true,
-            ),
-        )
+        fun select(state: ControlState = controlState(), profile: String? = QUICK_PROFILE_ID, enabled: Boolean = true) =
+            selectQuickApprovalAction(state, profile, enabled, matchingSnapshot)
 
-        val spec = requireNotNull(selectQuickApprovalAction(state, true, true))
+        assertNull(select(enabled = false))
+        assertNull(select(profile = null))
+        assertNull(select(controlState(enabled = false)))
+        assertNull(select(controlState(scope = ControlScope.ANSWER_ONLY)))
+        assertNull(select(controlState(scope = ControlScope.READ_ONLY)))
+        val question = actionFor(kind = ControlActionKind.QUESTION, allowed = listOf(ControlKind.REPLY))
+        assertNull(select(controlState(actions = listOf(question))))
+
+        val spec = requireNotNull(select())
+        assertEquals(QUICK_PROFILE_ID, spec.profileId)
         assertEquals(CONTROL_ACTION_ID, spec.actionId)
         assertEquals(CONTROL_CREATED_AT, spec.expectedCreatedAt)
         assertEquals("批准写入文件", spec.title)
         assertTrue(spec.allowApprove)
         assertTrue(spec.allowDeny)
-        assertEquals("$CONTROL_ACTION_ID|$CONTROL_CREATED_AT|true|true", spec.signatureKey)
-        val approveOnly = requireNotNull(
-            selectQuickApprovalAction(
-                controlState(actions = listOf(actionFor(allowed = listOf(ControlKind.APPROVE)))),
-                true,
-                true,
-            ),
+        val approveOnly = actionFor(allowed = listOf(ControlKind.APPROVE))
+        val narrowed = requireNotNull(select(controlState(actions = listOf(approveOnly, question))))
+        assertTrue(narrowed.allowApprove)
+        assertFalse(narrowed.allowDeny)
+    }
+
+    @Test
+    fun concurrentActionsOrUnconfirmedObservationHideBothButtons() {
+        val actions = listOf(actionFor(), actionFor().copy(actionId = "other-action"))
+        assertNull(selectQuickApprovalAction(controlState(actions), QUICK_PROFILE_ID, true, matchingSnapshot))
+        val other = observed.copy(runId = "other-run")
+        for (items in listOf(emptyList(), listOf(other), listOf(observed, other), listOf(observed, observed.copy(requestId = "second")))) {
+            assertNull(selectQuickApprovalAction(controlState(), QUICK_PROFILE_ID, true, snapshot.copy(pendingItems = items)))
+        }
+        assertNull(selectQuickApprovalAction(controlState(), QUICK_PROFILE_ID, true, null))
+    }
+
+    @Test
+    fun pendingIntentIdentityDependsOnEveryPinnedField() {
+        val target = NotificationControlIntentData("host /+#", CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
+        val variants = listOf(
+            target, target.copy(profileId = "host%20/+#"), target.copy(actionId = "act-2"),
+            target.copy(expectedCreatedAt = "2026-12-04T00:00:09Z"), target.copy(kind = ControlKind.DENY),
         )
-        assertTrue(approveOnly.allowApprove)
-        assertFalse(approveOnly.allowDeny)
+        val uri = URI(target.dataUri)
+        assertEquals("agentmonitor-ctrl", uri.scheme)
+        assertEquals("approve", uri.host)
+        assertEquals("/host%20%2F%2B%23/$CONTROL_ACTION_ID", uri.rawPath)
+        assertEquals("created=$CONTROL_CREATED_AT", uri.query)
+        assertEquals(variants.size, variants.map { it.dataUri }.distinct().size)
+        assertEquals(variants.size, variants.map { it.requestCode }.distinct().size)
+        assertEquals(target.dataUri, target.copy().dataUri)
+        assertEquals(target.requestCode, target.copy().requestCode)
+    }
+
+    @Test
+    fun missingKeyguardManagerBlocksApproval() {
+        assertTrue(isDeviceKeyguardLocked(null))
+    }
+
+    @Test
+    fun changeDuringStateFetchReleasesUnissuedClaimWithoutPosting() = runBlocking {
+        for (change in listOf("lock", "disable", "disconnect", "switch profile")) {
+            var changed = false
+            val journal = ControlJournalStore()
+            val handler = quickHandler(
+                journal,
+                enabled = { !(changed && change == "disable") },
+                online = { !(changed && change == "disconnect") },
+                locked = { changed && change == "lock" },
+                profile = { if (changed && change == "switch profile") "other-host" else QUICK_PROFILE_ID },
+                fetch = {
+                    assertEquals(ControlJournalStatus.CLAIMED, journal.entries().single().status)
+                    changed = true
+                    ControlStateFetchResult.Success(controlState())
+                },
+                onState = { error("blocked click must not publish fetched state") },
+                submit = { error("blocked click must not POST") },
+            )
+            val expected = if (change == "lock") NotificationControlOutcome.BLOCKED_LOCKED else NotificationControlOutcome.BLOCKED_OFFLINE
+            assertEquals(change, expected, handler.quickApprove())
+            assertTrue(change, journal.entries().isEmpty())
+        }
+    }
+
+    @Test
+    fun cancelledStateFetchReleasesUnissuedClaim() = runBlocking {
+        val journal = ControlJournalStore()
+        val handler = quickHandler(
+            journal,
+            fetch = { throw CancellationException("service stopped") },
+            submit = { error("cancelled click must not POST") },
+        )
+        val failure = runCatching { handler.quickApprove() }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertTrue(journal.entries().isEmpty())
+    }
+
+    @Test
+    fun finalCheckCatchesRelockImmediatelyBeforeSubmission() = runBlocking {
+        var locked = false
+        val journal = ControlJournalStore()
+        val handler = quickHandler(
+            journal, locked = { locked },
+            fetch = { ControlStateFetchResult.Success(controlState()) },
+            onState = { locked = true },
+            submit = { error("blocked click must not POST") },
+        )
+        assertEquals(NotificationControlOutcome.BLOCKED_LOCKED, handler.quickApprove())
+        assertTrue(journal.entries().isEmpty())
+    }
+
+    @Test
+    fun secondApprovalArrivingAfterRenderRequiresInAppSelection() = runBlocking {
+        val journal = ControlJournalStore()
+        val handler = quickHandler(
+            journal,
+            fetch = { ControlStateFetchResult.Success(controlState(listOf(actionFor(), actionFor().copy(actionId = "other")))) },
+            submit = { error("ambiguous click must not POST") },
+        )
+        assertEquals(NotificationControlOutcome.BLOCKED_STALE_STATE, handler.quickApprove())
+        assertTrue(journal.entries().isEmpty())
     }
 
     @Test
@@ -61,22 +154,23 @@ class ControlV2NotificationTest {
             ControlStateFetchResult.Unavailable("no")
         }
         for (handler in listOf(
-            quickHandler(journal, enabled = false, fetch = probe),
-            quickHandler(journal, online = false, fetch = probe),
+            quickHandler(journal, enabled = { false }, fetch = probe),
+            quickHandler(journal, profile = { "other-host" }, fetch = probe),
+            quickHandler(journal, online = { false }, fetch = probe),
         )) {
             assertEquals(
                 NotificationControlOutcome.BLOCKED_OFFLINE,
-                handler.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+                handler.quickApprove(),
             )
         }
         assertEquals("defence 1 must not touch the network", 0, network)
         assertTrue(journal.entries().isEmpty())
 
         val lockedJournal = ControlJournalStore()
-        val locked = quickHandler(lockedJournal, locked = true, fetch = probe)
+        val locked = quickHandler(lockedJournal, locked = { true }, fetch = probe)
         assertEquals(
             NotificationControlOutcome.BLOCKED_LOCKED,
-            locked.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+            locked.quickApprove(),
         )
         assertEquals(0, network)
         assertTrue("defence 2 must not occupy the journal", lockedJournal.entries().isEmpty())
@@ -85,7 +179,7 @@ class ControlV2NotificationTest {
         assertEquals(
             NotificationControlOutcome.BLOCKED_DUPLICATE,
             quickHandler(journal, fetch = probe)
-                .execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+                .quickApprove(),
         )
         assertEquals(0, network)
 
@@ -106,12 +200,12 @@ class ControlV2NotificationTest {
         )
         val second = quickHandler(concurrent, fetch = { error("duplicate must not read state") })
         val running = async(Dispatchers.Default) {
-            first.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
+            first.quickApprove()
         }
         entered.await()
         assertEquals(
             NotificationControlOutcome.BLOCKED_DUPLICATE,
-            second.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+            second.quickApprove(),
         )
         gate.complete(ControlStateFetchResult.Success(controlState()))
         assertEquals(NotificationControlOutcome.APPLIED, running.await())
@@ -136,7 +230,7 @@ class ControlV2NotificationTest {
         )
         assertEquals(
             NotificationControlOutcome.BLOCKED_STALE_STATE,
-            stale.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+            stale.quickApprove(),
         )
         assertEquals("defence 4 must not submit", 0, submits)
         assertEquals(listOf(1_500L), staleDelays)
@@ -165,7 +259,7 @@ class ControlV2NotificationTest {
         )
         assertEquals(
             NotificationControlOutcome.BLOCKED_PIN_MISMATCH,
-            moved.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+            moved.quickApprove(),
         )
         assertEquals("defence 5 must not submit", 0, submits)
         assertEquals(listOf(1_500L), pinDelays)
@@ -189,7 +283,7 @@ class ControlV2NotificationTest {
         )
         assertEquals(
             NotificationControlOutcome.BLOCKED_PIN_MISMATCH,
-            narrowed.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+            narrowed.quickApprove(),
         )
         assertEquals(0, submits)
     }
@@ -214,7 +308,7 @@ class ControlV2NotificationTest {
         )
         assertEquals(
             NotificationControlOutcome.APPLIED,
-            handler.execute(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE),
+            handler.quickApprove(),
         )
         val request = requireNotNull(submitted.get())
         assertEquals(CONTROL_COMMAND_ID, request.commandId)
