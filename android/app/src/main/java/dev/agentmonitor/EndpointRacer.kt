@@ -151,6 +151,23 @@ internal suspend fun probeEndpointIdentity(
     }
 }
 
+// Owned by one profile's stream client on its serial sync dispatcher.
+internal class EndpointCooldowns(private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    private val deadlines = mutableMapOf<EndpointCandidate, Long>()
+
+    fun markFailed(candidate: EndpointCandidate) {
+        val now = nowMillis()
+        deadlines.values.removeAll { it <= now }
+        deadlines[candidate] = now + 45_000L
+    }
+
+    fun isCooling(candidate: EndpointCandidate): Boolean = deadlines[candidate]?.let { it > nowMillis() } == true
+
+    fun hasCoolingLan(): Boolean = deadlines.keys.any { it.isLan && isCooling(it) }
+
+    fun clear() = deadlines.clear()
+}
+
 internal object EndpointRacer {
     suspend fun raceEndpoints(
         candidates: List<EndpointCandidate>,
@@ -176,12 +193,37 @@ internal object EndpointRacer {
     suspend fun raceTargets(
         targets: List<DirectProbeTarget>,
         graceWindowMs: Long = DEFAULT_LAN_GRACE_WINDOW_MS,
+        cooldowns: EndpointCooldowns? = null,
+        probe: suspend (DirectProbeTarget) -> EndpointProbeOutcome,
+    ): EndpointRaceResult {
+        val allCandidates = targets.map { it.candidate }
+        val (cooling, ready) = targets.partition { cooldowns?.isCooling(it.candidate) == true }
+        val first = raceBatch(ready.ifEmpty { cooling }, allCandidates, graceWindowMs, probe)
+        if (first !is EndpointRaceResult.AllFailed || first.isTerminalIdentityFailure ||
+            ready.isEmpty() || cooling.isEmpty()
+        ) return first
+
+        // The preferred batch was unreachable. A cooled endpoint may already have recovered.
+        return when (val fallback = raceBatch(cooling, allCandidates, graceWindowMs, probe)) {
+            is EndpointRaceResult.Winner -> fallback.copy(suppressedPrivateMismatch =
+                fallback.suppressedPrivateMismatch || first.classification == EndpointFailureClassification.PRIVATE_ADDRESS_MISMATCH)
+            is EndpointRaceResult.AllFailed -> {
+                val outcomes = first.outcomes + fallback.outcomes
+                EndpointRaceResult.AllFailed(classifyWorstEndpointFailure(allCandidates, outcomes), outcomes)
+            }
+        }
+    }
+
+    private suspend fun raceBatch(
+        targets: List<DirectProbeTarget>,
+        allCandidates: List<EndpointCandidate>,
+        graceWindowMs: Long,
         probe: suspend (DirectProbeTarget) -> EndpointProbeOutcome,
     ): EndpointRaceResult = coroutineScope {
         if (targets.isEmpty()) {
             return@coroutineScope EndpointRaceResult.AllFailed(EndpointFailureClassification.UNREACHABLE, emptyList())
         }
-        val hasTailscaleCandidate = targets.any { it.candidate.isTailscale }
+        val hasTailscaleCandidate = allCandidates.any { it.isTailscale }
         val events = Channel<RaceChannelEvent>(Channel.UNLIMITED)
         val probeJobs = targets.map { target ->
             launch { events.trySend(RaceChannelEvent.Completed(probe(target))) }
@@ -254,15 +296,16 @@ internal object EndpointRacer {
             cancelRemaining()
         }
 
-        val classification = classifyWorstEndpointFailure(targets.map { it.candidate }, failedOutcomes)
+        val classification = classifyWorstEndpointFailure(allCandidates, failedOutcomes)
         EndpointRaceResult.AllFailed(classification = classification, outcomes = failedOutcomes)
     }
 
     suspend fun probeLanUpgrade(
         lanTargets: List<DirectProbeTarget>,
+        cooldowns: EndpointCooldowns? = null,
         probe: suspend (DirectProbeTarget) -> EndpointProbeOutcome,
     ): EndpointProbeOutcome.Matched? {
-        val onlyLan = lanTargets.filter { it.candidate.isLan }
+        val onlyLan = lanTargets.filter { it.candidate.isLan && cooldowns?.isCooling(it.candidate) != true }
         if (onlyLan.isEmpty()) return null
         return (raceTargets(onlyLan, graceWindowMs = 0L, probe = probe) as? EndpointRaceResult.Winner)?.matched
     }

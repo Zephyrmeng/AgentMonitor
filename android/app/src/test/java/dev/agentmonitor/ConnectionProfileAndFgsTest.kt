@@ -46,6 +46,22 @@ class ConnectionProfileAndFgsTest {
     }
 
     @Test
+    fun obsoleteNsdHoldsAreClearedOnlyForProfilesWithATailscaleRoute() {
+        val storage = TestStorage()
+        val vault = TestStorage()
+        val store = profiles(storage, vault)
+        val single = lan.copy(connectionHold = ConnectionPhase.AWAITING_AUTHORIZATION)
+        val dual = single.copy(profileId = "dual", altEndpoints = listOf(EndpointCandidate("ts", "100.64.0.2", 8765)))
+        val revoked = dual.copy(profileId = "revoked", connectionHold = ConnectionPhase.CREDENTIAL_REVOKED)
+        for (profile in listOf(single, dual, revoked)) assertTrue(store.saveAndActivate(profile, lanToken))
+        store.releaseObsoleteNsdHolds()
+        val restored = profiles(storage, vault).state.value.profiles.associateBy { it.profileId }
+        assertEquals(ConnectionPhase.AWAITING_AUTHORIZATION, restored[single.profileId]?.connectionHold)
+        assertNull(restored.getValue(dual.profileId).connectionHold)
+        assertEquals(ConnectionPhase.CREDENTIAL_REVOKED, restored[revoked.profileId]?.connectionHold)
+    }
+
+    @Test
     fun legacyRemoteMigrationRetainsOriginSnapshotAndAlertIdsAfterVerifiedReadback() {
         val baseline = Raw.snapshot(3, 2, "authority.legacy")
         val storage = TestStorage(mutableMapOf(

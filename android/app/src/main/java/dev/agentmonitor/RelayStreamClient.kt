@@ -33,16 +33,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
-internal class LanCredentialRevoked : IOException()
-
-internal fun lanTerminalFailure(failure: IOException): ConnectionPhase? = when {
-    failure.isLanIdentityFailure() -> ConnectionPhase.IDENTITY_CHANGED
-    failure is LanCredentialRevoked || (failure is HttpStatusException && failure.code in setOf(401, 403)) ->
-        ConnectionPhase.CREDENTIAL_REVOKED
-    failure is LanAuthorizationRequired -> ConnectionPhase.AWAITING_AUTHORIZATION
-    else -> null
-}
-
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class RelayStreamClient(
     context: Context,
@@ -53,9 +43,11 @@ internal class RelayStreamClient(
 ) {
     private val runtime = context.monitor
     private val connectivity = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
+    private val cooldowns = EndpointCooldowns()
     private val networkChanges = Channel<Unit>(Channel.CONFLATED)
     private val sync = SyncCoordinator(
         runtime.store, ::onTransport, runtime::record, runtime::mergeTimeline, runtime::markFirstAlert,
+        invalidateCache = runtime::invalidateCacheBaseline,
     )
 
     private val lan = profile.mode == ConnectionMode.LAN
@@ -103,6 +95,7 @@ internal class RelayStreamClient(
                     val hadConnection = runtime.connection.value == TransportState.CONNECTED
                     attempt.cancelAndJoin()
                     if (exit == AttemptExit.TERMINAL || runtime.phase.value.requiresPairingAction) break
+                    if (exit == AttemptExit.NETWORK_CHANGE || exit == AttemptExit.MANUAL_RETRY) cooldowns.clear()
                     if (exit == AttemptExit.ROUTE_UPGRADE) {
                         countReconnect = false
                         waitMillis = 1_000L
@@ -121,10 +114,11 @@ internal class RelayStreamClient(
                             leftLan = lan && !hasLocalTransport(),
                             hasTailscale = profile.hasTailscaleCandidate,
                         ))
-                        AttemptExit.NETWORK_CHANGE, AttemptExit.MANUAL_RETRY -> runtime.setPhase(ConnectionPhase.RECONNECTING)
+                        AttemptExit.NETWORK_CHANGE, AttemptExit.MANUAL_RETRY, AttemptExit.RETRY_ALTERNATE ->
+                            runtime.setPhase(ConnectionPhase.RECONNECTING)
                         else -> Unit
                     }
-                    if (exit == AttemptExit.NETWORK_CHANGE || exit == AttemptExit.MANUAL_RETRY) {
+                    if (exit in setOf(AttemptExit.NETWORK_CHANGE, AttemptExit.MANUAL_RETRY, AttemptExit.RETRY_ALTERNATE)) {
                         if (exit == AttemptExit.NETWORK_CHANGE) runtime.record("默认网络已切换")
                         waitMillis = 1_000L
                         continue
@@ -155,17 +149,13 @@ internal class RelayStreamClient(
             true
         }
         runtime.manualRetrySignal.onReceive { true }
-    }
-
-    private enum class AttemptExit {
-        DISCONNECTED, NETWORK_CHANGE, MANUAL_RETRY, RESET, CATCHING_UP, ROUTE_UPGRADE, TERMINAL,
-    }
+    }.also { if (it) cooldowns.clear() }
 
     private data class AttemptTransport(
         val config: RelayConfig,
         val pinned: LanPinningClient?,
         val serviceName: String?,
-        val routeKind: String? = null,
+        val candidate: EndpointCandidate? = null,
         val usedNsdGrant: Boolean = false,
         val controlEndpoint: DirectControlEndpoint? = null,
     )
@@ -176,12 +166,12 @@ internal class RelayStreamClient(
             runtime.directRoutes.clearForProfile(profile.profileId)
             return AttemptTransport(RelayConfig(stored, token), null, null)
         }
-        val resolved = resolveDirectAttemptTransport(runtime, profile, hasLocalTransport())
+        val resolved = resolveDirectAttemptTransport(runtime, profile, hasLocalTransport(), cooldowns)
         return AttemptTransport(
             config = RelayConfig(resolved.endpoint, token),
             pinned = resolved.pinned,
             serviceName = resolved.serviceName,
-            routeKind = resolved.routeKind,
+            candidate = resolved.candidate,
             usedNsdGrant = resolved.usedNsdGrant,
             controlEndpoint = controlEndpointFor(resolved),
         )
@@ -215,23 +205,13 @@ internal class RelayStreamClient(
         } catch (_: BaselineResetRequired) {
             return AttemptExit.RESET
         } catch (failure: IOException) {
+            runtime.record(if (failure is LanAuthorizationRequired) "局域网授权已失效" else "连接中断或请求失败")
             if (lan) {
-                lanTerminalFailure(failure)?.let {
-                    runtime.setPhase(it)
-                    return AttemptExit.TERMINAL
-                }
-                if (!profile.hasTailscaleCandidate || transport?.usedNsdGrant == true) {
-                    try {
-                        if (!runtime.lanDiscovery.checkAuthorization(transport?.serviceName ?: profile.serviceName)) {
-                            runtime.setPhase(ConnectionPhase.AWAITING_AUTHORIZATION)
-                            return AttemptExit.TERMINAL
-                        }
-                    } catch (_: IOException) {
-                        // Permission lookup can itself be unavailable while leaving the network.
-                    }
+                runtime.directRoutes.clearForProfile(profile.profileId)
+                return directAttemptFailure(failure, profile, transport?.candidate, cooldowns, runtime::setPhase) {
+                    runtime.lanDiscovery.checkAuthorization(transport?.serviceName ?: profile.serviceName)
                 }
             }
-            runtime.record("连接中断或请求失败")
         } catch (_: IllegalArgumentException) {
             runtime.record("收到无法解析的 V1 响应")
         } finally {
@@ -294,10 +274,13 @@ internal class RelayStreamClient(
             // Page requests start only after handoff. A reset in either child cancels this
             // entire subscription, including its pending page read or buffered frames.
             val history = launch {
-                sync.keepLiveHistoryUpdated(historyRefresh, fetchPage, runtime::record)
+                sync.keepLiveHistoryUpdated(
+                    historyRefresh, fetchPage, runtime::record,
+                    failoverOnIo = profile.hasLanCandidate && profile.hasTailscaleCandidate,
+                )
             }
             val lanUpgrade = launch {
-                if (lan && transport.routeKind == EndpointCandidate.KIND_TS && profile.hasLanCandidate) {
+                if (lan && transport.candidate?.isTailscale == true && profile.hasLanCandidate) {
                     drainManualRetryChannel(runtime.directRoutes.foregroundUpgradeSignal)
                     while (true) {
                         select<Unit> {
@@ -305,7 +288,7 @@ internal class RelayStreamClient(
                             runtime.directRoutes.foregroundUpgradeSignal.onReceive {}
                         }
                         if (!hasLocalTransport()) continue
-                        val upgraded = probeLanUpgradeForProfile(runtime, profile)
+                        val upgraded = probeLanUpgradeForProfile(runtime, profile, cooldowns)
                         if (upgraded != null) {
                             runtime.record("检测到局域网直连可用，平滑切回局域网（${displayEndpoint(upgraded.endpoint)}）")
                             runtime.directRoutes.stagePreferredUpgrade(profile.profileId, upgraded)
@@ -321,6 +304,7 @@ internal class RelayStreamClient(
                     if (alert != null) onCritical(alert)
                     if (sync.hasUncoveredHistory()) historyRefresh.trySend(Unit)
                 }
+                if (lan) throw IOException("Observation stream closed")
             } finally {
                 lanUpgrade.cancel()
                 history.cancelAndJoin()
@@ -441,6 +425,7 @@ internal suspend fun SyncCoordinator.keepLiveHistoryUpdated(
     refreshes: ReceiveChannel<Unit>,
     fetch: suspend (HistoryRequest) -> EventsPageResponse,
     record: (String) -> Unit,
+    failoverOnIo: Boolean = false,
     waitForRetry: suspend (Long) -> Unit = { delay(it) },
 ) {
     val backoff = HistoryBackoff()
@@ -453,7 +438,7 @@ internal suspend fun SyncCoordinator.keepLiveHistoryUpdated(
             waitForRetry(retryMillis)
             refreshes.tryReceive()
         }
-        retryMillis = refreshLiveHistory(fetch, record, backoff)
+        retryMillis = refreshLiveHistory(fetch, record, backoff, failoverOnIo)
     }
 }
 
@@ -462,6 +447,7 @@ internal suspend fun SyncCoordinator.refreshLiveHistory(
     fetch: suspend (HistoryRequest) -> EventsPageResponse,
     record: (String) -> Unit,
     backoff: HistoryBackoff = HistoryBackoff(),
+    failoverOnIo: Boolean = false,
 ): Long {
     try {
         refreshHistory(onPageMerged = {
@@ -474,6 +460,8 @@ internal suspend fun SyncCoordinator.refreshLiveHistory(
     } catch (failure: IOException) {
         val status = failure as? HttpStatusException
         if (status?.isRetryable == false || failure.isLanIdentityFailure()) throw failure
+        // Keep server-directed backoff; a transport failure or unqualified 5xx can be route-specific.
+        if (failoverOnIo && status?.code != 429 && status?.retryAfterSeconds == null) throw failure
         val retryMillis = backoff.failed(status?.retryAfterSeconds)
         record(if (backoff.failures == 1) "增量时间线补齐暂失败，等待下次刷新"
             else "增量时间线补齐连续失败（${backoff.failures} 次），已退避重试")

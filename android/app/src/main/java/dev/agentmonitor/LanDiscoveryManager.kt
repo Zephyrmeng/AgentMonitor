@@ -13,6 +13,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -54,8 +55,26 @@ internal fun mapDiscoveryFailure(sdkInt: Int, error: Int, picker: Boolean): IOEx
 internal class LanAuthorizationRequired : IOException()
 internal class DiscoveryUnavailable : IOException()
 
+// API 37 direct streams may use a LAN address only after approved rediscovery.
+internal suspend fun approvedDirectTargets(
+    profile: ConnectionProfile,
+    hasLocalTransport: Boolean,
+    rediscover: suspend (ConnectionProfile) -> LanService?,
+): List<DirectProbeTarget> {
+    val service = if (hasLocalTransport) {
+        try {
+            if (profile.serviceName.isNullOrBlank()) throw LanAuthorizationRequired()
+            rediscover(profile)
+        } catch (failure: IOException) {
+            if (!profile.hasTailscaleCandidate) throw failure
+            null
+        }
+    } else null
+    return profile.buildDirectProbeTargets(service, requireNsdForLan = true)
+}
+
 internal class LanDiscoveryManager(context: Context) {
-    private val nsd = requireNotNull(context.getSystemService(NsdManager::class.java))
+    private val nsd by lazy { context.getSystemService(NsdManager::class.java) ?: throw DiscoveryUnavailable() }
     private val executor: Executor = context.mainExecutor
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -71,6 +90,10 @@ internal class LanDiscoveryManager(context: Context) {
         if (serviceName.isNullOrBlank()) return false
         return try {
             withTimeoutOrNull(3_000L) { checkPermission37(serviceName) } ?: throw DiscoveryUnavailable()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IllegalStateException) {
+            throw DiscoveryUnavailable()
         } catch (_: SecurityException) {
             false
         }
@@ -87,9 +110,15 @@ internal class LanDiscoveryManager(context: Context) {
         if (!checkAuthorization(profile.serviceName)) throw LanAuthorizationRequired()
         return try {
             withTimeoutOrNull(5_000L) { discover(interactive = false, deviceId = profile.deviceId).firstOrNull() }
-        } catch (_: DiscoveryUnavailable) {
-            null
+        } catch (_: SecurityException) {
+            throw LanAuthorizationRequired()
         }
+    }
+
+    suspend fun rediscoverOptional(profile: ConnectionProfile): LanService? = try {
+        rediscover(profile)
+    } catch (_: IOException) {
+        null
     }
 
     private fun discoverServices(interactive: Boolean, deviceId: String?): Flow<NsdServiceInfo> = callbackFlow {
