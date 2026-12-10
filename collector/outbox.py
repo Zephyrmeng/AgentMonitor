@@ -10,7 +10,7 @@ from collector import _hook_waits
 from collector._relay_sources import migrate_legacy_attempts
 from collector._outbox_identity import (
     OUTBOX_IDENTITY_SCHEMA, _parse_utc_epoch, can_admit_hook_turn, passive_identity, resolve_hook_payload,
-    resolve_passive_identity, store_hook_session, store_passive_identity,
+    remember_hook_turn, resolve_passive_identity, store_hook_session, store_passive_identity,
 )
 from desktop_runtime.outbox_paths import profile_outbox_path
 from shared.protocol import DISPLAY_FIELDS, FAILURE_REASONS, run_identity, validate_event
@@ -186,7 +186,7 @@ class Outbox:
         if not self._insert(event, body):
             return False
         if hook_wait_hints is not None:
-            _hook_waits.update_wait(self.db, event, hook_wait_hints)
+            _hook_waits.apply_imported_wait(self.db, event, hook_wait_hints)
         return True
 
     def import_identity(self, run_id):
@@ -297,11 +297,18 @@ class Outbox:
                         state = "running"  # A replay of a settled request has no open wait.
                     state = _hook_waits.waiting_state(self.db, run, resolved_turn) or state
                 active_at = event["observed_at"]
+                if row is not None and resolved_turn == row[1]:
+                    previous = _parse_utc_epoch(row[3])
+                    observed = _parse_utc_epoch(active_at)
+                    if previous is not None and (observed is None or observed < previous):
+                        active_at = row[3]
                 stored_raw_sid = (row[5] if row and row[5] else eff_raw_sid)
                 store_hook_session(
                     self.db, (run, json.dumps(ident), resolved_turn, int(closed), active_at, state, stored_raw_sid),
                     row[1] if row else None,
                 )
+            elif event is not None and kind == "turn.started":
+                remember_hook_turn(self.db, run, resolved_turn)
             return event
 
     def open_hook_sessions(self, *, sources=None):

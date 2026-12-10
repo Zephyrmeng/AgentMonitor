@@ -30,7 +30,14 @@ def _make_helper(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def native_plugin_install(tmp_path):
+def private_plugin_lock(tmp_path, monkeypatch):
+    path = tmp_path / "native-plugin.lock"
+    monkeypatch.setattr(agy_ops, "_antigravity_mutation_lock_path", lambda: path)
+    return path
+
+
+@pytest.fixture
+def native_plugin_install(tmp_path, private_plugin_lock):
     home = tmp_path / "home"
     (home / ".gemini/antigravity").mkdir(parents=True)
     env = {"HOME": str(home), "PATH": "", "AGENT_MONITOR_AGY_NATIVE_PLUGIN": "1"}
@@ -89,7 +96,7 @@ def test_native_plugin_takeover_contends_during_disable(native_plugin_install, m
     assert second.check("antigravity")["status"] == "connected_idle"
 
 
-def _disable_in_child(manager, tmpdir):
+def _disable_in_child(manager, lock_path):
     paths = []
     lock = agy_ops.RoutingLock
 
@@ -98,13 +105,37 @@ def _disable_in_child(manager, tmpdir):
         return lock(path, timeout=0)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("TMPDIR", str(tmpdir))
-        patch.setattr(tempfile, "tempdir", None)
+        patch.setattr(agy_ops, "_antigravity_mutation_lock_path", lambda: lock_path)
         patch.setattr(agy_ops, "RoutingLock", record_lock)
         return manager.disable("antigravity")["status"], paths
 
 
-def test_first_plugin_install_holds_lock_across_parent_creation(native_plugin_install, monkeypatch, tmp_path):
+@pytest.mark.parametrize("platform,local_appdata", [("posix", None), ("nt", "configured"), ("nt", None)])
+def test_native_plugin_lock_path_is_independent_of_temp(tmp_path, monkeypatch, platform, local_appdata):
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(agy_ops, "os", SimpleNamespace(name=platform, environ=os.environ, getuid=lambda: 123))
+    if local_appdata:
+        parent = tmp_path / local_appdata
+        monkeypatch.setenv("LOCALAPPDATA", str(parent))
+    else:
+        parent = home / "AppData" / "Local"
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    expected = (Path("/tmp/agent-monitor-u123-agy-native-plugin.lock") if platform == "posix"
+                else parent / "agent-monitor-agy-native-plugin.lock")
+    for name in ("tmp-a", "tmp-b"):
+        root = tmp_path / name
+        root.mkdir()
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            monkeypatch.setenv(key, str(root))
+        monkeypatch.setattr(tempfile, "tempdir", None)
+        assert agy_ops._antigravity_mutation_lock_path() == expected
+    if platform == "nt":
+        assert parent.is_dir()
+
+
+def test_first_plugin_install_holds_lock_across_parent_creation(native_plugin_install, private_plugin_lock,
+                                                               monkeypatch, tmp_path):
     _, manager, _ = native_plugin_install
     first, second = manager("installer"), manager("contender")
     config = tmp_path / "new-config"
@@ -118,13 +149,6 @@ def test_first_plugin_install_holds_lock_across_parent_creation(native_plugin_in
     assert str(alternate) != str(config)
     assert alternate.samefile(config) and not (config / "plugins").exists()
     first.env["GEMINI_CONFIG_DIR"], second.env["GEMINI_CONFIG_DIR"] = str(config), str(alternate)
-    tmp_a, tmp_b = tmp_path / "tmp-a", tmp_path / "tmp-b"
-    tmp_a.mkdir()
-    tmp_b.mkdir()
-    monkeypatch.setenv("TMPDIR", str(tmp_a))
-    monkeypatch.setattr(tempfile, "tempdir", None)
-    if os.name == "nt":
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
     lock_paths = []
     lock, write = agy_ops.RoutingLock, agy_ops.atomic_write
 
@@ -133,20 +157,19 @@ def test_first_plugin_install_holds_lock_across_parent_creation(native_plugin_in
         return lock(path, timeout=0)
 
     monkeypatch.setattr(agy_ops, "RoutingLock", record_lock)
-    expected = (Path("/tmp") / f"agent-monitor-u{os.getuid()}-agy-native-plugin.lock" if os.name == "posix"
-                else Path(os.environ["LOCALAPPDATA"]) / "agent-monitor-agy-native-plugin.lock")
+    expected = private_plugin_lock
     attempts = []
     with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
         def write_during_enable(path, raw):
             if path.name == "plugin.json":
                 assert (config / "plugins").is_dir()
-                attempts.append(pool.submit(_disable_in_child, second, tmp_b).result(timeout=15))
+                attempts.append(pool.submit(_disable_in_child, second, expected).result(timeout=15))
             write(path, raw)
 
         monkeypatch.setattr(agy_ops, "atomic_write", write_during_enable)
         assert first.enable("antigravity")["status"] == "connected_idle"
         assert attempts == [("error", [expected])]
-        assert pool.submit(_disable_in_child, second, tmp_b).result(timeout=15) == ("not_enabled", [expected])
+        assert pool.submit(_disable_in_child, second, expected).result(timeout=15) == ("not_enabled", [expected])
     assert lock_paths == [expected]
 
 
@@ -202,7 +225,7 @@ def test_native_plugin_disable_preserves_user_edited_manifest(native_plugin_inst
     assert plugin.read_bytes() == b'{"user": true}'
 
 
-def test_antigravity_native_plugin_wraps_hooks_under_named_top_key_and_migrates_flat_legacy(tmp_path: Path) -> None:
+def test_antigravity_native_plugin_wraps_hooks_under_named_top_key_and_migrates_flat_legacy(tmp_path, private_plugin_lock):
     home, data_dir, state_file = tmp_path / "home", tmp_path / "data", tmp_path / "state.json"
     (home / ".gemini" / "antigravity").mkdir(parents=True)
     helper = _make_helper(tmp_path)
@@ -314,7 +337,7 @@ def test_ai_prompt_guardrail_reflects_v13_opt_in_control_boundary() -> None:
 
 
 @pytest.mark.parametrize("registered", [False, True])
-def test_antigravity_disable_checks_native_ownership_and_ignores_manual_conflict(tmp_path, registered):
+def test_antigravity_disable_checks_native_ownership_and_ignores_manual_conflict(tmp_path, registered, private_plugin_lock):
     from desktop_runtime._agent_hooks import hook_command
 
     home, data_dir, state = tmp_path / "home", tmp_path / "data", tmp_path / "state.json"

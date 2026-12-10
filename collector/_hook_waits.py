@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS hook_waits (
 );
 CREATE INDEX IF NOT EXISTS hook_waits_pending ON hook_waits(run,kind) WHERE resolved=0;
 CREATE INDEX IF NOT EXISTS hook_waits_history ON hook_waits(resolved) WHERE resolved > 0;
+CREATE TABLE IF NOT EXISTS hook_wait_events (event_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS hook_wait_events_age ON hook_wait_events(seen_at);
 """
 _HISTORY_LIMIT = 1024
 TRACKED_SOURCES = frozenset({
@@ -140,6 +142,18 @@ def _prune_history(db):
             )
         )
     """, (_HISTORY_LIMIT,))
+
+
+def apply_imported_wait(db, event, context):
+    kind = event["event_type"]
+    if kind in _WAIT_TO_RESOLUTION or kind in _RESOLUTION_TO_WAIT:
+        inserted = db.execute("INSERT OR IGNORE INTO hook_wait_events(event_id,seen_at) VALUES(?,?)",
+                              (event["event_id"], time_ns()))
+        if inserted.rowcount != 1:
+            return
+        db.execute("DELETE FROM hook_wait_events WHERE event_id IN (SELECT event_id FROM hook_wait_events "
+                   "ORDER BY seen_at DESC, event_id DESC LIMIT -1 OFFSET ?)", (_HISTORY_LIMIT,))
+    update_wait(db, event, context)
 
 
 def update_wait(db, event, context=None):
