@@ -291,6 +291,64 @@ class LiveUpdatePreviewTest {
     }
 
     @Test
+    fun removingRunAlertsMatchesExactScopeIncludingUnscoped() {
+        val tracker = RunAlertTracker()
+        val authorityA = "auth:authority-A"
+        val authorityB = "auth:authority-B"
+        tracker.record("run-1", "$authorityA:ev-1", EventType.RUN_FAILED, authorityA)
+        tracker.record("run-1", "$authorityB:ev-1", EventType.RUN_FAILED, authorityB)
+        tracker.record("run-1", "ev-1", EventType.RUN_FAILED)
+
+        assertEquals(setOf("$authorityB:ev-1"), tracker.removeRun("run-1", authorityB))
+        assertEquals(setOf("ev-1"), tracker.removeRun("run-1"))
+        assertEquals(setOf("$authorityA:ev-1"), tracker.removeRun("run-1", authorityA))
+    }
+
+    @Test
+    fun batchRemovalKeepsFailuresFromOtherScopesAndApprovalAndReplyFromTheSameScope() {
+        val tracker = RunAlertTracker()
+        val authorityA = "auth:authority-A"
+        val authorityB = "auth:authority-B"
+        tracker.record("run-1", "$authorityA:failure", EventType.RUN_FAILED, authorityA)
+        tracker.record("run-1", "$authorityB:failure", EventType.TURN_FAILED, authorityB)
+        tracker.record("run-1", "$authorityB:approval", EventType.APPROVAL_REQUESTED, authorityB)
+        tracker.record("run-1", "$authorityB:reply", EventType.REPLY_REQUESTED, authorityB)
+        tracker.record("run-1", "failure", EventType.STOP_FAILURE)
+        tracker.record("run-2", "$authorityB:other-failure", EventType.RUN_FAILED, authorityB)
+
+        assertEquals(setOf("$authorityB:failure"), tracker.removeFailureAlerts(listOf("run-1"), authorityB))
+        assertEquals(setOf("$authorityB:approval", "$authorityB:reply"), tracker.removeRun("run-1", authorityB))
+        assertEquals(setOf("$authorityA:failure"), tracker.removeRun("run-1", authorityA))
+        assertEquals(setOf("failure"), tracker.removeFailureAlerts(listOf("run-1")))
+        assertEquals(setOf("$authorityB:other-failure"), tracker.removeRun("run-2", authorityB))
+    }
+
+    @Test
+    fun activeAlertScopeMatchingUsesStoredScopeOrThePreUpgradeTag() {
+        assertTrue(matchesAlertNotificationScope("auth:B", null, "auth:B"))
+        assertTrue(matchesAlertNotificationScope(null, "auth:B:ev-1", "auth:B"))
+        assertTrue(matchesAlertNotificationScope(null, "profile:B:ev-1", "profile:B"))
+        assertFalse(matchesAlertNotificationScope("auth:A", "auth:B:ev-1", "auth:B"))
+        assertFalse(matchesAlertNotificationScope(null, "auth:A:ev-1", "auth:B"))
+        assertFalse(matchesAlertNotificationScope(null, "auth:B2:ev-1", "auth:B"))
+        assertFalse(matchesAlertNotificationScope(null, "profile:B:ev-1", "auth:B"))
+        assertFalse(matchesAlertNotificationScope(null, "ev-1", "auth:B"))
+        assertFalse(matchesAlertNotificationScope(null, null, "auth:B"))
+        assertFalse(matchesAlertNotificationScope("auth:B", "auth:B:ev-1", null))
+        assertTrue(matchesAlertNotificationScope(null, "ev-1", null))
+    }
+
+    @Test
+    fun activeNotificationBatchFilterKeepsApprovalAndReplyAfterTrackerRestart() {
+        assertTrue(isFailureAlertNotification(EventType.RUN_FAILED.wireName))
+        assertTrue(isFailureAlertNotification(EventType.TURN_FAILED.wireName))
+        assertTrue(isFailureAlertNotification(EventType.STOP_FAILURE.wireName))
+        assertTrue(isFailureAlertNotification(null))
+        assertFalse(isFailureAlertNotification(EventType.APPROVAL_REQUESTED.wireName))
+        assertFalse(isFailureAlertNotification(EventType.REPLY_REQUESTED.wireName))
+    }
+
+    @Test
     fun reducedMotionPowerSaveAndInvisibleOrPausedPageKeepTheFirstFrame() = runBlocking {
         val state = preview(live)
         assertStatic(preview(live, reduceMotion = true), "待批 1", "实时 · 1/2")

@@ -99,17 +99,19 @@ internal object Api37MetricStyleCompat {
     }
 }
 
-/** Tracks active alert notification tags per runId so acknowledging a run clears residual banners. */
+/** Tracks active alert tags by run and source so acknowledgements clear the matching banners. */
 internal class RunAlertTracker(private val maxTags: Int = 512) {
-    private data class AlertEntry(val runId: String, val tag: String, val eventType: EventType)
+    private data class AlertEntry(
+        val runId: String, val tag: String, val eventType: EventType, val sourceScope: String?,
+    )
 
     private val entriesByTag = LinkedHashMap<String, AlertEntry>()
 
     @Synchronized
-    fun record(runId: String?, tag: String, eventType: EventType) {
+    fun record(runId: String?, tag: String, eventType: EventType, sourceScope: String? = null) {
         val cleanRunId = runId?.takeIf { it.isNotBlank() } ?: return
         entriesByTag.remove(tag)
-        entriesByTag[tag] = AlertEntry(cleanRunId, tag, eventType)
+        entriesByTag[tag] = AlertEntry(cleanRunId, tag, eventType, sourceScope)
         while (entriesByTag.size > maxTags) {
             val eldestKey = entriesByTag.entries.firstOrNull()?.key ?: break
             entriesByTag.remove(eldestKey)
@@ -117,19 +119,21 @@ internal class RunAlertTracker(private val maxTags: Int = 512) {
     }
 
     @Synchronized
-    fun removeRun(runId: String): Set<String> {
+    fun removeRun(runId: String, sourceScope: String? = null): Set<String> {
         if (runId.isBlank()) return emptySet()
-        val matched = entriesByTag.values.filter { it.runId == runId }.mapTo(linkedSetOf()) { it.tag }
+        val matched = entriesByTag.values
+            .filter { it.runId == runId && it.sourceScope == sourceScope }
+            .mapTo(linkedSetOf()) { it.tag }
         matched.forEach(entriesByTag::remove)
         return matched
     }
 
     @Synchronized
-    fun removeFailureAlerts(runIds: Collection<String>): Set<String> {
+    fun removeFailureAlerts(runIds: Collection<String>, sourceScope: String? = null): Set<String> {
         val targetRuns = runIds.filterTo(hashSetOf()) { it.isNotBlank() }
         if (targetRuns.isEmpty()) return emptySet()
         val matched = entriesByTag.values
-            .filter { it.runId in targetRuns && it.eventType in failureAlertEvents }
+            .filter { it.runId in targetRuns && it.sourceScope == sourceScope && it.eventType in failureAlertEvents }
             .mapTo(linkedSetOf()) { it.tag }
         matched.forEach(entriesByTag::remove)
         return matched

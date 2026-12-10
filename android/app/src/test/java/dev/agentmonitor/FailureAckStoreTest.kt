@@ -3,11 +3,21 @@ package dev.agentmonitor
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito.doAnswer
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.verify
+import org.mockito.Mockito.verifyNoInteractions
+import org.mockito.Mockito.verifyNoMoreInteractions
+import org.mockito.Mockito.`when`
 
 class FailureAckStoreTest {
     private val template = requireNotNull(SampleScenarios.build(SampleScenario.RUNNING_ONLY)).received.snapshot
@@ -71,6 +81,55 @@ class FailureAckStoreTest {
             projects = projects,
             runs = runs,
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun queuedAlertCancellationRetainsTheAcknowledgedAuthorityOrProfileAcrossASwitch() = runTest {
+        val profileA = ConnectionProfile("A", ConnectionMode.REMOTE, "A", "https://a.example/")
+        val profileB = ConnectionProfile("B", ConnectionMode.REMOTE, "B", "https://b.example/")
+        val profiles = MutableStateFlow(ConnectionProfiles(listOf(profileA, profileB), profileA.profileId))
+        val failure = run("run-1")
+        val snapshots = SnapshotStore()
+        val store = FailureAckStore()
+        val runtime = mock(MonitorRuntime::class.java)
+        val notices = mock(MonitorNotificationManager::class.java)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        `when`(runtime.profiles).thenReturn(profiles)
+        `when`(runtime.store).thenReturn(snapshots)
+        `when`(runtime.failureAckStore).thenReturn(store)
+
+        val runIds = listOf(failure.runId)
+        fun stubQueuedCancellation(sourceScope: String, failureOnly: Boolean) {
+            doAnswer { invocation ->
+                launchAcknowledgedAlertCancellation(
+                    notices, invocation.getArgument(0), invocation.getArgument(2), invocation.getArgument(3), dispatcher,
+                )
+                null
+            }.`when`(runtime).onFailuresAcknowledged(runIds, SampleScenario.NONE, sourceScope, failureOnly)
+        }
+
+        val onAuthorityA = snapshotOf(listOf(failure), authorityId = "A")
+        snapshots.installValidated(onAuthorityA, clock)
+        stubQueuedCancellation("auth:A", failureOnly = false)
+        assertTrue(runtime.acknowledgeFailure(failure))
+        verifyNoInteractions(notices)
+        profiles.value = profiles.value.copy(activeProfileId = profileB.profileId)
+        snapshots.replaceAuthoritySnapshot(snapshotOf(listOf(failure), authorityId = "B"), clock)
+        assertEquals("auth:B", runtime.ackScopeFor(snapshots.current.value?.snapshot))
+        testScheduler.runCurrent()
+        verify(notices).cancelRunAlert(failure.runId, "auth:A")
+
+        snapshots.reset()
+        profiles.value = profiles.value.copy(activeProfileId = profileA.profileId)
+        stubQueuedCancellation("profile:A", failureOnly = true)
+        assertEquals(runIds, runtime.acknowledgeAllFailures(listOf(failure)))
+        verifyNoMoreInteractions(notices)
+        profiles.value = profiles.value.copy(activeProfileId = profileB.profileId)
+        assertEquals("profile:B", runtime.ackScopeFor(null))
+        testScheduler.runCurrent()
+        verify(notices).cancelAllFailureAlerts(runIds, "profile:A")
+        verifyNoMoreInteractions(notices)
     }
 
     @Test

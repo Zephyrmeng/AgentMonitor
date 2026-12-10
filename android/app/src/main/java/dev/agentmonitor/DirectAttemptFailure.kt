@@ -14,7 +14,7 @@ internal sealed interface AttemptExit {
 
     data class ServerBackoff(val retryAfterSeconds: Long?) : AttemptExit {
         fun waitMillis(reconnectMillis: Long): Long =
-            maxOf(reconnectMillis, (retryAfterSeconds ?: 0L).coerceAtMost(Long.MAX_VALUE / 1000) * 1000)
+            maxOf(reconnectMillis, retryAfterMillis(retryAfterSeconds))
     }
 }
 
