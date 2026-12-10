@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import socket
 import stat
-import tempfile
 
 from platform_adapters.atomic_fs import atomic_write
 from platform_adapters.locks import RoutingLock
@@ -211,7 +210,8 @@ def _remove_owned_plugin_files(hooks_json, plug_json, record, data_dir):
 def _antigravity_mutation_lock_path() -> Path:
     if os.name == "posix":
         return Path("/tmp") / f"agent-monitor-u{os.getuid()}-agy-native-plugin.lock"
-    parent = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
+    local = (os.environ.get("LOCALAPPDATA") or "").strip()
+    parent = Path(local) if local else (Path.home() / "AppData" / "Local")
     parent.mkdir(parents=True, exist_ok=True)
     return parent / "agent-monitor-agy-native-plugin.lock"
 
