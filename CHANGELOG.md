@@ -2,6 +2,26 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.3] - 2026-12-10
+
+Reliability, multi-agent state accuracy, Android sync/notification isolation, desktop layout, and CI/packaging hardening release.
+
+### Collector, Hook State Machine & Delivery Continuity (`collector/`, `desktop_runtime/`, `shared/protocol/`)
+- **Monotonic `hook_sessions` & wait-table idempotency (`desktop_runtime/_hook_ipc_fallback.py`, `collector/outbox.py`, `_outbox_identity.py`, `_hook_waits.py`, `adapters/kimi_hook.py`)**: Enforced transactional monotonic session merging on both direct and sandbox IPC paths so late or duplicate snapshots cannot reopen terminal turns or rewind `last_active_at`; added persistent `hook_seen_turns` to block acknowledged equal-timestamp replays from superseding newer turns; added `kimi_code` to tracked wait sources; added `queue.wait_applied` + bounded `hook_wait_events` (with atomic schema upgrade backfill) so queued duplicates never re-apply wait side effects even after 1,024-event history rollover.
+- **Delivery continuity & legacy relay fallback (`collector/outbox.py`, `_relay_sources.py`, `sender.py`)**: Persisted per-source bindings and attempt reservations across restarts and 422/413 batch splits so mixed native/fallback queues drain cleanly without duplicate cursors or false ACKs.
+- **Antigravity plugin ownership & cross-instance locking (`desktop_runtime/_agent_antigravity_ops.py`)**: Changed native plugin `disable` to file-group ownership anchored on `hooks.json` so retiring an old instance preserves a newer instance's `plugin.json`; serialized `enable`/`repair`/`disable` behind one stable per-user lock independent of path aliases, directory creation, and `TMPDIR`/`TEMP`.
+- **Quota freshness & multi-source merging (`desktop_runtime/_status_board_quota.py`, `collector/usage_online_cache.py`, `usage_online_probes.py`, `_usage_merge.py`)**: Added a 60-second future-timestamp skew guard, clamped implausible future source clocks once at probe receipt, preserved `fresh` status for recent online readings merged with older local captures, and kept online-only summary assembly timestamps monotonic for the V1 reducer.
+
+### Desktop UI, Packaging & CI/Release Gates (`desktop_ui/`, `packaging/`, `.github/workflows/`, `scripts/`)
+- **Windows narrow-window responsive cards (`desktop_ui/_flow_layout.py`, `_agent_command.py`, `_agent_card.py`, `pages_agents.py`, `quota_settings_card.py`, `pages_settings.py`, `theme.py`)**: Added wrapping `FlowLayout` action controls and selectable wrapping command blocks so all four pages fit cleanly inside the 620px window (576px viewport, zero horizontal overflow) without shrinking fonts or relaxing layout thresholds.
+- **Python wheel & sdist completeness (`pyproject.toml`, `tests/test_wheel_packaging.py`)**: Shipped `collector/dsh_plugin/*.mjs` in Python package data and verified direct wheel and sdist-to-wheel installs stage, enable, check, and repair the DSH observer outside the repository checkout.
+- **Reusable CI/Release gating & TLS 1.3 E2E stability (`.github/workflows/ci.yml`, `release.yml`, `scripts/p0_e2e_lab.py`, `tests/test_workflow_gates.py`, `tests/test_v12_doctor_m3.py`)**: Gated `release.yml` builds and publishing on a strict read-only `verify` call to `ci.yml` (`required` aggregator); aligned exact-version Windows installer smoke lookup across both `ci.yml` and `release.yml`; replaced `websockets.sync.client` with a single-threaded `websockets.asyncio.client` bridge in `scripts/p0_e2e_lab.py` to eliminate TLS 1.3 concurrent `SSL_read`/`SSL_write` handshake timeouts; tightened doctor privacy leak assertions to path-component boundaries.
+
+### Android Sync, Failover & Notifications (`versionCode = 29`, `versionName = "1.3.3"`)
+- **Server-directed `Retry-After` & live history stability (`RelayRetryPolicy.kt`, `DirectAttemptFailure.kt`, `RelayStreamClient.kt`, `RelayHistoryBackoffTest.kt`)**: Preserved the 30s client exponential cap while honoring longer server-directed `Retry-After` waits without `Long` overflow across both handshake and live history sync, keeping active WebSockets live without spurious failover.
+- **Scope-isolated alert notifications (`MonitorNotificationManager.kt`, `NotificationExtraSupport.kt`, `LiveUpdatePromotionCompat.kt`, `MonitorRuntime.kt`, `FailureAckStore.kt`)**: Captured `sourceScope` and `failureOnly` at acknowledgement time, framed scoped alert tags with unambiguous length prefixes (`s<len>:<scope>:<eventId>`), assigned scoped alerts dedicated notification ID `107` (separate from legacy `101` and paused status `103`), and required exact `EXTRA_ALERT_SOURCE_SCOPE` matching on active notification cleanup.
+- **Version sync**: Updated Android `versionCode = 29` and `versionName = "1.3.3"` while maintaining exact 10 merged permissions (zero `ACCESS_LOCAL_NETWORK`).
+
 ## [1.3.2] - 2026-12-09
 
 Security and stability hotfix release addressing desktop theme crashes, Windows installer uninstall cleanup, opt-in LAN Control v2 authorization/collision/epoch boundaries, Android notification quick-approval targeting and lockscreen guards, and online quota third-party credential isolation.
