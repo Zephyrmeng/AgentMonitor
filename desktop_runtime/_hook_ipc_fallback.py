@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 from collector.hook_cli import observe_record
+from collector._outbox_identity import freeze_imported_payload
 from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
@@ -196,6 +197,12 @@ def _validate_hook_session_entry(entry: object) -> tuple[str, str, str, int, str
     )
 
 
+def _observe_lan_queue(core, profile_id, events):
+    mirror = getattr(core, "_board_mirror", None)
+    if mirror is not None and events and core.settings.get("lan_profile_id") == profile_id:
+        mirror.observe_batch(events, profile_id=profile_id)
+
+
 def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     """Validate V1 events from sandboxed hooks and append them to the active DesktopCore Outbox."""
     if not isinstance(data, dict):
@@ -228,38 +235,45 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
         if (not core.monitoring or not st.collection_enabled or not st.active_profile_id
                 or data.get("profile_id") != st.active_profile_id
                 or type(data.get("generation")) is not int or data["generation"] != st.generation
-                or data.get("launch_id", st.launch_id) != st.launch_id):
+                or data.get("launch_id") != st.launch_id):
             raise HookRouteChanged()
         mapping = _read_json(st.mapping_path)
         capacity = mapping.get("max_queue_size", 4096) if isinstance(mapping, dict) else 4096
         outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
-            rejected_runs = set()
-            for ev in events:
-                payload = ev["payload"]
-                hint = None
-                if payload.get("source") in TRACKED_SOURCES:
-                    request = payload["request_id"]
-                    hint = validated_hints.get(ev["event_id"], WaitContext((request,) if request else (), None))
-                if queue.enqueue(ev, hook_wait_hints=hint):
-                    accepted.append(ev)
-                else:
-                    rejected_runs.add(ev["payload"].get("run_id"))
-            if validated_sessions:
-                with queue.transaction():
-                    queue.db.executemany(
+            with queue.transaction():
+                rejected_runs = set()
+                for ev in events:
+                    payload = ev["payload"]
+                    frozen = queue.import_identity(payload.get("run_id"))
+                    if frozen:
+                        ev = {**ev, "payload": freeze_imported_payload(payload, frozen)}
+                    hint = None
+                    if ev["payload"].get("source") in TRACKED_SOURCES:
+                        request = payload["request_id"]
+                        hint = validated_hints.get(ev["event_id"], WaitContext((request,) if request else (), None))
+                    if queue.insert_imported(ev, hook_wait_hints=hint):
+                        accepted.append(ev)
+                    else:
+                        rejected_runs.add(payload.get("run_id"))
+                for run, identity, *fields in validated_sessions:
+                    if run in rejected_runs:
+                        continue
+                    frozen = queue.import_identity(run)
+                    if frozen:
+                        identity = json.dumps({**json.loads(identity), **frozen})
+                    queue.db.execute(
                         "INSERT OR REPLACE INTO hook_sessions"
                         "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
-                        (row for row in validated_sessions if row[0] not in rejected_runs),
+                        (run, identity, *fields),
                     )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except sqlite3.Error:
                 pass
 
-    if accepted and hasattr(core, "_board_mirror") and core._board_mirror is not None:
-        core._board_mirror.observe_batch(accepted)
+    _observe_lan_queue(core, st.active_profile_id, accepted)
     if accepted:
         from ._core_control_ops import core_observe_local_resolution
         core_observe_local_resolution(core, accepted)
@@ -327,8 +341,7 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
             except sqlite3.Error:
                 pass
 
-    if new_events and hasattr(core, "_board_mirror") and core._board_mirror is not None:
-        core._board_mirror.observe_batch(new_events)
+    _observe_lan_queue(core, st.active_profile_id, new_events)
     from ._core_control_ops import core_observe_raw_hook_settlement
     core_observe_raw_hook_settlement(core, source, record, new_events)
     return {"accepted": len(new_events), "monitoring": True}

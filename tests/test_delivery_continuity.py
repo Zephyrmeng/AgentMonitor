@@ -94,25 +94,44 @@ def test_legacy_source_survives_relay_upgrade_and_sender_restart(tmp_path, lost_
         assert runs[new_run["run_id"]]["work_state"] == "running"
 
 
-def test_legacy_binding_is_scoped_to_destination_and_expires(tmp_path):
+def test_legacy_binding_is_scoped_to_destination_and_survives_idle_month(tmp_path):
+    from shared.protocol import Reducer
+
     identity = Redactor().independent("qwen_code", "same-session", None)
+    authority = Reducer()
     with Outbox(tmp_path / "outbox") as queue:
-        statuses = iter([422, 204])
-        sender = Sender(queue, lambda _: next(statuses), destination="relay-A", clock=lambda: 100)
+        def legacy(body):
+            event, = body["events"]
+            if event["payload"]["source"] == "qwen_code":
+                return 422
+            assert authority.apply_event(event).applied
+            return 204
+
+        sender = Sender(queue, legacy, destination="relay-A", clock=lambda: 100)
         sender.next_heartbeat = float("inf")
-        queue.observe_hook(identity, "run.started")
+        queue.observe_hook(identity, "run.started", turn="t")
         assert asyncio.run(_ProfileSender(sender, None)._tick())
 
         def modern(body):
             assert body["events"][0]["payload"]["source"] == "qwen_code"
             return 204
 
-        for target, now in [("relay-B", 101), ("relay-A", 100 + 31 * 86400)]:
-            sender = Sender(queue, modern, destination=target, clock=lambda: now)
-            sender.next_heartbeat = float("inf")
-            queue.observe_hook(identity, "turn.started", new_turn=True)
-            assert sender.tick()
-        assert queue.db.execute("SELECT count(*) FROM relay_run_sources").fetchone() == (0,)
+        sender = Sender(queue, modern, destination="relay-B", clock=lambda: 101)
+        sender.next_heartbeat = float("inf")
+        queue.observe_hook(identity, "turn.started", turn="t")
+        assert sender.tick()
+
+        def upgraded(body):
+            event, = body["events"]
+            assert authority.apply_event(event).applied
+            return 204
+
+        sender = Sender(queue, upgraded, destination="relay-A", clock=lambda: 100 + 31 * 86400)
+        sender.next_heartbeat = float("inf")
+        terminal = queue.observe_hook(identity, "turn.failed", turn="t")
+        assert sender.tick()
+        run, = authority.build_snapshot(terminal["observed_at"])["runs"]
+        assert (run["source"], run["work_state"]) == ("codex_cli", "failed")
 
 
 def test_rejected_downgrade_does_not_publish_a_run_binding(tmp_path):
@@ -141,7 +160,7 @@ def test_rejected_downgrade_does_not_publish_a_run_binding(tmp_path):
         sender = Sender(queue, accept, clock=lambda: 12)
         sender.next_heartbeat = float("inf")
         assert sender.tick() and delivered == [start]
-        assert queue.db.execute("SELECT count(*) FROM relay_run_sources").fetchone() == (0,)
+        assert queue.db.execute("SELECT source FROM relay_run_sources").fetchall() == [("qwen_code",)]
 
 
 def test_sandbox_session_snapshot_waits_for_terminal_queue_admission(tmp_path):
@@ -163,7 +182,7 @@ def test_sandbox_session_snapshot_waits_for_terminal_queue_admission(tmp_path):
         start = queue.observe_hook(ident, "turn.started", turn="current")
         assert queue.peek_batch(1) == ([start], False)
         end = sandbox.observe_hook(ident, "turn.ended", turn="current")
-        submission = {"generation": 2, "profile_id": profile_id, "events": [end],
+        submission = {"launch_id": state.launch_id, "generation": 2, "profile_id": profile_id, "events": [end],
                       "hook_sessions": list(_dump_hook_sessions(sandbox).values())}
         assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 0
         assert queue.open_hook_sessions()[ident["run_id"]]["work_state"] == "running"
@@ -171,3 +190,206 @@ def test_sandbox_session_snapshot_waits_for_terminal_queue_admission(tmp_path):
         assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
         assert queue.peek() == end
         assert queue.db.execute("SELECT closed,state FROM hook_sessions").fetchone() == (1, "turn_ended")
+
+
+def test_native_run_keeps_identity_in_mixed_legacy_fallback():
+    from shared.protocol import Reducer
+
+    reducer = Reducer()
+    def relay(body):
+        if any(ev["payload"]["source"] == "deepseek_harness" for ev in body["events"]):
+            return 422
+        for event in body["events"]:
+            assert reducer.apply_event(event).applied
+        return 204
+
+    native = Redactor().independent("qwen_code", "native", None)
+    legacy = Redactor().independent("deepseek_harness", "legacy", None)
+    with Outbox(":memory:") as queue:
+        sender = Sender(queue, relay)
+        sender.next_heartbeat = float("inf")
+        queue.observe_hook(native, "run.started", turn="t")
+        assert sender.tick()
+        end = queue.observe_hook(native, "turn.failed", turn="t", failure_reason="tool_error")
+        queue.observe_hook(legacy, "run.started")
+        assert sender.tick() and queue.peek() is None
+        runs = {r["run_id"]: r for r in reducer.build_snapshot(end["observed_at"])["runs"]}
+        assert (runs[native["run_id"]]["source"], runs[native["run_id"]]["work_state"]) == ("qwen_code", "failed")
+        assert runs[native["run_id"]]["failure_reason"] == "tool_error"
+        assert runs[legacy["run_id"]]["source"] == "codex_cli"
+
+
+@pytest.mark.parametrize("old_target", [False, True])
+def test_other_destination_ack_keeps_ambiguous_run_after_queue_row_is_gone(tmp_path, old_target):
+    from shared.protocol import Reducer
+
+    authority = Reducer()
+    identity = Redactor().independent("qwen_code", "ambiguous", None)
+    def lose_response(body):
+        event, = body["events"]
+        if old_target and event["payload"]["source"] == "qwen_code":
+            return 422
+        assert authority.apply_event(event).applied
+        raise ConnectionResetError()
+
+    path = tmp_path / "queue"
+    with Outbox(path) as queue:
+        sender = Sender(queue, lose_response, destination="A", clock=lambda: 1)
+        sender.next_heartbeat = float("inf")
+        queue.observe_hook(identity, "turn.started", turn="t")
+        assert not sender.tick()
+    with Outbox(path) as queue:
+        sender = Sender(queue, lambda _: 200, destination="B", clock=lambda: 3)
+        sender.next_heartbeat = float("inf")
+        assert sender.tick() and queue.peek() is None
+
+    def resumed(body):
+        for ev in body["events"]:
+            if ev["payload"]["source"] == "deepseek_harness":
+                return 422
+        for ev in body["events"]:
+            authority.apply_event(ev)
+        return 204
+
+    with Outbox(path) as queue:
+        sender = Sender(queue, resumed, destination="A")
+        sender.next_heartbeat = float("inf")
+        end = queue.observe_hook(identity, "turn.failed", turn="t")
+        queue.observe_hook(Redactor().independent("deepseek_harness", "other", None), "run.started")
+        assert sender.tick()
+        runs = authority.build_snapshot(end["observed_at"])["runs"]
+        run = next(r for r in runs if r["run_id"] == identity["run_id"])
+        assert (run["source"], run["work_state"]) == ("codex_cli" if old_target else "qwen_code", "failed")
+        assert not queue.db.execute("SELECT 1 FROM relay_attempt_sources").fetchone()
+
+
+def test_sender_caps_actual_encoded_fifo_and_sets_final_drain_hint():
+    import json
+    from collector.sender import _wire_bytes
+    from relay.app import MAX_BODY_BYTES
+    from fastapi.testclient import TestClient
+    from test_relay import app, COLLECTOR, VIEWER
+
+    buckets = [{"bucket_id": f"b{i}", "bucket_label": "配额窗口" * 8, "window_kind": "7d"} for i in range(6)]
+    sources = [{"source": src, "buckets": buckets} for src in (
+        "codex_cli", "antigravity", "claude_code", "qwen_code", "workbuddy", "deepseek_harness")]
+    usage = {"captured_at": "2026-05-10T12:00:00Z", "sources": sources}
+    observed, drain, sizes = [], [], []
+    def accept(body):
+        encoded = _wire_bytes(body)
+        assert json.loads(encoded) == body and len(encoded) < MAX_BODY_BYTES
+        observed.extend(ev["event_id"] for ev in body["events"])
+        drain.append(body["drain_more"])
+        sizes.append(len(encoded))
+        return client.post("/api/v1/events", headers=COLLECTOR, content=encoded).status_code
+
+    with TestClient(app()) as client, Outbox(":memory:") as queue:
+        events = [queue.emit("collector.heartbeat", {"status": "alive", "usage_summary": usage}) for _ in range(256)]
+        oversized = _wire_bytes({"events": events, "drain_more": False})
+        assert len(oversized) > MAX_BODY_BYTES
+        assert client.post("/api/v1/events", headers=COLLECTOR, content=oversized).status_code == 413
+        sender = Sender(queue, accept, batch_size=256)
+        sender.next_heartbeat = float("inf")
+        while queue.peek():
+            assert sender.tick()
+        assert observed == [ev["event_id"] for ev in events]
+        assert client.get("/api/v1/snapshot", headers=VIEWER).json()["cursor_seq"] == 256
+        assert len(sizes) >= 2 and drain == [True] * (len(sizes) - 1) + [False]
+
+
+def test_413_reduces_reserved_prefix_across_restart_and_quarantines_only_rejected_single(tmp_path):
+    seen, attempts = [], []
+    with Outbox(tmp_path / "queue", max_queue_size=4) as queue:
+        events = [queue.emit("collector.heartbeat", {"status": "alive"}) for _ in range(4)]
+        first = events[0]["event_id"]
+        def post(body):
+            ids = [ev["event_id"] for ev in body["events"]]
+            attempts.append(ids)
+            if len(ids) > 2 or first in ids:
+                return 413
+            seen.extend(ids)
+            return 204
+
+        sender = Sender(queue, post)
+        sender.next_heartbeat = float("inf")
+        assert sender.tick()
+        # All four originally reserved events remain protected during resizing.
+        with Outbox(tmp_path / "queue", max_queue_size=4) as producer:
+            assert producer.emit("collector.heartbeat", {"status": "alive"}) is None
+    with Outbox(tmp_path / "queue") as queue:
+        sender = Sender(queue, post)
+        sender.next_heartbeat = float("inf")
+        while queue.peek():
+            assert asyncio.run(_ProfileSender(sender, None)._tick())
+        assert list(map(len, attempts[:3])) == [4, 2, 1]
+        assert seen == [ev["event_id"] for ev in events[1:]]
+        assert queue.db.execute("SELECT event_id FROM quarantined_queue").fetchall() == [(first,)]
+        assert queue.stats()["quarantined_oversize"] == 1
+
+
+def test_unconfirmed_native_after_network_outage_can_negotiate_an_isolated_retry(tmp_path):
+    attempts = []
+    def post(body):
+        source = body["events"][0]["payload"]["source"]
+        attempts.append(source)
+        if len(attempts) == 1:
+            raise ConnectionRefusedError()
+        return 422 if source == "qwen_code" else 204
+
+    path = tmp_path / "queue"
+    with Outbox(path) as queue:
+        sender = Sender(queue, post, clock=lambda: 1)
+        sender.next_heartbeat = float("inf")
+        queue.observe_hook(Redactor().independent("qwen_code", "offline", None), "turn.started")
+        assert not sender.tick()
+    with Outbox(path) as queue:
+        sender = Sender(queue, post, clock=lambda: 3)
+        sender.next_heartbeat = float("inf")
+        assert sender.tick() and queue.peek() is None
+        assert attempts == ["qwen_code", "qwen_code", "codex_cli"]
+
+
+def test_upgrade_negotiates_missing_native_ack_and_keeps_legacy_attempt_after_other_target_ack(tmp_path):
+    from shared.protocol import Reducer
+
+    authority = Reducer()
+    native = Redactor().independent("qwen_code", "published-before-upgrade", None)
+    ambiguous = Redactor().independent("qwen_code", "lost-before-upgrade", None)
+    with Outbox(tmp_path / "queue") as old:
+        start = old.observe_hook(native, "run.started", turn="t")
+        assert authority.apply_event(start).applied
+        old.acknowledge(start["event_id"])  # Legacy Sender didn't journal native ACKs.
+        unknown = old.observe_hook(ambiguous, "run.started", turn="t")
+        old.db.executescript("""
+            CREATE TABLE relay_attempt_sources(event_id TEXT, destination TEXT, source TEXT NOT NULL,
+                                               PRIMARY KEY(event_id,destination));
+            CREATE TRIGGER forget_relay_attempt AFTER DELETE ON queue BEGIN
+                DELETE FROM relay_attempt_sources WHERE event_id=OLD.id;
+            END;
+        """)
+        old.db.execute("INSERT INTO relay_attempt_sources VALUES(?,?,?)", (unknown["event_id"], "A", "codex_cli"))
+        assert authority.apply_event({**unknown, "payload": {**unknown["payload"], "source": "codex_cli"}}).applied
+
+    with Outbox(tmp_path / "queue") as queue:
+        sender = Sender(queue, lambda _: 204, destination="B")
+        sender.next_heartbeat = float("inf")
+        assert sender.tick()
+        queue.observe_hook(native, "turn.failed", turn="t", failure_reason="tool_error")
+        queue.observe_hook(Redactor().independent("deepseek_harness", "too-new", None), "run.started")
+        end = queue.observe_hook(ambiguous, "turn.failed", turn="t")
+
+    def partial_relay(body):
+        if any(e["payload"]["source"] == "deepseek_harness" or "failure_reason" in e["payload"] for e in body["events"]):
+            return 422
+        for event in body["events"]:
+            assert authority.apply_event(event).applied
+        return 204
+
+    with Outbox(tmp_path / "queue") as queue:
+        sender = Sender(queue, partial_relay, destination="A")
+        sender.next_heartbeat = float("inf")
+        while queue.peek():
+            assert sender.tick()
+    runs = {r["run_id"]: r for r in authority.build_snapshot(end["observed_at"])["runs"]}
+    assert (runs[native["run_id"]]["source"], runs[native["run_id"]]["work_state"]) == ("qwen_code", "failed")
+    assert (runs[ambiguous["run_id"]]["source"], runs[ambiguous["run_id"]]["work_state"]) == ("codex_cli", "failed")

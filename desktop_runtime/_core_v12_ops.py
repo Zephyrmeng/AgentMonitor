@@ -171,7 +171,7 @@ def _newer_watermark(candidate: str, previous: str | None) -> bool:
 
 def dismiss_board_failed_runs(core, run_ids: list[str] | None = None, *, now: datetime | None = None) -> dict:
     """Dismiss failed runs from the read-only board by persisting per-run watermarks."""
-    from ._status_board import build_board_summary, dismissal_settings_key
+    from ._status_board import _is_active_failed_run, build_board_summary, dismissal_settings_key
 
     now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
     now_iso = now_utc.isoformat().replace("+00:00", "Z")
@@ -196,6 +196,8 @@ def dismiss_board_failed_runs(core, run_ids: list[str] | None = None, *, now: da
             updated += 1
     else:
         for run in failed:
+            if not _is_active_failed_run(run, now_utc, dismissed):
+                continue
             rid = str(run.get("run_id") or "")
             if not rid:
                 continue

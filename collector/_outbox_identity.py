@@ -3,12 +3,50 @@ import json
 from uuid import uuid4
 
 from collector.redactor import UNMAPPED_PROJECT
-from shared.protocol import run_identity
+from shared.protocol import DISPLAY_FIELDS, TELEMETRY_FIELDS, run_identity
 
 _STRICT_CORE_IDENTITY = ("source", "run_id", "session_id")
 PASSIVE_IDENTITY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS passive_run_identity (run TEXT PRIMARY KEY, identity TEXT NOT NULL);
 """
+
+
+def _filter_frozen_fields(frozen, ownership, disp, telem, raw_sid=None):
+    frozen_id = run_identity(frozen)
+    if frozen_id != ownership:
+        strict_mismatch = any(frozen_id[k] != ownership[k] for k in _STRICT_CORE_IDENTITY)
+        fp, op = frozen_id["parent_run_id"], ownership["parent_run_id"]
+        if strict_mismatch or (op is not None and op != fp):
+            disp.clear()
+            if strict_mismatch or fp is not None:
+                telem.clear()
+                raw_sid = None
+        else:
+            same_mapped_project = (
+                frozen_id["project_id"] == ownership["project_id"]
+                and frozen_id["project_id"] != UNMAPPED_PROJECT
+            )
+            unmapped_refinement = (
+                frozen_id["project_id"] == UNMAPPED_PROJECT
+                and frozen_id["worktree_id"] in (None, ownership["worktree_id"])
+            )
+            same_project = same_mapped_project or unmapped_refinement
+            if not same_project:
+                disp.pop("project_name", None)
+            if (not same_project
+                    or not frozen_id["task_id_confirmed"]
+                    or not ownership["task_id_confirmed"]
+                    or frozen_id["task_id"] != ownership["task_id"]):
+                disp.pop("task_title", None)
+    return raw_sid
+
+
+def freeze_imported_payload(payload, frozen):
+    display = {k: payload[k] for k in DISPLAY_FIELDS if k in payload}
+    telemetry = {k: payload[k] for k in TELEMETRY_FIELDS if k in payload}
+    _filter_frozen_fields(frozen, run_identity(payload), display, telemetry)
+    base = {k: v for k, v in payload.items() if k not in DISPLAY_FIELDS and k not in TELEMETRY_FIELDS}
+    return {**base, **frozen, **display, **telemetry}
 
 
 def resolve_hook_payload( base_identity, ownership, display, telemetry, clean_raw_sid,
@@ -19,32 +57,7 @@ def resolve_hook_payload( base_identity, ownership, display, telemetry, clean_ra
     raw_sid = clean_raw_sid
     if row:
         frozen = json.loads(row[0])
-        frozen_id = run_identity(frozen)
-        if frozen_id != ownership:
-            strict_mismatch = any(frozen_id[k] != ownership[k] for k in _STRICT_CORE_IDENTITY)
-            fp, op = frozen_id["parent_run_id"], ownership["parent_run_id"]
-            if strict_mismatch or (op is not None and op != fp):
-                disp.clear()
-                if strict_mismatch or fp is not None:
-                    telem.clear()
-                    raw_sid = None
-            else:
-                same_mapped_project = (
-                    frozen_id["project_id"] == ownership["project_id"]
-                    and frozen_id["project_id"] != UNMAPPED_PROJECT
-                )
-                unmapped_refinement = (
-                    frozen_id["project_id"] == UNMAPPED_PROJECT
-                    and frozen_id["worktree_id"] in (None, ownership["worktree_id"])
-                )
-                same_project = same_mapped_project or unmapped_refinement
-                if not same_project:
-                    disp.pop("project_name", None)
-                if (not same_project
-                        or not frozen_id["task_id_confirmed"]
-                        or not ownership["task_id_confirmed"]
-                        or frozen_id["task_id"] != ownership["task_id"]):
-                    disp.pop("task_title", None)
+        raw_sid = _filter_frozen_fields(frozen, ownership, disp, telem, raw_sid)
         ident = frozen
     if not ident["task_id_confirmed"]:
         disp.pop("task_title", None)
