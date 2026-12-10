@@ -1,12 +1,16 @@
 """Batch 2 regressions across DesktopCore restarts and delivery boundaries."""
 import asyncio
 import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from collector.outbox import Outbox
+from collector._hook_waits import WaitContext
+from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
+from collector.telemetry_loop import TelemetryLoop
 from desktop_runtime._hook_ipc_fallback import _dump_hook_sessions, ingest_raw_hook_record, ingest_sandbox_hook_payload
 from desktop_runtime._status_board import build_board_summary
 from desktop_runtime.profiles import Profile
@@ -37,6 +41,110 @@ def test_sandbox_route_requires_all_fields_after_restart_at_same_generation(tmp_
             assert (await ipc.post("hooks/ingest", json=previous)).status_code == 409
             assert (await ipc.post("hooks/ingest", json=current)).status_code == 200
     asyncio.run(exercise())
+
+
+@pytest.fixture
+def sandbox_route(tmp_path):
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text("{}", encoding="utf-8")
+    state = SimpleNamespace(active_profile_id=str(uuid4()), launch_id=str(uuid4()), generation=1,
+                            mapping_path=mapping, profiles_root=tmp_path, collection_enabled=True)
+    core = SimpleNamespace(monitoring=True, controller=SimpleNamespace(state=state, state_path=tmp_path / "state"))
+    path = profile_outbox_path(tmp_path, state.active_profile_id)
+    path.parent.mkdir(parents=True)
+    with Outbox(path, clock=lambda: "2026-12-01T10:00:00Z") as host:
+        yield core, host
+
+
+def _sandbox_submission(core, ident, kind="turn.started", *, turn="A", at="2026-12-01T09:00:00Z"):
+    with Outbox(":memory:", clock=lambda: at) as sandbox:
+        event = sandbox.observe_hook(ident, kind, turn=turn)
+        return {**_route(core), "events": [event], "hook_sessions": list(_dump_hook_sessions(sandbox).values())}
+
+
+@pytest.mark.parametrize(("terminal", "state"), [
+    ("turn.ended", "turn_ended"), ("run.completed", "completed"),
+    ("run.failed", "failed"), ("run.cancelled", "cancelled"),
+])
+def test_late_sandbox_start_and_duplicate_preserve_terminal_through_liveness(sandbox_route, tmp_path, terminal, state):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "closed", None)
+    submission = _sandbox_submission(core, ident)
+    host.observe_hook(ident, terminal, turn="A", raw_session_id="host-session")
+    before = _dump_hook_sessions(host)[ident["run_id"]]
+    assert before["state"] == state and before["closed"]
+
+    ingest_sandbox_hook_payload(core, submission)
+    ingest_sandbox_hook_payload(core, submission)
+    event_id = submission["events"][0]["event_id"]
+    assert host.db.execute("SELECT count(*) FROM queue WHERE id=?", (event_id,)).fetchone() == (1,)
+    # The same sweep must cancel a genuinely abandoned run and leave the closed run alone.
+    orphan = Redactor().independent("claude_code", "orphan", None)
+    host.observe_hook(orphan, "turn.started")
+    now = datetime(2026, 12, 1, 10, 15, tzinfo=timezone.utc)
+    loop = TelemetryLoop(clock=now.timestamp, process_probe=set, state_dir=tmp_path)
+    emitted = loop.sweep_stale_codex(host, now_monotonic=0)
+    assert [(e["payload"]["run_id"], e["event_type"]) for e in emitted] == [(orphan["run_id"], "run.cancelled")]
+    assert _dump_hook_sessions(host)[ident["run_id"]] == before
+
+
+def test_same_turn_terminal_snapshots_merge_by_instant(sandbox_route):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "failed", None)
+    host.observe_hook(ident, "run.failed", turn="A")
+    submission = _sandbox_submission(core, ident, "turn.ended")
+    row = submission["hook_sessions"][0]
+    row["last_active_at"] = "2026-12-01T11:00:00+02:00"  # 09:00 UTC, before the host failure.
+    ingest_sandbox_hook_payload(core, submission)
+    session = _dump_hook_sessions(host)[ident["run_id"]]
+    assert (session["closed"], session["state"], session["last_active_at"]) == (True, "failed", "2026-12-01T10:00:00Z")
+
+    later = _sandbox_submission(core, ident, "run.completed", at="2026-12-01T10:05:00Z")
+    ingest_sandbox_hook_payload(core, later)
+    session = _dump_hook_sessions(host)[ident["run_id"]]
+    assert (session["closed"], session["state"], session["last_active_at"]) == (True, "completed", "2026-12-01T10:05:00Z")
+
+
+@pytest.mark.parametrize(("kind", "expected", "at"), [
+    ("approval.requested", "approval_requested", "2026-12-01T10:00:05Z"),
+    ("reply.requested", "awaiting_reply", "2026-12-01T10:00:05Z"),
+    ("run.idle", "idle", "2026-12-01T09:00:00Z"),
+])
+def test_sandbox_activity_preserves_host_wait_facts_and_newer_open_state(sandbox_route, kind, expected, at):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "active", None)
+    event = host.observe_hook(ident, kind, turn="A", wait_context=WaitContext((), None))
+    submission = _sandbox_submission(core, ident, kind="tool.started", at=at)
+    assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+    session = host.open_hook_sessions()[ident["run_id"]]
+    assert session["work_state"] == expected
+    assert session["last_seen_at"] == max(at, event["observed_at"])
+
+
+def test_new_sandbox_turn_reopens_with_frozen_identity_and_raw_session(sandbox_route):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "closed", None)
+    host.observe_hook(ident, "turn.ended", turn="A", raw_session_id="host-session")
+    frozen = host.frozen_identity(ident["run_id"])
+    submission = _sandbox_submission(core, {**ident, "project_id": "other"}, turn="B")
+    assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+    session = host.open_hook_sessions()[ident["run_id"]]
+    assert (session["turn_id"], session["work_state"], session["identity"], session["raw_session_id"]) == (
+        "B", "running", frozen, "host-session")
+
+
+def test_partial_admission_cannot_replace_closed_turn(sandbox_route):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "closed", None)
+    host.observe_hook(ident, "turn.ended", turn="A")
+    before = _dump_hook_sessions(host)
+    core.controller.state.mapping_path.write_text('{"max_queue_size": 2}', encoding="utf-8")
+    submission = _sandbox_submission(core, ident, turn="B")
+    assert host.enqueue(submission["events"][0])
+    assert len(host.peek_batch(2)[0]) == 2  # Both queue slots are in flight.
+    submission["events"] += _sandbox_submission(core, ident, "tool.started", turn="B")["events"]
+    assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+    assert _dump_hook_sessions(host) == before
 
 
 @pytest.mark.parametrize("first_source", ["passive", "hook"])

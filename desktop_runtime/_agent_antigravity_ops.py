@@ -187,6 +187,24 @@ def _owns_plugin_file(path: Path, raw: bytes | None, record: dict) -> bool:
             and doc["description"] == "Agent Monitor observation hooks for Antigravity")
 
 
+def _remove_owned_plugin_files(hooks_json, plug_json, record, data_dir):
+    # Only hooks.json identifies the instance. plugin.json is shared across same-version installs.
+    try:
+        hooks_raw = read_raw_file(hooks_json)
+    except HookConflict:
+        return  # A non-plain or oversized anchor is present and unowned.
+    if hooks_raw is not None and not _owns_plugin_file(hooks_json, hooks_raw, record):
+        return
+    try:
+        plug_raw = read_raw_file(plug_json)
+    except HookConflict:
+        plug_raw = None
+    for path, raw in ((hooks_json, hooks_raw), (plug_json, plug_raw)):
+        if _owns_plugin_file(path, raw, record):
+            mirror_private_backup(data_dir, "antigravity", path, raw)
+            path.unlink(missing_ok=True)
+
+
 def apply_antigravity_native_plugin(
     mgr,
     action: str,
@@ -213,12 +231,7 @@ def apply_antigravity_native_plugin(
         if owned and (plug_dir.is_symlink() or plug_dir.parent.is_symlink()):
             raise HookConflict("Antigravity plugin directory cannot be a symbolic link.")
         if owned:
-            for path in (hooks_json, plug_json):
-                if plain_file(path):
-                    raw = read_raw_file(path)
-                    if _owns_plugin_file(path, raw, record):
-                        mirror_private_backup(mgr.data_dir, agent, path, raw)
-                        path.unlink(missing_ok=True)
+            _remove_owned_plugin_files(hooks_json, plug_json, record, mgr.data_dir)
             try:
                 plug_dir.rmdir()
             except OSError:

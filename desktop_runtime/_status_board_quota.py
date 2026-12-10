@@ -21,6 +21,7 @@ ALL_QUOTA_BRANDS: tuple[tuple[str, str, str], ...] = (
 _CYCLE_LABELS = {"daily": "日度", "weekly": "7d", "monthly": "月度", "custom": "周期"}
 _STATE_BADGES = {"stale": "缓存", "auth_expired": "登录过期", "probe_error": "查询失败",
                  "window_reset": "待刷新"}
+_MAX_FUTURE_SKEW_S = 60.0
 
 
 def _fmt_tokens(count: int) -> str:
@@ -75,20 +76,29 @@ def project_quota_items(usage_summary: dict | None, *, now: datetime | None = No
                         freshness_s=MIN_ONLINE_QUOTA_INTERVAL_S) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     sources_raw = usage_summary.get("sources") if isinstance(usage_summary, dict) else None
+    captured_at = (usage_summary or {}).get("captured_at")
+    captured = parse_timestamp(captured_at)
+    if captured and (captured - now).total_seconds() > _MAX_FUTURE_SKEW_S:
+        captured = None
+    # A source update must be plausible both now and when its summary was captured.
+    source_reference = min(now, captured) if captured else now
     ranked: list[tuple[tuple, dict]] = []
     for order_idx, (brand_id, proto_key, short_name) in enumerate(ALL_QUOTA_BRANDS):
         entry = _extract_source_entry(sources_raw, brand_id, proto_key)
         quota_state = str(entry.get("quota_state") or "fresh")
         pools, expired = _quota_windows(entry, now)
         observed_at = entry.get("source_updated_at")
-        observed = parse_timestamp(entry.get("source_updated_at", (usage_summary or {}).get("captured_at")))
         if entry and quota_state == "fresh":
-            if cached or (observed and (now - observed).total_seconds() > freshness_s):
+            # An explicit null marks retained quota with unknown age in a newly captured summary.
+            observed = parse_timestamp(observed_at) if "source_updated_at" in entry else captured
+            if observed is not None and (observed - source_reference).total_seconds() > _MAX_FUTURE_SKEW_S:
+                observed = captured
+            if expired and not cached and observed_at is None and captured_at is None:
+                quota_state = "window_reset"
+            elif cached or observed is None or (now - observed).total_seconds() > freshness_s:
                 quota_state = "stale"
             elif expired:
                 quota_state = "window_reset"
-            elif observed is None:
-                quota_state = "stale"
         state_badge = _STATE_BADGES.get(quota_state, "")
 
         min_pool_label = ""
