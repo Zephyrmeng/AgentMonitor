@@ -5,6 +5,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import androidx.core.app.NotificationCompat
+import dev.agentmonitor.MonitorNotificationManager.Companion.EXTRA_ALERT_SOURCE_SCOPE
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 internal fun buildPausedStatusNotification(
     context: Context,
@@ -58,15 +63,38 @@ internal fun buildForegroundNoticeNotification(
     .setShowWhen(false)
     .build()
 
+internal fun matchesAlertNotificationScope(extraScope: String?, tag: String?, targetScope: String?): Boolean =
+    if (extraScope != null || targetScope == null) extraScope == targetScope
+    else tag?.startsWith("$targetScope:") == true
+
+internal fun isFailureAlertNotification(eventType: String?): Boolean =
+    eventType == null || eventType in failureAlertWireNames
+
+internal fun CoroutineScope.launchAcknowledgedAlertCancellation(
+    notices: MonitorNotificationManager,
+    runIds: List<String>,
+    sourceScope: String,
+    failureOnly: Boolean,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) = launch(dispatcher) {
+    if (failureOnly) notices.cancelAllFailureAlerts(runIds, sourceScope)
+    else notices.cancelRunAlert(runIds.single(), sourceScope)
+}
+
 internal fun cancelActiveAlertNotifications(
     system: NotificationManager,
     alertId: Int,
+    sourceScope: String?,
     cancel: (String?, Int) -> Unit,
     predicate: (Notification) -> Boolean,
 ) {
     try {
         system.activeNotifications.forEach { entry ->
-            if (entry.id == alertId && predicate(entry.notification)) cancel(entry.tag, alertId)
+            if (entry.id == alertId &&
+                matchesAlertNotificationScope(
+                    entry.notification.extras?.getString(EXTRA_ALERT_SOURCE_SCOPE), entry.tag, sourceScope,
+                ) && predicate(entry.notification)
+            ) cancel(entry.tag, alertId)
         }
     } catch (_: RuntimeException) {
         // Notification listeners may race with cancellation; stale entries are harmless.

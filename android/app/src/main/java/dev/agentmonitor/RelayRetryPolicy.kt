@@ -100,6 +100,9 @@ internal fun parseRetryAfterSeconds(raw: String?, now: Instant = Instant.now()):
     return diff.seconds + 1L
 }
 
+internal fun retryAfterMillis(seconds: Long?): Long =
+    (seconds ?: 0L).coerceIn(0L, Long.MAX_VALUE / 1_000L) * 1_000L
+
 internal class HistoryBackoff {
     var failures = 0
         private set
@@ -107,8 +110,7 @@ internal class HistoryBackoff {
     fun failed(retryAfterSeconds: Long?): Long {
         failures++
         val exponential = (1_000L shl minOf(failures - 1, 5)).coerceAtMost(30_000L)
-        val retryAfter = (retryAfterSeconds ?: 0L).coerceIn(0L, 60L) * 1_000L
-        return maxOf(exponential, retryAfter)
+        return maxOf(exponential, retryAfterMillis(retryAfterSeconds))
     }
 
     fun reset(): Boolean {

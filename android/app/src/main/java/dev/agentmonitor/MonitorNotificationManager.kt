@@ -358,22 +358,22 @@ internal class MonitorNotificationManager(private val context: Context) {
         clearDiagnostics(SAMPLE_STATUS_ID)
     }
 
-    fun cancelRunAlert(runId: String) {
+    fun cancelRunAlert(runId: String, sourceScope: String?) {
         if (runId.isBlank()) return
-        alertTracker.removeRun(runId).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
-        cancelActiveAlertNotifications(system, ALERT_ID, { tag, id -> notifications.cancel(tag, id) }) {
+        alertTracker.removeRun(runId, sourceScope).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
+        cancelActiveAlertNotifications(system, ALERT_ID, sourceScope, notifications::cancel) {
             it.extras?.getString(EXTRA_ALERT_RUN_ID) == runId
         }
     }
 
-    fun cancelAllFailureAlerts(runIds: Collection<String>) {
+    fun cancelAllFailureAlerts(runIds: Collection<String>, sourceScope: String?) {
         val targets = runIds.filterTo(hashSetOf()) { it.isNotBlank() }
         if (targets.isEmpty()) return
-        alertTracker.removeFailureAlerts(targets).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
-        cancelActiveAlertNotifications(system, ALERT_ID, { tag, id -> notifications.cancel(tag, id) }) {
+        alertTracker.removeFailureAlerts(targets, sourceScope).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
+        cancelActiveAlertNotifications(system, ALERT_ID, sourceScope, notifications::cancel) {
             val extras = it.extras
             extras?.getString(EXTRA_ALERT_RUN_ID) in targets &&
-                extras?.getString(EXTRA_ALERT_EVENT_TYPE).let { wire -> wire == null || wire in failureAlertWireNames }
+                isFailureAlertNotification(extras?.getString(EXTRA_ALERT_EVENT_TYPE))
         }
     }
 
@@ -393,6 +393,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         val extras = Bundle().apply {
             event.payload.runId?.let { putString(EXTRA_ALERT_RUN_ID, it) }
             putString(EXTRA_ALERT_EVENT_TYPE, event.eventType.wireName)
+            sourceScope?.let { putString(EXTRA_ALERT_SOURCE_SCOPE, it) }
         }
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_agent_monitor)
@@ -405,7 +406,7 @@ internal class MonitorNotificationManager(private val context: Context) {
             .setAutoCancel(true)
             .build()
         val posted = publish(ALERT_ID, notification, tag)
-        if (posted) alertTracker.record(event.payload.runId, tag, event.eventType)
+        if (posted) alertTracker.record(event.payload.runId, tag, event.eventType, sourceScope)
         return posted
     }
 
@@ -435,6 +436,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         const val ACTION_DISMISS_STATUS = "dev.agentmonitor.action.DISMISS_STATUS"
         internal const val EXTRA_ALERT_RUN_ID = "dev.agentmonitor.extra.ALERT_RUN_ID"
         internal const val EXTRA_ALERT_EVENT_TYPE = "dev.agentmonitor.extra.ALERT_EVENT_TYPE"
+        internal const val EXTRA_ALERT_SOURCE_SCOPE = "dev.agentmonitor.extra.ALERT_SOURCE_SCOPE"
         const val STATUS_ID = 100
         private const val ALERT_ID = 101
         private const val SAMPLE_STATUS_ID = 102

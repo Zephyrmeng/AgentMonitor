@@ -234,7 +234,7 @@ internal fun MonitorRuntime.acknowledgeFailure(
     if (run.workState != WorkState.FAILED) return false
     val scope = ackScopeFor(snapshot, scenario) ?: return false
     if (!failureAckStore.acknowledge(scope, run)) return false
-    onFailuresAcknowledged(listOf(run.runId), scenario)
+    onFailuresAcknowledged(listOf(run.runId), scenario, scope, failureOnly = false)
     return true
 }
 
@@ -254,6 +254,6 @@ internal fun MonitorRuntime.acknowledgeAllFailures(
 ): List<String> {
     val scope = ackScopeFor(snapshot, scenario) ?: return emptyList()
     val acked = failureAckStore.acknowledgeAll(scope, runs)
-    if (acked.isNotEmpty()) onFailuresAcknowledged(acked, scenario)
+    if (acked.isNotEmpty()) onFailuresAcknowledged(acked, scenario, scope, failureOnly = true)
     return acked
 }

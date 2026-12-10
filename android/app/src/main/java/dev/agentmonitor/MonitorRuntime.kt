@@ -352,11 +352,11 @@ internal class MonitorRuntime(private val app: Application) {
         return appearance.setSampleScenario(scenario)
     }
 
-    internal fun onFailuresAcknowledged(runIds: List<String>, scenario: SampleScenario) {
+    internal fun onFailuresAcknowledged(
+        runIds: List<String>, scenario: SampleScenario, sourceScope: String, failureOnly: Boolean,
+    ) {
         if (scenario == SampleScenario.NONE) {
-            scope.launch(Dispatchers.IO) {
-                if (runIds.size == 1) notices.cancelRunAlert(runIds.first()) else notices.cancelAllFailureAlerts(runIds)
-            }
+            scope.launchAcknowledgedAlertCancellation(notices, runIds, sourceScope, failureOnly)
         } else sampleScope.launch { refreshOngoingSample() }
         scope.launch { refreshWidget() }
     }

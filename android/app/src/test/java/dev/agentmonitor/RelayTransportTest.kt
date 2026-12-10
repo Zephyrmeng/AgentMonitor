@@ -13,10 +13,13 @@ import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import okhttp3.Request
@@ -78,7 +81,8 @@ class RelayTransportTest {
                     }
                     serve("/ws/v1/stream?after_cursor=1&authority_id=A") { headers ->
                         assertEquals("websocket", headers["upgrade"]?.lowercase())
-                        sendWebSocketText(headers.getValue("sec-websocket-key"), titled(Raw.frame("critical_update", 2, 2)))
+                        upgradeWebSocket(headers.getValue("sec-websocket-key"))
+                            .writeWebSocketText(titled(Raw.frame("critical_update", 2, 2)))
                     }
                 }
                 val config = requireNotNull(RelayConfig.parse("http://127.0.0.1:${relay.localPort}", "test"))
@@ -109,21 +113,25 @@ class RelayTransportTest {
         }
     }
 
-    private fun Socket.sendWebSocketText(key: String, message: String) {
+    private fun Socket.upgradeWebSocket(key: String): DataOutputStream {
         val challenge = (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.US_ASCII)
         val accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest(challenge))
         val output = DataOutputStream(getOutputStream())
         output.writeBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
         output.writeBytes("Sec-WebSocket-Accept: $accept\r\n\r\n")
-        val payload = message.toByteArray(Charsets.UTF_8)
-        require(payload.size in 126..65535)
-        output.writeByte(0x81)
-        output.writeByte(126)
-        output.writeShort(payload.size)
-        output.write(payload)
+        return output
     }
 
-    @Test fun historyBackoffUsesTheLargerOfExponentialDelayAndRetryAfterWithACap() {
+    private fun DataOutputStream.writeWebSocketText(message: String) {
+        val payload = message.toByteArray(Charsets.UTF_8)
+        require(payload.size in 126..65535)
+        writeByte(0x81)
+        writeByte(126)
+        writeShort(payload.size)
+        write(payload)
+    }
+
+    @Test fun historyBackoffCapsExponentialDelayAndResetsOnSuccess() {
         val backoff = HistoryBackoff()
         assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L),
             List(7) { backoff.failed(null) })
@@ -132,7 +140,25 @@ class RelayTransportTest {
 
         assertEquals(12_000L, backoff.failed(parseRetryAfterSeconds("12")))
         assertEquals(2_000L, backoff.failed(parseRetryAfterSeconds("1")))
-        assertEquals(60_000L, backoff.failed(parseRetryAfterSeconds("9223372036854775808")))
+        assertTrue(backoff.reset())
+        assertEquals(1_000L, backoff.failed(null))
+        assertFalse(backoff.reset())
+        assertEquals(0, backoff.failures)
+    }
+
+    @Test fun historyBackoffHonorsServerDelayWithTheSameOverflowLimitAsHandshake() {
+        val backoff = HistoryBackoff()
+        assertEquals(75_000L, backoff.failed(75L))
+        assertEquals(300_000L, backoff.failed(300L))
+        val now = Instant.parse("2026-12-04T04:00:00.500Z")
+        assertEquals(76_000L, backoff.failed(parseRetryAfterSeconds("Fri, 04 Dec 2026 04:01:16 GMT", now)))
+
+        val maxSafeSeconds = Long.MAX_VALUE / 1_000L
+        for (seconds in listOf(maxSafeSeconds - 1, maxSafeSeconds, maxSafeSeconds + 1, Long.MAX_VALUE)) {
+            val expected = minOf(seconds, maxSafeSeconds) * 1_000L
+            assertEquals(expected, backoff.failed(seconds))
+            assertEquals(expected, AttemptExit.ServerBackoff(seconds).waitMillis(2_000L))
+        }
     }
 
     @Test fun retryAfterAcceptsDelaySecondsAndHttpDates() {
@@ -199,9 +225,10 @@ class RelayTransportTest {
                 assertEquals(expectedMillis, HistoryBackoff().failed(failure.retryAfterSeconds))
             }
         }
-        check(408, "9223372036854775808", Long.MAX_VALUE, 60_000L)
-        check(503, "9223372036854775808", Long.MAX_VALUE, 60_000L)
-        check(503, "2147483648", 2_147_483_648L, 60_000L)
+        val maxMillis = Long.MAX_VALUE / 1_000L * 1_000L
+        check(408, "9223372036854775808", Long.MAX_VALUE, maxMillis)
+        check(503, "9223372036854775808", Long.MAX_VALUE, maxMillis)
+        check(503, "2147483648", 2_147_483_648L, 2_147_483_648_000L)
         check(503, "5", 5L, 5_000L)
         check(429, "5", 5L, 5_000L)
     }
@@ -261,6 +288,103 @@ class RelayTransportTest {
                 check(requireNotNull(RelayConfig.parse("http://127.0.0.1:${relay.localPort}", "test")))
                 served.get(5, TimeUnit.SECONDS)
             } finally {
+                worker.shutdownNow()
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun liveHistoryWaitsForRetryAfterWhileTheWebSocketKeepsDeliveringFrames() = runBlocking {
+        val store = SnapshotStore()
+        val sync = SyncCoordinator(store, {}, {}, {}, { true })
+        val subscription = requireNotNull(sync.prepareSubscription({ WireProtocol.snapshot(Raw.snapshot(1, 1)) }) {
+            WireProtocol.page(Raw.page(1..1, 1))
+        })
+        sync.frame(WireProtocol.frame(Raw.replay(IntRange.EMPTY, 1)))
+        sync.frame(WireProtocol.frame(Raw.frame("snapshot", 2, 1)))
+
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { relay ->
+            relay.soTimeout = 5_000
+            val worker = Executors.newSingleThreadExecutor()
+            val served = worker.submit {
+                relay.accept().use { stream ->
+                    val upgrade = stream.expectGet("/ws/v1/stream?after_cursor=1&authority_id=A")
+                    val frames = stream.upgradeWebSocket(upgrade.getValue("sec-websocket-key"))
+                    frames.writeWebSocketText(Raw.frame("snapshot_update", 3, 2))
+
+                    val historyPath = "/api/v1/events?after_cursor=1&limit=100&authority_id=A"
+                    relay.accept().use { request ->
+                        request.expectGet(historyPath)
+                        request.getOutputStream().write(
+                            ("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 75\r\n" +
+                                "Connection: close\r\nContent-Length: 0\r\n\r\n").toByteArray(),
+                        )
+                    }
+                    frames.writeWebSocketText(Raw.frame("snapshot_update", 4, 3))
+                    relay.accept().use { request ->
+                        request.expectGet(historyPath)
+                        request.respond(Raw.page(2..3, 3), close = true)
+                    }
+                }
+            }
+            val config = requireNotNull(RelayConfig.parse("http://127.0.0.1:${relay.localPort}", "test"))
+            val messages = Channel<String>(Channel.UNLIMITED)
+            val socket = RelayStreamClient.openStream(config, subscription, object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) { messages.trySend(text) }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { messages.close(t) }
+            })
+            val refreshes = Channel<Unit>(Channel.CONFLATED)
+            val testScope = TestScope()
+            val clock = testScope.testScheduler
+            val requestTimes = mutableListOf<Long>()
+            var failures = 0
+            var failovers = 0
+            val history = testScope.launch {
+                sync.keepLiveHistoryUpdated(refreshes, fetch = { request ->
+                    requestTimes.add(clock.currentTime)
+                    RelayStreamClient.fetchPage(config, request)
+                }, record = { failures++ }, failoverOnIo = {
+                    failovers++
+                    true
+                })
+            }
+
+            suspend fun receiveUpdate() {
+                sync.frame(WireProtocol.frame(withTimeout(5_000L) { messages.receive() }))
+                refreshes.trySend(Unit)
+            }
+
+            // Real loopback I/O runs independently of the delay under test.
+            suspend fun pumpUntil(done: () -> Boolean) = withTimeout(5_000L) {
+                while (!done()) {
+                    clock.runCurrent()
+                    delay(1)
+                }
+            }
+
+            try {
+                receiveUpdate()
+                pumpUntil { failures == 1 }
+                clock.advanceTimeBy(74_999L)
+                clock.runCurrent()
+                receiveUpdate()
+                clock.runCurrent()
+                assertEquals(listOf(0L), requestTimes)
+                assertEquals(3L, store.current.value?.snapshot?.cursorSeq)
+                assertEquals(1L, sync.historyCursor)
+                assertTrue(sync.connected)
+                assertTrue(history.isActive)
+                assertEquals(0, failovers)
+
+                clock.advanceTimeBy(1L)
+                pumpUntil { sync.historyCursor == 3L }
+                served.get(5, TimeUnit.SECONDS)
+                assertEquals(listOf(0L, 75_000L), requestTimes)
+                assertEquals(0, failovers)
+            } finally {
+                history.cancel()
+                clock.runCurrent()
+                socket.cancel()
                 worker.shutdownNow()
             }
         }
