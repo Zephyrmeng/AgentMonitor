@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from itertools import combinations
 
 import pytest
 
@@ -280,3 +281,208 @@ def test_uninstalled_agents_expand_and_collapse_with_zero_layout_or_scrollbar_ji
         win.quit_application()
         win.deleteLater()
         QApplication.processEvents()
+
+
+def _assert_layout_children_fit(widget):
+    def visible_widgets(layout):
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            if item.layout() is not None:
+                yield from visible_widgets(item.layout())
+            child = item.widget()
+            if child is not None and child.isVisible():
+                yield child
+
+    if widget.layout() is None:
+        return
+    children = list(visible_widgets(widget.layout()))
+    for child in children:
+        assert widget.rect().contains(child.geometry()), (child, child.geometry(), widget.rect())
+        _assert_layout_children_fit(child)
+    for first, second in combinations(children, 2):
+        assert not first.geometry().intersects(second.geometry()), (
+            first, first.geometry(), second, second.geometry(),
+        )
+
+
+@pytest.mark.parametrize("widths", [(620,), (840, 620, 840)])
+@pytest.mark.parametrize("extra_points", [0, 3])
+def test_wide_font_agent_and_quota_cards_fit_viewport_and_copy_full_text(app, monkeypatch, extra_points, widths):
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtGui import QFont
+    from desktop_ui import quota_settings_card
+    from desktop_ui._agent_ai_prompt import build_agent_ai_prompt
+
+    original_font = app.font()
+    font = QFont(original_font)
+    font.setStretch(135)
+    font.setPointSizeF(original_font.pointSizeF() + extra_points)
+    clipboard = app.clipboard()
+    original_clipboard = clipboard.text()
+    command = "dsh plugin --profile web add @deepseek-ai/dsh-hooks-claude-code@0.2.2-rc.5"
+    dsh = {
+        "id": "deepseek_harness", "name": "DeepSeek Harness", "status": "error", "installed": True,
+        "can_enable": False, "can_repair": True, "can_disable": True,
+        "detail": "DeepSeek Harness hook bridge '@deepseek-ai/dsh-hooks-claude-code' is not installed. Run: " + command,
+        "config_path": r"C:\Users\alice\.dsh\profiles\web\cordis.patch.yml",
+    }
+    conflict = {
+        "id": "codex", "name": "Codex CLI / Desktop", "status": "error", "installed": True,
+        "can_enable": False, "can_repair": True, "can_disable": True,
+        "detail": "An active manual 'agent_monitor' hook group exists in hooks.json and would duplicate events "
+                  "with 'agent_monitor_desktop'. Remove the manual group before enabling desktop hooks.",
+        "config_path": r"C:\Users\alice\.codex\hooks.json",
+        "last_signal_at": "2026-12-10T08:00:00Z",
+    }
+    disabled = {
+        **conflict, "status": "not_enabled", "detail": "Agent Monitor hooks are disabled.",
+        "can_enable": True, "can_repair": False, "can_disable": False,
+    }
+    feedback = (
+        "⚠ 修复未完成：hooks.json 中已存在手动 agent_monitor 组，启用桌面托管会重复上报，请先移除手动组"
+    )
+    platform_texts = quota_settings_card.agy_platform_texts
+    monkeypatch.setattr(quota_settings_card, "agy_platform_texts", lambda: platform_texts("win32"))
+    app.setFont(font)
+    win = MainWindow()
+    win.tabs.currentChanged.disconnect(win.refresh_page)
+    try:
+        win.resize(widths[0], 720)
+        win.show()
+        win.timer.stop()
+        win.health_timer.stop()
+        quota = win.settings.quota
+        settings = {
+            "online_quota_enabled": True, "online_quota_sources": list(quota.source_switches),
+            "online_quota_interval_s": 300, "claude_statusline_bridge_enabled": True,
+        }
+
+        def assert_card_fits(scroll, card):
+            viewport = scroll.viewport()
+            assert scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            assert scroll.horizontalScrollBar().maximum() == 0
+            assert card.minimumSizeHint().width() <= viewport.width()
+            assert card.width() <= viewport.width()
+            left = card.mapTo(viewport, card.rect().topLeft()).x()
+            assert 0 <= left <= viewport.width() - card.width()
+            _assert_layout_children_fit(card)
+
+        for agent in (conflict, disabled):
+            win.tabs.setCurrentIndex(1)
+            win.agents.render([dsh, agent])
+            dsh_card = win.agents._cards["deepseek_harness"]
+            codex_card = win.agents._cards["codex"]
+            if agent is conflict:
+                codex_card.show_action_feedback(feedback, tone="error", auto_hide=False)
+            else:
+                codex_card.clear_action_feedback()
+            for width in widths:
+                win.resize(width, 720)
+                app.processEvents()
+                assert win.width() == width
+                scroll = win.tabs._stack.widget(1)
+                for card in (dsh_card, codex_card):
+                    assert_card_fits(scroll, card)
+                    assert card.ai_assist_btn.isVisible()
+                    assert card.ai_assist_btn.width() >= card.ai_assist_btn.sizeHint().width()
+                assert len([btn for btn in codex_card.action_buttons.values() if btn.isVisible()]) == (
+                    3 if agent is conflict else 2
+                )
+                if width != 620:
+                    continue
+
+                assert codex_card.meta_line.isVisible()
+                if agent is conflict:
+                    assert codex_card.action_feedback.isVisible()
+                    assert codex_card.action_feedback.text() == feedback
+                    assert codex_card.action_feedback.toolTip() == feedback
+                assert dsh_card.fix_cmd_label.isVisible() and dsh_card.copy_fix_cmd_btn.isVisible()
+                assert dsh_card.open_config_btn.isVisible()
+                assert dsh_card.copy_fix_cmd_btn.width() >= dsh_card.copy_fix_cmd_btn.sizeHint().width()
+                assert dsh_card._fix_cmd == dsh_card.fix_cmd_label.text() == dsh_card.fix_cmd_label.toolTip() == command
+                doc = dsh_card.fix_cmd_label.document()
+                command_viewport = dsh_card.fix_cmd_label.viewport()
+                assert doc.size().height() <= command_viewport.height()
+                assert doc.idealWidth() <= command_viewport.width()
+                dsh_card.copy_fix_cmd_btn.click()
+                assert clipboard.text() == command
+                dsh_card.fix_cmd_label.selectAll()
+                dsh_card.fix_cmd_label.copy()
+                assert clipboard.text() == command
+                for card, payload in ((dsh_card, dsh), (codex_card, agent)):
+                    card.ai_assist_btn.click()
+                    assert clipboard.text() == build_agent_ai_prompt(payload)
+            quota.render({
+                **settings, "has_kimi_quota_key": agent is disabled,
+                "kimi_key_storage": "dpapi_file",
+            })
+            win.tabs.setCurrentIndex(3)
+            for width in widths:
+                win.resize(width, 720)
+                app.processEvents()
+                assert_card_fits(win.tabs._stack.widget(3), quota.card)
+                assert quota.interval_combo.isVisible()
+                assert all(switch.isVisible() for switch in quota.source_switches.values())
+    finally:
+        clipboard.setText(original_clipboard)
+        win.tray.hide()
+        win.hide()
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.setFont(original_font)
+        app.processEvents()
+
+
+def test_agent_card_wraps_controls_in_a_tighter_container_without_reordering_focus(app):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtGui import QFont
+    from desktop_ui._agent_card import AgentCardWidget
+    from desktop_ui.theme import apply_theme
+
+    original_font = app.font()
+    font = QFont(original_font)
+    font.setStretch(135)
+    font.setPointSizeF(original_font.pointSizeF() + 3)
+    app.setFont(font)
+    apply_theme(app, "system")
+    card = AgentCardWidget("deepseek_harness", lambda *_: None)
+    try:
+        token = "@deepseek-ai/dsh-hooks-claude-code@0.2.2-rc.5"
+        card.update_data({
+            "id": "deepseek_harness", "name": "DeepSeek Harness", "status": "error", "installed": True,
+            "can_enable": True, "can_repair": True, "can_disable": True,
+            "detail": f"DeepSeek Harness hook bridge '{token}' is not installed. Run: dsh plugin --profile web add {token}",
+            "config_path": r"C:\Users\alice\.dsh\profiles\web\cordis.patch.yml",
+        })
+        actions = list(card.action_buttons.values())
+        controls = [*actions, card.open_config_btn, card.ai_assist_btn]
+        copy = card.copy_fix_cmd_btn
+        command = card.fix_cmd_label
+        card.resize(760, 600)
+        card.show()
+        app.processEvents()
+        wide_geometry = [widget.geometry() for widget in (command, copy, *controls)]
+
+        card.resize(card.minimumSizeHint().width(), 600)
+        app.processEvents()
+        _assert_layout_children_fit(card)
+        assert copy.y() > command.geometry().bottom()
+        assert actions[-1].y() > actions[0].geometry().bottom()
+        assert card.ai_assist_btn.y() > card.open_config_btn.geometry().bottom()
+        focus_order = []
+        widget = copy.nextInFocusChain()
+        while widget is not copy:
+            if widget in controls:
+                focus_order.append(widget)
+            widget = widget.nextInFocusChain()
+        assert focus_order == controls
+
+        card.resize(760, 600)
+        app.processEvents()
+        assert [widget.geometry() for widget in (command, copy, *controls)] == wide_geometry
+    finally:
+        card.hide()
+        card.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.setFont(original_font)
+        app.processEvents()

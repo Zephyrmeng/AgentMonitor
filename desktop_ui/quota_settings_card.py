@@ -156,7 +156,6 @@ class QuotaSettingsSection:
         interval_row = QHBoxLayout()
         interval_row.setSpacing(12)
         interval_lbl = label("刷新周期（最低 5 分钟）", style="muted")
-        interval_lbl.setWordWrap(False)
         self.interval_combo = SoftGlassComboBox()
         self.interval_combo.setAccessibleName("联网配额刷新周期")
         for text, sec in PRESET_INTERVALS:
@@ -177,12 +176,10 @@ class QuotaSettingsSection:
         kimi_head.setContentsMargins(0, 0, 0, 0)
         kimi_head.setSpacing(8)
         kimi_title = label("Kimi 长效配额 Key（可选）", style="section")
-        kimi_title.setWordWrap(False)
-        kimi_head.addWidget(kimi_title)
-        kimi_head.addStretch()
+        kimi_head.addWidget(kimi_title, stretch=1)
         self.kimi_key_badge = label("可选", style="chip")
         self.kimi_key_badge.setWordWrap(False)
-        kimi_head.addWidget(self.kimi_key_badge)
+        kimi_head.addWidget(self.kimi_key_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
         kimi_box.addLayout(kimi_head)
         self.kimi_desc_label = label(
             "长效 Key 用于读取 Kimi Code 配额。",

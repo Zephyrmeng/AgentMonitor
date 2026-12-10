@@ -7,14 +7,16 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from desktop_ui._agent_ai_prompt import agent_ai_button_label, build_agent_ai_prompt
+from desktop_ui._agent_command import AgentCommandText
 from desktop_ui._agent_error_texts import (
     ACTIONS,
     AGENT_STATES,
     ERROR_DETAILS,
-     extract_actionable_command,
+    extract_actionable_command,
     resolve_agent_guidance,
     translate_agent_error,
 )
+from desktop_ui._flow_layout import FlowLayout
 from desktop_ui.brand_icons import AgentBadgeWidget, resolve_brand
 from desktop_ui.collapsible import ElidedCaptionLabel
 from desktop_ui.controls import AnimatedCopyButton, SoftGlassButton, StatusButton
@@ -87,22 +89,19 @@ class AgentCardWidget(SoftGlassCard):
         title_col.setContentsMargins(0, 0, 0, 0)
         title_col.setSpacing(2)
         title_col.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        name_row = QHBoxLayout()
-        name_row.setContentsMargins(0, 0, 0, 0)
-        name_row.setSpacing(6)
+        name_row = FlowLayout(6)
         self.name_label = label("", style="section")
         self.name_label.setWordWrap(False)
         self.name_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.form_chip = label("", style="chip")
         self.form_chip.setWordWrap(False)
         self.form_chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        name_row.addWidget(self.name_label, alignment=Qt.AlignmentFlag.AlignVCenter)
-        name_row.addWidget(self.form_chip, alignment=Qt.AlignmentFlag.AlignVCenter)
-        name_row.addStretch()
+        name_row.addWidget(self.name_label)
+        name_row.addWidget(self.form_chip)
         title_col.addLayout(name_row)
 
-        self.meta_line = label("", style="caption", mono=True)
-        self.meta_line.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.meta_line = ElidedCaptionLabel()
+        self.meta_line.setProperty("mono", True)
         self.meta_line.hide()
         title_col.addWidget(self.meta_line)
         head.addLayout(title_col, stretch=1)
@@ -126,23 +125,19 @@ class AgentCardWidget(SoftGlassCard):
         self._fix_cmd = ""
         self.fix_cmd_wrap = QFrame()
         self.fix_cmd_wrap.setProperty("tile", True)
-        cmd_row = QHBoxLayout(self.fix_cmd_wrap)
+        cmd_row = FlowLayout(8, self.fix_cmd_wrap)
         cmd_row.setContentsMargins(10, 6, 10, 6)
-        cmd_row.setSpacing(8)
-        self.fix_cmd_label = label("", style="caption", mono=True)
-        self.fix_cmd_label.setWordWrap(True)
-        self.fix_cmd_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.fix_cmd_label = AgentCommandText()
         self.copy_fix_cmd_btn = AnimatedCopyButton(
             "复制命令", "✓ 已复制",
             lambda: QApplication.clipboard().setText(self._fix_cmd) if self._fix_cmd else None,
         )
-        cmd_row.addWidget(self.fix_cmd_label, stretch=1)
-        cmd_row.addWidget(self.copy_fix_cmd_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        cmd_row.addWidget(self.fix_cmd_label)
+        cmd_row.addWidget(self.copy_fix_cmd_btn)
         self.fix_cmd_wrap.hide()
         body.addWidget(self.fix_cmd_wrap)
 
-        actions_row = QHBoxLayout()
-        actions_row.setSpacing(6)
+        actions_row = FlowLayout(6)
         self.action_buttons: dict[str, StatusButton] = {}
         for text, operation, _ in ACTIONS:
             btn = StatusButton(text)
@@ -150,18 +145,13 @@ class AgentCardWidget(SoftGlassCard):
             self.action_buttons[operation] = btn
             actions_row.addWidget(btn)
         self.action_feedback = ElidedCaptionLabel()
+        self.action_feedback.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.action_feedback.hide()
-        self._action_spacer = QWidget()
-        self._action_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        actions_row.addWidget(self.action_feedback, stretch=1, alignment=Qt.AlignmentFlag.AlignVCenter)
-        actions_row.addWidget(self._action_spacer, stretch=1)
+        actions_row.addWidget(self.action_feedback)
         body.addLayout(actions_row)
 
-        # Dedicated secondary row keeps 620px narrow viewports 100% overflow-free
         self.aux_wrap = QWidget()
-        aux_row = QHBoxLayout(self.aux_wrap)
-        aux_row.setContentsMargins(0, 0, 0, 0)
-        aux_row.setSpacing(8)
+        aux_row = FlowLayout(8, self.aux_wrap)
         self._err_config_path = ""
         self.open_config_btn = SoftGlassButton("打开配置文件")
         self.open_config_btn.setStyleSheet("padding: 5px 10px;")
@@ -171,7 +161,6 @@ class AgentCardWidget(SoftGlassCard):
         self.ai_assist_btn.hide()
         aux_row.addWidget(self.open_config_btn)
         aux_row.addWidget(self.ai_assist_btn)
-        aux_row.addStretch()
         self.aux_wrap.hide()
         body.addWidget(self.aux_wrap)
         box.addLayout(body)
@@ -204,7 +193,6 @@ class AgentCardWidget(SoftGlassCard):
         self.action_feedback.setText(text)
         has_text = bool(text)
         self.action_feedback.setVisible(has_text)
-        self._action_spacer.setVisible(not has_text)
         if has_text and auto_hide:
             self._feedback_timer.start()
 
@@ -212,7 +200,6 @@ class AgentCardWidget(SoftGlassCard):
         self._feedback_timer.stop()
         self.action_feedback.setText("")
         self.action_feedback.hide()
-        self._action_spacer.show()
 
     def latch_action_error(self, detail: object, config_path: object = None) -> None:
         self._latched_error = (str(detail or ""), str(config_path or "")) if detail else None
