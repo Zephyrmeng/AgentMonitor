@@ -227,3 +227,33 @@ def test_conflicting_bytes_and_full_queue_preserve_wait_and_session():
         assert host.db.execute("SELECT * FROM hook_sessions").fetchall() == sessions
         assert _queued_row(host, event) == queued
         assert _queued_row(host, resolution) is None
+
+
+def test_upgrade_from_existing_history_table_preserves_late_hints_and_direct_ack_protection(tmp_path):
+    # Case 1: plain enqueue(ev) with no wait/session metadata keeps wait_applied=0 after upgrade.
+    p1 = tmp_path / "late-hints.sqlite"
+    identity = Redactor().independent("claude_code", "upgrade-late", None)
+    with Outbox(":memory:") as source:
+        ev = source.observe_hook(identity, "reply.requested", turn="A")
+    with Outbox(p1) as old:
+        assert old.enqueue(ev)
+        old.db.execute("ALTER TABLE queue DROP COLUMN wait_applied")
+    with Outbox(p1) as upgraded:
+        assert upgraded.enqueue(ev, hook_wait_hints=UNKEYED)
+        assert _wait(upgraded, ev) == "awaiting_reply"
+        assert _in_history(upgraded, ev)
+
+    # Case 2: 0809dd8 direct approval+resolution had hook_wait_events table present but empty.
+    p2 = tmp_path / "direct-ack.sqlite"
+    ident2 = Redactor().independent("kimi_code", "upgrade-direct", None)
+    with Outbox(p2) as old:
+        opened = old.observe_hook(ident2, "approval.requested", turn="A", wait_context=UNKEYED)
+        settled = old.observe_hook(ident2, "approval.resolved", turn="A", wait_context=UNKEYED)
+        assert _wait(old, opened) is None
+        old.db.execute("DELETE FROM hook_wait_events")
+        old.db.execute("ALTER TABLE queue DROP COLUMN wait_applied")
+    with Outbox(p2) as upgraded:
+        assert _in_history(upgraded, opened) and _in_history(upgraded, settled)
+        upgraded.acknowledge_many([opened["event_id"], settled["event_id"]])
+        assert upgraded.enqueue(opened, hook_wait_hints=UNKEYED)
+        assert _wait(upgraded, opened) is None

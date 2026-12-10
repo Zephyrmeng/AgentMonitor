@@ -150,21 +150,32 @@ def init_schema(db):
     ).fetchone())
     for statement in SCHEMA:
         db.execute(statement)
-    if not any(row[1] == "wait_applied" for row in db.execute("PRAGMA table_info(queue)")):
+    had_wait_applied = any(row[1] == "wait_applied" for row in db.execute("PRAGMA table_info(queue)"))
+    if not had_wait_applied:
         db.execute("ALTER TABLE queue ADD COLUMN wait_applied INTEGER NOT NULL DEFAULT 0")
-        # Old rows lack wait metadata. Treat queued requests and all kinds that settle them as applied.
+        # Mark only queued rows that already belong to tracked hook wait/session state so plain
+        # enqueue(ev) rows without wait metadata can still accept first-time hints after upgrade.
         kinds = (*_WAIT_TO_RESOLUTION, *_RESOLUTION_TO_WAIT, *_RUN_TERMINALS, *_TURN_TERMINALS)
         placeholders = ",".join("?" for _ in kinds)
-        db.execute("UPDATE queue SET wait_applied=1 WHERE "
-                   f"CASE WHEN json_valid(body) THEN json_extract(body,'$.event_type') END IN ({placeholders})", kinds)
-    if not had_wait_events:
+        db.execute(
+            "UPDATE queue SET wait_applied=1 WHERE "
+            f"CASE WHEN json_valid(body) THEN json_extract(body,'$.event_type') END IN ({placeholders}) "
+            "AND (id IN (SELECT event_id FROM hook_wait_events) "
+            "OR CASE WHEN json_valid(body) THEN json_extract(body,'$.payload.run_id') END IN ("
+            "SELECT run FROM hook_sessions UNION SELECT run FROM hook_waits))",
+            kinds,
+        )
+    if not had_wait_events or not had_wait_applied:
         backfill_wait_events(db)
 
 
 def backfill_wait_events(db):
     """Populate replay history from queued wait/resolution envelopes on schema upgrade."""
     eligible = (*_WAIT_TO_RESOLUTION, *_RESOLUTION_TO_WAIT)
-    rows = db.execute("SELECT id, body FROM queue ORDER BY position DESC LIMIT ?", (_HISTORY_LIMIT * 4,)).fetchall()
+    rows = db.execute(
+        "SELECT id, body FROM queue WHERE wait_applied=1 ORDER BY position DESC LIMIT ?",
+        (_HISTORY_LIMIT * 4,),
+    ).fetchall()
     seen, base = [], time_ns()
     for idx, (event_id, raw) in enumerate(rows):
         try:
@@ -177,6 +188,8 @@ def backfill_wait_events(db):
                 break
     if seen:
         db.executemany("INSERT OR IGNORE INTO hook_wait_events(event_id,seen_at) VALUES(?,?)", seen)
+        db.execute("DELETE FROM hook_wait_events WHERE event_id IN (SELECT event_id FROM hook_wait_events "
+                   "ORDER BY seen_at DESC, event_id DESC LIMIT -1 OFFSET ?)", (_HISTORY_LIMIT,))
 
 
 def apply_queued_wait(db, event, context):
