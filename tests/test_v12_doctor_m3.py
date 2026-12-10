@@ -8,6 +8,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import sqlite3
@@ -17,6 +18,7 @@ import sys
 import types
 from uuid import uuid4
 
+import pytest
 import uvicorn
 
 from collector.outbox import Outbox, profile_outbox_path
@@ -149,8 +151,28 @@ def _assert_no_private_leak(text: str, tmp_path: Path) -> None:
     assert "/var/folders/" not in text
     assert "pytest-of-" not in text
     if len(real_user) >= 3 and real_user.lower() not in ("root", "user", "test", "runner"):
-        assert f"/{real_user}" not in text
-        assert f"\\{real_user}" not in text
+        component = rf"""[/\\]{re.escape(real_user)}(?=[/\\\s"'`\)\]}},:;>]|$)"""
+        assert re.search(component, text) is None
+
+
+def test_no_private_leak_allows_public_agent_monitor_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(getpass, "getuser", lambda: "agent")
+    _assert_no_private_leak("<HOME>/.gemini/config/plugins/agent-monitor/hooks.json", tmp_path)
+
+
+@pytest.mark.parametrize("leak", [
+    "/Users/agent/.claude/settings.json",
+    "/home/agent/.codex/hooks.json",
+    r"C:\Users\agent\AppData\Local\AgentMonitor",
+    "/tmp/pytest-of-agent/case/file.json",
+    ".../agent",
+    'path=".../agent"',
+    "path .../agent, config missing",
+])
+def test_no_private_leak_rejects_agent_as_path_component(tmp_path, monkeypatch, leak):
+    monkeypatch.setattr(getpass, "getuser", lambda: "agent")
+    with pytest.raises(AssertionError):
+        _assert_no_private_leak(leak, tmp_path)
 
 
 def test_redactor_scrubs_all_credentials_and_paths(tmp_path: Path) -> None:

@@ -1,5 +1,7 @@
 """TLS loopback Relay, Collector and simulated viewer used by the P0 end-to-end scenarios."""
-from contextlib import ExitStack, contextmanager
+import asyncio
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 import json
 import os
@@ -16,10 +18,12 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import httpx
-from websockets.sync.client import connect
+from websockets.asyncio.client import connect
+from websockets.exceptions import WebSocketException
 
 from collector.outbox import Outbox, now_utc
 from collector.sender import Sender, http_transport
+from desktop_runtime._diag_redactor import redact_diagnostic_text
 from relay import create_app
 from shared.protocol import merge_remote_snapshot
 
@@ -66,6 +70,67 @@ def authorization(value):
     return {"Authorization": "Bearer " + value}
 
 
+class _SyncAsyncWs:
+    """Keep handshake, reads, and close on one asyncio thread."""
+
+    def __init__(self, url, *, tls, headers):
+        self.url, self.tls, self.headers = url, tls, headers
+        self._ready = Future()
+
+    async def _session(self):
+        try:
+            async with connect(self.url, ssl=self.tls, additional_headers=self.headers, proxy=None,
+                               open_timeout=10, close_timeout=2) as connection:
+                close_requested = asyncio.Event()
+                self._ready.set_result((asyncio.get_running_loop(), close_requested, connection))
+                await close_requested.wait()
+        except BaseException as exc:
+            if not self._ready.done():
+                self._ready.set_exception(exc)
+            raise
+
+    @staticmethod
+    def _request_close(ready):
+        if ready.exception() is None:
+            loop, close_requested, _ = ready.result()
+            loop.call_soon_threadsafe(close_requested.set)
+
+    def __enter__(self):
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="p0-websocket")
+        try:
+            self._finished = self._worker.submit(lambda: asyncio.run(self._session()))
+            self._loop, _, self._connection = self._ready.result()
+        except BaseException:
+            # An interrupted caller may leave a handshake in flight.
+            self._ready.add_done_callback(self._request_close)
+            self._worker.shutdown()
+            raise
+        return self
+
+    async def _recv(self, timeout):
+        receive = asyncio.create_task(self._connection.recv())
+        try:
+            done, _ = await asyncio.wait((receive,), timeout=timeout)
+            if not done:
+                raise TimeoutError
+            return receive.result()
+        finally:
+            if not receive.done():
+                receive.cancel()
+                with suppress(asyncio.CancelledError):
+                    await receive
+
+    def recv(self, timeout=None):
+        return asyncio.run_coroutine_threadsafe(self._recv(timeout), self._loop).result()
+
+    def __exit__(self, *_):
+        try:
+            self._request_close(self._ready)
+            self._finished.result()
+        finally:
+            self._worker.shutdown()
+
+
 class Lab:
     def __init__(self, folder, cert, key, stale, outbox):
         self.folder, self.cert, self.key, self.stale = folder, cert, key, stale
@@ -73,11 +138,20 @@ class Lab:
         self.writer, self.viewer = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self.viewer_headers = {**authorization(self.viewer), "X-Agent-Monitor-Features": "display_titles"}
         self.tls = ssl.create_default_context(cafile=str(cert))
-        self.port, self.process = 0, None
+        self.port, self.process, self.url = 0, None, None
+        self.log_path = folder / "uvicorn.log"
         self.post_started = {}
         self.defer_seconds = 5.0
 
     def start(self):
+        try:
+            self._start_relay()
+        except Exception as exc:
+            diagnostics = self._diagnostics()
+            self.stop()
+            raise RuntimeError(f"relay startup failed ({type(exc).__name__}), {diagnostics}") from None
+
+    def _start_relay(self):
         # Inherit the bound socket to avoid a race with another concurrent test.
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -86,11 +160,13 @@ class Lab:
             self.url = f"https://127.0.0.1:{self.port}"
             env = {**os.environ, "P0_WRITER": self.writer, "P0_READER": self.viewer,
                    "P0_DEFER": str(self.defer_seconds), "P0_DB": str(self.folder / "relay.sqlite"), "P0_STALE": str(self.stale)}
-            self.process = subprocess.Popen(
-                [sys.executable, "-B", "-m", "uvicorn", "scripts.run_p0_e2e:relay_factory",
-                 "--factory", "--fd", str(listener.fileno()), "--ssl-certfile", self.cert,
-                 "--ssl-keyfile", self.key, "--no-access-log", "--log-level", "warning"],
-                cwd=ROOT, pass_fds=(listener.fileno(),), env=env, stdin=subprocess.DEVNULL)
+            with self.log_path.open("wb") as log:
+                self.process = subprocess.Popen(
+                    [sys.executable, "-B", "-m", "uvicorn", "scripts.run_p0_e2e:relay_factory",
+                     "--factory", "--fd", str(listener.fileno()), "--ssl-certfile", self.cert,
+                     "--ssl-keyfile", self.key, "--no-access-log", "--log-level", "info"],
+                    cwd=ROOT, pass_fds=(listener.fileno(),), env=env, stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT)
         with httpx.Client(verify=self.tls, trust_env=False, timeout=0.5) as probe:
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and self.process.poll() is None:
@@ -100,7 +176,33 @@ class Lab:
                 except httpx.TransportError:
                     pass
                 time.sleep(0.025)
-        raise RuntimeError("relay startup failed")
+        raise RuntimeError("relay did not become ready")
+
+    def _diagnostics(self):
+        process = self.process.poll() if self.process is not None else "not started"
+        health = "unavailable"
+        if self.url is not None:
+            try:
+                with httpx.Client(verify=self.tls, trust_env=False, timeout=0.5) as probe:
+                    health = f"HTTP {probe.get(self.url + '/healthz').status_code}"
+            except httpx.TransportError:
+                pass
+        try:
+            with self.log_path.open("rb") as log:
+                size = log.seek(0, os.SEEK_END)
+                log.seek(max(0, size - 8192))
+                if log.tell():
+                    log.readline()  # Discard a potentially partial credential.
+                tail = log.read(8192).rpartition(b"\n")[0].decode("utf-8", errors="replace")
+        except OSError:
+            tail = ""
+        for secret in (self.viewer, self.writer, CANARY):
+            tail = tail.replace(secret, "[REDACTED]")
+        tail = redact_diagnostic_text(tail, extra_paths=(self.folder, ROOT))
+        tail = re.sub(r"\bBearer[ \t]+\S+", "[REDACTED]", tail, flags=re.I)
+        lines = [line.strip()[:160] for line in tail.splitlines()
+                 if line.strip() and "authorization" not in line.casefold()]
+        return f"relay poll={process}, /healthz={health}, uvicorn tail=" + (" | ".join(lines[-5:]) or "(empty)")
 
     def stop(self):
         if self.process is not None:
@@ -135,12 +237,21 @@ class Lab:
         check_clean(data, (self.viewer, self.writer))
         return data
 
+    @contextmanager
     def ws(self, cursor=None, authority_id=None):
         params = {"after_cursor": cursor, "authority_id": authority_id}
         encoded = urlencode({k: v for k, v in params.items() if v is not None})
         query = "?" + encoded if encoded else ""
-        return connect(f"wss://127.0.0.1:{self.port}/ws/v1/stream{query}", ssl=self.tls,
-                       additional_headers=self.viewer_headers, proxy=None, close_timeout=2)
+        connection = _SyncAsyncWs(f"wss://127.0.0.1:{self.port}/ws/v1/stream{query}",
+                                  tls=self.tls, headers=self.viewer_headers)
+        with ExitStack() as stack:
+            try:
+                ws = stack.enter_context(connection)
+            except (OSError, WebSocketException) as exc:
+                raise RuntimeError(
+                    f"WebSocket connection failed ({type(exc).__name__}), {self._diagnostics()}"
+                ) from None
+            yield ws
 
 
 class Phone:
