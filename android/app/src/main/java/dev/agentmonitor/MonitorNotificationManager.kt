@@ -389,7 +389,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         val channel = alertChannel(event.eventType, turnEndedLevel, taskCompletedLevel) ?: return false
         if (system.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val text = criticalAlertText(event, snapshot)
-        val tag = if (sourceScope != null) "$sourceScope:${event.eventId}" else event.eventId
+        val tag = formatAlertNotificationTag(sourceScope, event.eventId)
         val extras = Bundle().apply {
             event.payload.runId?.let { putString(EXTRA_ALERT_RUN_ID, it) }
             putString(EXTRA_ALERT_EVENT_TYPE, event.eventType.wireName)

@@ -63,9 +63,25 @@ internal fun buildForegroundNoticeNotification(
     .setShowWhen(false)
     .build()
 
+internal fun formatAlertNotificationTag(sourceScope: String?, eventId: String): String =
+    if (sourceScope != null) "s${sourceScope.length}:$sourceScope:$eventId" else eventId
+
+internal fun parseScopedAlertTag(tag: String?): String? {
+    if (tag == null || !tag.startsWith('s')) return null
+    val lengthEnd = tag.indexOf(':', startIndex = 1)
+    if (lengthEnd <= 1) return null
+    val lengthText = tag.substring(1, lengthEnd)
+    if (lengthText.any { it !in '0'..'9' }) return null
+    val scopeLength = lengthText.toIntOrNull() ?: return null
+    val scopeStart = lengthEnd + 1
+    if (scopeLength >= tag.length - scopeStart) return null
+    val scopeEnd = scopeStart + scopeLength
+    if (tag[scopeEnd] != ':') return null
+    return tag.substring(scopeStart, scopeEnd)
+}
+
 internal fun matchesAlertNotificationScope(extraScope: String?, tag: String?, targetScope: String?): Boolean =
-    if (extraScope != null || targetScope == null) extraScope == targetScope
-    else tag?.startsWith("$targetScope:") == true
+    (extraScope ?: parseScopedAlertTag(tag)) == targetScope
 
 internal fun isFailureAlertNotification(eventType: String?): Boolean =
     eventType == null || eventType in failureAlertWireNames
