@@ -9,8 +9,15 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    name: Verify Full CI Gate
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build-android:
     name: Build Signed Android Release APK
+    needs: verify
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -125,6 +132,7 @@ jobs:
 
   build-macos:
     name: Build macOS Apple Silicon DMG
+    needs: verify
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -156,9 +164,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ".[desktop,desktop-build,dev]"
 
+      - name: Install workflow test dependency in temporary directory
+        run: python -m pip install --target "$RUNNER_TEMP/workflow-test-deps" "PyYAML>=6,<7"
+
       - name: Run full Python test suite
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: ${{ runner.temp }}/workflow-test-deps
         run: python -m pytest tests/ -q -rs
 
       - name: Build and sign macOS app bundle and DMG
@@ -182,6 +194,7 @@ jobs:
 
   build-windows:
     name: Build Windows x64 Installer & Portable ZIP
+    needs: verify
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -254,7 +267,7 @@ jobs:
   publish-release:
     name: Publish Unified GitHub Release
     runs-on: ubuntu-24.04
-    needs: [build-android, build-macos, build-windows]
+    needs: [verify, build-android, build-macos, build-windows]
     permissions:
       contents: write
     steps:

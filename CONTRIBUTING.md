@@ -13,12 +13,22 @@ Thank you for your interest in contributing to Agent Monitor.
 
 ## Local Development Setup
 
-### Python (Protocol, Relay, Collector)
+### Python (Full Test Suite)
+
+PyYAML is used by the workflow validation tests.
 
 ```bash
 python3.12 -m venv .venv
+.venv/bin/pip install -e ".[relay,desktop,dev]"
+.venv/bin/pip install "PyYAML>=6,<7"
+QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/ -q
+.venv/bin/python scripts/android_test_harness.py --self-check
+```
+
+For relay and protocol development, use the lightweight extras in a fresh virtual environment.
+
+```bash
 .venv/bin/pip install -e ".[relay,dev]"
-.venv/bin/pytest tests/ -q
 .venv/bin/python scripts/android_test_harness.py --self-check
 ```
 
@@ -32,7 +42,7 @@ Requires **JDK 21** and Android SDK **`platforms;android-37.2`** + **`build-tool
 
 ## Pull Request Checklist
 
-1. Run Python tests (`pytest tests/ -q`) and `scripts/android_test_harness.py --self-check`.
+1. Run Python tests (`QT_QPA_PLATFORM=offscreen pytest tests/ -q`) and `scripts/android_test_harness.py --self-check`.
 2. Run Android JVM tests and build (`:app:testDebugUnitTest --rerun :app:assembleDebug`).
 3. Run the export hygiene check: `python3 scripts/check_public_export.py`.
 4. Clearly distinguish verification scope in your PR description (unit tests / loopback simulation / emulator / physical device).
