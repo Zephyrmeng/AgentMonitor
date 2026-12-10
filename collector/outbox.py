@@ -60,7 +60,8 @@ class Outbox:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS queue (
                 position INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
-                evictable INTEGER NOT NULL, body TEXT NOT NULL, validated_v1 INTEGER NOT NULL DEFAULT 0);
+                evictable INTEGER NOT NULL, body TEXT NOT NULL, validated_v1 INTEGER NOT NULL DEFAULT 0,
+                wait_applied INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS eviction_order ON queue(evictable, position);
             CREATE INDEX IF NOT EXISTS heartbeat_eviction_order ON queue(position)
                 WHERE evictable=1 AND
@@ -78,7 +79,8 @@ class Outbox:
             INSERT OR IGNORE INTO retry VALUES(1,0,0);
         """)
 
-        _hook_waits.init_schema(self.db)
+        with self.transaction():
+            _hook_waits.init_schema(self.db)
         self.db.executescript(OUTBOX_IDENTITY_SCHEMA)
         migrate_legacy_attempts(self)
 
@@ -187,7 +189,7 @@ class Outbox:
         if not self._insert(event, body):
             return False
         if hook_wait_hints is not None:
-            _hook_waits.apply_imported_wait(self.db, event, hook_wait_hints)
+            _hook_waits.apply_queued_wait(self.db, event, hook_wait_hints)
         return True
 
     def import_identity(self, run_id):

@@ -9,17 +9,16 @@ from uuid import uuid4
 
 from collector.redactor import alias
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS hook_waits (
-    run TEXT NOT NULL, turn TEXT NOT NULL, kind TEXT NOT NULL,
-    request TEXT NOT NULL, keys TEXT NOT NULL, tool TEXT, resolved INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (run, turn, kind, request)
-);
-CREATE INDEX IF NOT EXISTS hook_waits_pending ON hook_waits(run,kind) WHERE resolved=0;
-CREATE INDEX IF NOT EXISTS hook_waits_history ON hook_waits(resolved) WHERE resolved > 0;
-CREATE TABLE IF NOT EXISTS hook_wait_events (event_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS hook_wait_events_age ON hook_wait_events(seen_at);
-"""
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS hook_waits (
+        run TEXT NOT NULL, turn TEXT NOT NULL, kind TEXT NOT NULL,
+        request TEXT NOT NULL, keys TEXT NOT NULL, tool TEXT, resolved INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (run, turn, kind, request))""",
+    "CREATE INDEX IF NOT EXISTS hook_waits_pending ON hook_waits(run,kind) WHERE resolved=0",
+    "CREATE INDEX IF NOT EXISTS hook_waits_history ON hook_waits(resolved) WHERE resolved > 0",
+    "CREATE TABLE IF NOT EXISTS hook_wait_events (event_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS hook_wait_events_age ON hook_wait_events(seen_at)",
+)
 _HISTORY_LIMIT = 1024
 TRACKED_SOURCES = frozenset({
     "claude_code", "codex_cli", "codex_desktop", "workbuddy", "codebuddy", "deepseek_harness", "kimi_code",
@@ -145,10 +144,19 @@ def _prune_history(db):
 
 
 def init_schema(db):
+    """Migrate the queue marker and replay history in the same writer transaction."""
     had_wait_events = bool(db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_wait_events'",
     ).fetchone())
-    db.executescript(SCHEMA)
+    for statement in SCHEMA:
+        db.execute(statement)
+    if not any(row[1] == "wait_applied" for row in db.execute("PRAGMA table_info(queue)")):
+        db.execute("ALTER TABLE queue ADD COLUMN wait_applied INTEGER NOT NULL DEFAULT 0")
+        # Old rows lack wait metadata. Treat queued requests and all kinds that settle them as applied.
+        kinds = (*_WAIT_TO_RESOLUTION, *_RESOLUTION_TO_WAIT, *_RUN_TERMINALS, *_TURN_TERMINALS)
+        placeholders = ",".join("?" for _ in kinds)
+        db.execute("UPDATE queue SET wait_applied=1 WHERE "
+                   f"CASE WHEN json_valid(body) THEN json_extract(body,'$.event_type') END IN ({placeholders})", kinds)
     if not had_wait_events:
         backfill_wait_events(db)
 
@@ -171,7 +179,16 @@ def backfill_wait_events(db):
         db.executemany("INSERT OR IGNORE INTO hook_wait_events(event_id,seen_at) VALUES(?,?)", seen)
 
 
+def apply_queued_wait(db, event, context):
+    key = (event["event_id"],)
+    row = db.execute("SELECT wait_applied FROM queue WHERE id=?", key).fetchone()
+    if row is not None and not row[0]:
+        db.execute("UPDATE queue SET wait_applied=1 WHERE id=?", key)
+        apply_imported_wait(db, event, context)
+
+
 def apply_imported_wait(db, event, context):
+    # After ACK removes the queue row, request/resolution replay protection is bounded to _HISTORY_LIMIT.
     kind = event["event_type"]
     if kind in _WAIT_TO_RESOLUTION or kind in _RESOLUTION_TO_WAIT:
         inserted = db.execute("INSERT OR IGNORE INTO hook_wait_events(event_id,seen_at) VALUES(?,?)",
@@ -266,7 +283,7 @@ def persist_hook_events(queue, event, context, previous_state):
     if not settlements:
         if not queue._insert(event):
             return None
-        update_wait(queue.db, event, context)
+        apply_queued_wait(queue.db, event, context)
         return event
     queue.db.execute("SAVEPOINT hook_settlement")
     for kind, turn, key in settlements:
@@ -275,12 +292,12 @@ def persist_hook_events(queue, event, context, previous_state):
         extra["observed_at"] = event["observed_at"]
         if not queue._insert(extra):
             break
-        update_wait(queue.db, extra, context)
+        apply_queued_wait(queue.db, extra, context)
     else:
         queue.seq += 1
         event["seq"] = queue.seq
         if queue._insert(event):
-            update_wait(queue.db, event, context)
+            apply_queued_wait(queue.db, event, context)
             queue.db.execute("RELEASE hook_settlement")
             return event
         if event["event_type"] in ("tool.started", "tool.finished", "tool.failed"):

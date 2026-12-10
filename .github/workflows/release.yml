@@ -242,16 +242,27 @@ jobs:
       - name: Build Windows onedir, portable ZIP, and Inno Setup installer
         run: python packaging/windows/build_windows.py --require-installer
 
-      - name: Smoke test isolated Windows onedir
-        run: python packaging/smoke_package.py windows dist/AgentMonitor
-
-      - name: Smoke test Windows installer upgrade
-        shell: pwsh
+      - name: Smoke test isolated onedir and installer upgrade without Python on PATH
+        shell: python
         run: |
-          $setup = Get-ChildItem -Path dist -Filter "AgentMonitor-*-windows-x64-setup.exe" | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $setup) { throw "Setup installer not found in dist/" }
-          python packaging/smoke_package.py windows dist/AgentMonitor --installer "$setup"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          from pathlib import Path
+          import runpy
+          import subprocess
+          import sys
+
+          version = runpy.run_path("packaging/build_common.py")["VERSION"]
+          dist = Path("dist")
+          expected_name = f"AgentMonitor-{version}-windows-x64-setup.exe"
+          installers = sorted(dist.glob("AgentMonitor-*-windows-x64-setup.exe"))
+          if len(installers) != 1:
+              raise SystemExit(f"Expected exactly one Windows installer in {dist}, found {len(installers)}: {installers}")
+          installer = installers[0]
+          if installer.name != expected_name or not installer.is_file():
+              raise SystemExit(f"Expected installer file {expected_name}, found {installer.name}")
+
+          smoke = [sys.executable, "packaging/smoke_package.py", "windows", str(dist / "AgentMonitor")]
+          subprocess.run(smoke, check=True)
+          subprocess.run([*smoke, "--installer", str(installer)], check=True)
 
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4

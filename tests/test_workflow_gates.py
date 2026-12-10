@@ -144,10 +144,11 @@ def test_required_rejects_missing_jobs(run_required, jobs):
         pytest.param(("9.8.6",), "Expected installer file AgentMonitor-9.8.7", id="wrong-version"),
     ],
 )
-def test_windows_installer_selection(workflows, tmp_path, versions, error):
+@pytest.mark.parametrize(("workflow", "job"), [("ci", "windows-desktop"), ("release", "build-windows")])
+def test_windows_installer_selection(workflows, tmp_path, versions, error, workflow, job):
     step = next(
         step
-        for step in workflows["ci"]["jobs"]["windows-desktop"]["steps"]
+        for step in workflows[workflow]["jobs"][job]["steps"]
         if step.get("name") == "Smoke test isolated onedir and installer upgrade without Python on PATH"
     )
     assert step["shell"] == "python"
@@ -177,3 +178,7 @@ def test_windows_installer_selection(workflows, tmp_path, versions, error):
             onedir,
             [*onedir, "--installer", installer],
         ]
+
+
+def test_release_has_no_first_match_installer_lookup():
+    assert "select-object -first 1" not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8").lower()
