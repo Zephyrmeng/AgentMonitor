@@ -360,8 +360,9 @@ internal class MonitorNotificationManager(private val context: Context) {
 
     fun cancelRunAlert(runId: String, sourceScope: String?) {
         if (runId.isBlank()) return
-        alertTracker.removeRun(runId, sourceScope).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
-        cancelActiveAlertNotifications(system, ALERT_ID, sourceScope, notifications::cancel) {
+        val alertId = alertNotificationId(sourceScope)
+        alertTracker.removeRun(runId, sourceScope).forEach { tag -> notifications.cancel(tag, alertId) }
+        cancelActiveAlertNotifications(system, alertId, ALERT_ID, sourceScope, notifications::cancel) {
             it.extras?.getString(EXTRA_ALERT_RUN_ID) == runId
         }
     }
@@ -369,8 +370,9 @@ internal class MonitorNotificationManager(private val context: Context) {
     fun cancelAllFailureAlerts(runIds: Collection<String>, sourceScope: String?) {
         val targets = runIds.filterTo(hashSetOf()) { it.isNotBlank() }
         if (targets.isEmpty()) return
-        alertTracker.removeFailureAlerts(targets, sourceScope).forEach { tag -> notifications.cancel(tag, ALERT_ID) }
-        cancelActiveAlertNotifications(system, ALERT_ID, sourceScope, notifications::cancel) {
+        val alertId = alertNotificationId(sourceScope)
+        alertTracker.removeFailureAlerts(targets, sourceScope).forEach { tag -> notifications.cancel(tag, alertId) }
+        cancelActiveAlertNotifications(system, alertId, ALERT_ID, sourceScope, notifications::cancel) {
             val extras = it.extras
             extras?.getString(EXTRA_ALERT_RUN_ID) in targets &&
                 isFailureAlertNotification(extras?.getString(EXTRA_ALERT_EVENT_TYPE))
@@ -389,6 +391,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         val channel = alertChannel(event.eventType, turnEndedLevel, taskCompletedLevel) ?: return false
         if (system.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val text = criticalAlertText(event, snapshot)
+        val notificationId = alertNotificationId(sourceScope)
         val tag = formatAlertNotificationTag(sourceScope, event.eventId)
         val extras = Bundle().apply {
             event.payload.runId?.let { putString(EXTRA_ALERT_RUN_ID, it) }
@@ -402,10 +405,10 @@ internal class MonitorNotificationManager(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .addExtras(extras)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(openRoute(MonitorRoute.forAlert(event.eventType, event.payload.runId, sourceScope), ALERT_ID, tag))
+            .setContentIntent(openRoute(MonitorRoute.forAlert(event.eventType, event.payload.runId, sourceScope), notificationId, tag))
             .setAutoCancel(true)
             .build()
-        val posted = publish(ALERT_ID, notification, tag)
+        val posted = publish(notificationId, notification, tag)
         if (posted) alertTracker.record(event.payload.runId, tag, event.eventType, sourceScope)
         return posted
     }
@@ -444,8 +447,12 @@ internal class MonitorNotificationManager(private val context: Context) {
         private const val STATUS_TAP_OVERRIDE_ID = 104
         private const val SAMPLE_TAP_OVERRIDE_ID = 105
         private const val QUOTA_LOW_ALERT_ID = 106
+        private const val SCOPED_ALERT_ID = 107
         private const val LEGACY_STATUS_CHANNEL = "monitor_status"
         private const val STATUS_CHANNEL = "monitor_status_live"
         private const val FOREGROUND_NOTICE_CHANNEL = "monitor_foreground_notice"
+
+        internal fun alertNotificationId(sourceScope: String?): Int =
+            if (sourceScope != null) SCOPED_ALERT_ID else ALERT_ID
     }
 }
