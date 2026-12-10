@@ -7,8 +7,8 @@ from pathlib import Path
 import re
 import sqlite3
 
-from collector.hook_cli import observe_record
-from collector._outbox_identity import freeze_imported_payload
+from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
+from collector._outbox_identity import can_update_hook_turn, freeze_imported_payload
 from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
@@ -257,8 +257,14 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                         accepted.append(ev)
                     else:
                         rejected_runs.add(payload.get("run_id"))
-                for run, identity, *fields in validated_sessions:
+                starts = {(ev["payload"]["run_id"], ev["payload"]["turn_id"]) for ev in accepted
+                          if ev["event_type"] == "turn.started"}
+                for run, identity, turn, closed, *fields in validated_sessions:
                     if run in rejected_runs:
+                        continue
+                    current = queue.db.execute("SELECT turn FROM hook_sessions WHERE run=?", (run,)).fetchone()
+                    if not can_update_hook_turn(current[0] if current else None, turn,
+                                                starts_turn=not closed and (run, turn) in starts):
                         continue
                     frozen = queue.import_identity(run)
                     if frozen:
@@ -266,7 +272,7 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                     queue.db.execute(
                         "INSERT OR REPLACE INTO hook_sessions"
                         "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
-                        (run, identity, *fields),
+                        (run, identity, turn, closed, *fields),
                     )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
@@ -313,21 +319,14 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
         capacity = redactor.config.get("max_queue_size", 4096)
         outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        observed_at = hook_observed_at(record)
         raw_clock = None
-        if source in {"deepseek_harness", "dsh", "deepseek", "deepseek-harness"} and isinstance(record.get("observed_at"), str):
-            try:
-                from datetime import datetime, timezone
-                from shared.protocol.control import parse_utc_timestamp
-                obs_dt = parse_utc_timestamp(record["observed_at"])
-                if obs_dt <= datetime.now(timezone.utc).replace(microsecond=999999) + __import__("datetime").timedelta(seconds=60):
-                    raw_ts = obs_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-                    raw_clock = lambda ts=raw_ts: ts
-            except ValueError:
-                raw_clock = None
+        if source in {"deepseek_harness", "dsh", "deepseek", "deepseek-harness"} and observed_at not in (None, INVALID_HOOK_TIME):
+            raw_clock = lambda: observed_at
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25, clock=raw_clock) as queue:
             max_row = queue.db.execute("SELECT COALESCE(MAX(position), 0) FROM queue").fetchone()
             prev_max = int(max_row[0]) if max_row else 0
-            observe_record(record, source, redactor, queue)
+            observe_record(record, source, redactor, queue, observed_at=observed_at)
             rows = queue.db.execute(
                 "SELECT body FROM queue WHERE position > ? ORDER BY position", (prev_max,),
             ).fetchall()
@@ -343,5 +342,5 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
 
     _observe_lan_queue(core, st.active_profile_id, new_events)
     from ._core_control_ops import core_observe_raw_hook_settlement
-    core_observe_raw_hook_settlement(core, source, record, new_events)
+    core_observe_raw_hook_settlement(core, source, record, new_events, settled_at=observed_at)
     return {"accepted": len(new_events), "monitoring": True}

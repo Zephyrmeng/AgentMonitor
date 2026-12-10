@@ -452,3 +452,51 @@ def test_corrupt_dsh_record_bridge_repair_preflights_user_files(tmp_path, dsh_en
     assert result["status"] == "error" and result["detail"] == detail
     assert {p: p.read_bytes() for p in dsh_home.rglob("*") if p.is_file()} == before
     assert mgr.manifest.read_bytes() == manifest
+
+
+@pytest.mark.parametrize("block", ["foreign_plugin", "foreign_route", "duplicated", "unrecognizable", "flow", "separate_items", "owned"])
+def test_corrupt_manifest_preflights_every_observer_before_repair(tmp_path, dsh_env, block):
+    from desktop_runtime._agent_dsh_discovery import format_dsh_observer_cordis_block
+    from desktop_runtime._route_config import route_config_path
+
+    home, helper, state = dsh_env
+    dsh_home = home / ".dsh"
+    _install_fake_bridge(dsh_home)
+    mgr = AgentManager(tmp_path / "data", helper, state, home_dir=home, platform="test",
+                       env={"DSH_HOME": str(dsh_home), "PATH": ""})
+    assert mgr.enable("dsh")["dsh_mode"] == "profile_hooks"
+    root = dsh_home / DSH_PATCH_FILENAME
+    _write(root, format_dsh_cordis_block(dsh_home / DSH_HOOKS_FILENAME).encode())
+    for profile in ("first", "last"):
+        folder = dsh_home / "profiles" / profile
+        _write(folder / "cordis.yml", b"plugins: []\n")
+        _write(folder / "package.json", b'{"name":"@deepseek-ai/dsh-profile-test"}')
+    plugin = mgr.data_dir / "managed-plugins" / "dsh-observer"
+    route = route_config_path(mgr.data_dir)
+    patch = folder / DSH_PATCH_FILENAME
+    text = format_dsh_observer_cordis_block(tmp_path / "another-plugin" if block == "foreign_plugin" else plugin,
+                                            tmp_path / "another-route" if block == "foreign_route" else route)
+    if block == "duplicated":
+        text += text
+    elif block == "unrecognizable":
+        text = text.replace("routePath:", "unknown:")
+    elif block == "flow":
+        text = "- insert:\n    - {'id': 'agent-monitor-observer', name: foreign, config: {routePath: elsewhere}}\n"
+    elif block == "separate_items":
+        text = text.replace("      name:", "    - name:")
+    _write(patch, text.encode())
+    for backup in mgr.data_dir.glob("managed-hooks.json.*.bak"):
+        backup.unlink()
+    _write(mgr.manifest, b"{truncated")
+
+    before = {p: p.read_bytes() for p in dsh_home.rglob("*") if p.is_file()}
+    result = mgr.repair("dsh")
+    if block == "owned":
+        assert result["dsh_mode"] == "dsh_observer"
+        assert not root.exists() and (plugin / "index.mjs").is_file()
+        assert patch.read_text() == text and (patch.parent.parent / "first" / DSH_PATCH_FILENAME).is_file()
+    else:
+        assert result["status"] == "error"
+        assert result["detail"] == (DSH_PATCH_DUPLICATED_DETAIL if block == "duplicated" else DSH_PATCH_UNOWNED_DETAIL)
+        assert {p: p.read_bytes() for p in dsh_home.rglob("*") if p.is_file()} == before
+        assert not plugin.exists() and mgr.manifest.read_bytes() == b"{truncated"

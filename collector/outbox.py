@@ -9,7 +9,8 @@ from uuid import uuid4
 from collector import _hook_waits
 from collector._relay_sources import migrate_legacy_attempts
 from collector._outbox_identity import (
-    PASSIVE_IDENTITY_SCHEMA, passive_identity, resolve_hook_payload, resolve_passive_identity, store_passive_identity,
+    PASSIVE_IDENTITY_SCHEMA, can_update_hook_turn, passive_identity, resolve_hook_payload,
+    resolve_passive_identity, store_passive_identity,
 )
 from desktop_runtime.outbox_paths import profile_outbox_path
 from shared.protocol import DISPLAY_FIELDS, FAILURE_REASONS, run_identity, validate_event
@@ -295,9 +296,9 @@ class Outbox:
                     resolved_turn = event["payload"]["turn_id"]
             else:
                 event = event if self._insert(event, body) else None
-            # Explicit late events keep their own turn, never replace the fallback
-            # binding for a newer turn unless a start boundary was observed.
-            if event is not None and (not row or resolved_turn == row[1] or kind == "turn.started"):
+            if event is not None and can_update_hook_turn(
+                row[1] if row else None, resolved_turn, starts_turn=kind == "turn.started",
+            ):
                 already_closed_same_turn = bool(row and resolved_turn == row[1] and row[2])
                 closed = kind in _TERMINAL_EVENTS or already_closed_same_turn
                 if already_closed_same_turn and kind not in _TERMINAL_EVENTS:

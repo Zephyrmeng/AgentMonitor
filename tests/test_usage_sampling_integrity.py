@@ -298,7 +298,8 @@ def test_cold_start_timed_out_source_clears_yesterday_and_is_retried(tmp_path, m
     assert len(calls) == 2
 
 
-def test_production_mtime_prune_recovers_yesterday_final_counter(tmp_path, monkeypatch):
+@pytest.mark.parametrize("already_sampled", [True, False])
+def test_production_mtime_prune_recovers_yesterday_final_counter(tmp_path, monkeypatch, already_sampled):
     from test_deepseek_harness_backend import _write_projcache
 
     start = NOW_DT.replace(hour=23, minute=40)
@@ -306,13 +307,13 @@ def test_production_mtime_prune_recovers_yesterday_final_counter(tmp_path, monke
     resumed = start.replace(hour=0, minute=1) + timedelta(days=1)
     wall = [start]
     monkeypatch.setattr(usage_probe, "_current_local_now", lambda: wall[0])
-    def write(at, total):
-        _write_projcache(tmp_path / "dsh", "resumed", created_ms=int(start.timestamp() * 1000),
+    def write(at, total, sid="resumed"):
+        _write_projcache(tmp_path / "dsh", sid, created_ms=int(start.timestamp() * 1000),
                          last_prompt_ms=int(at.timestamp() * 1000), totals=(total, 0, 0, 0), mtime=at.timestamp())
     def sample():
         return usage_dsh_probe.probe_deepseek_harness_local_usage(
             dsh_dir=tmp_path / "dsh", state_dir=tmp_path / "state", local_tz=UTC)
-    write(start, 100)
+    write(start, 100, "resumed" if already_sampled else "another-session")
     assert sample()["today_total_tokens"] == 100
     write(final, 150)
     wall[0] = resumed

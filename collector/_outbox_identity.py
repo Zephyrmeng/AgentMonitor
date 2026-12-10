@@ -70,6 +70,10 @@ def resolve_hook_payload( base_identity, ownership, display, telemetry, clean_ra
     return ident, resolved_turn, raw_sid, payload
 
 
+def can_update_hook_turn(current_turn, incoming_turn, *, starts_turn):
+    """Only a start boundary can replace a different authoritative turn."""
+    return current_turn is None or incoming_turn == current_turn or starts_turn
+
 
 def passive_identity(db, run):
     row = db.execute("SELECT identity FROM passive_run_identity WHERE run=?", (run,)).fetchone()

@@ -190,9 +190,10 @@ def core_observe_local_resolution(core, events, *, settled_at_override: str | No
     return _dedupe(removed)
 
 
-def core_observe_raw_hook_settlement(core, source: str, record: dict, events=None) -> list[str]:
+def core_observe_raw_hook_settlement(core, source: str, record: dict, events=None, *, settled_at=None) -> list[str]:
     """Best-effort auto-withdraw for raw hook records that settle locally without producing events."""
-    settled_at = hook_observed_at(record)
+    if settled_at is None:
+        settled_at = hook_observed_at(record)
     event_batch = events if isinstance(events, (list, tuple)) else ()
     if settled_at:
         _remember_raw_settled_at(core, event_batch, settled_at)

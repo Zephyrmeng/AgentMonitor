@@ -212,7 +212,8 @@ def test_native_run_keeps_identity_in_mixed_legacy_fallback():
         assert sender.tick()
         end = queue.observe_hook(native, "turn.failed", turn="t", failure_reason="tool_error")
         queue.observe_hook(legacy, "run.started")
-        assert sender.tick() and queue.peek() is None
+        while queue.peek():
+            assert sender.tick()
         runs = {r["run_id"]: r for r in reducer.build_snapshot(end["observed_at"])["runs"]}
         assert (runs[native["run_id"]]["source"], runs[native["run_id"]]["work_state"]) == ("qwen_code", "failed")
         assert runs[native["run_id"]]["failure_reason"] == "tool_error"
@@ -256,7 +257,8 @@ def test_other_destination_ack_keeps_ambiguous_run_after_queue_row_is_gone(tmp_p
         sender.next_heartbeat = float("inf")
         end = queue.observe_hook(identity, "turn.failed", turn="t")
         queue.observe_hook(Redactor().independent("deepseek_harness", "other", None), "run.started")
-        assert sender.tick()
+        while queue.peek():
+            assert sender.tick()
         runs = authority.build_snapshot(end["observed_at"])["runs"]
         run = next(r for r in runs if r["run_id"] == identity["run_id"])
         assert (run["source"], run["work_state"]) == ("codex_cli" if old_target else "qwen_code", "failed")
@@ -393,3 +395,102 @@ def test_upgrade_negotiates_missing_native_ack_and_keeps_legacy_attempt_after_ot
     runs = {r["run_id"]: r for r in authority.build_snapshot(end["observed_at"])["runs"]}
     assert (runs[native["run_id"]]["source"], runs[native["run_id"]]["work_state"]) == ("qwen_code", "failed")
     assert (runs[ambiguous["run_id"]]["source"], runs[ambiguous["run_id"]]["work_state"]) == ("codex_cli", "failed")
+
+
+def test_v132_without_binding_tables_keeps_qwen_terminal_in_codebuddy_usage_batch(tmp_path):
+    from shared.protocol import Reducer
+
+    path = tmp_path / "queue"
+    reducer = Reducer()
+    ident = Redactor().independent("qwen_code", "v132-session", None)
+    with Outbox(path) as old:
+        start = old.observe_hook(ident, "turn.started", turn="t")
+        assert reducer.apply_event(start).applied
+        old.acknowledge(start["event_id"])
+        # Released v1.3.2 had neither source bindings nor attempt reservations.
+        assert not old.db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'relay_%'").fetchall()
+    attempts = []
+    def relay(body):
+        events = body["events"]
+        attempts.append(events)
+        if any(item["source"] == "codebuddy" for ev in events
+               for item in ev["payload"].get("usage_summary", {}).get("sources", [])):
+            return 422
+        for event in events:
+            assert reducer.apply_event(event).applied
+        return 204
+
+    with Outbox(path) as queue:
+        end = queue.observe_hook(ident, "turn.failed", turn="t", failure_reason="tool_error")
+        hb = queue.emit("collector.heartbeat", {"status": "alive", "usage_summary": {
+            "captured_at": end["observed_at"], "sources": [{"source": "codebuddy", "today_total_tokens": 2}]}})
+        sender = Sender(queue, relay)
+        sender.next_heartbeat = float("inf")
+        assert sender.tick() and queue.peek() is None
+        assert attempts[0] == [end, hb]
+        assert attempts[-1][0] == end and "usage_summary" not in attempts[-1][1]["payload"]
+        run, = reducer.build_snapshot(end["observed_at"])["runs"]
+        assert (run["source"], run["work_state"]) == ("qwen_code", "failed")
+
+
+def test_return_to_old_destination_renegotiates_after_first_event_drained_elsewhere(tmp_path):
+    ident = Redactor().independent("qwen_code", "switched", None)
+    path = tmp_path / "queue"
+    first_attempts = []
+    def offline(body):
+        event, = body["events"]
+        first_attempts.append(event)
+        if "run_title" in event["payload"]:
+            return 422
+        raise ConnectionRefusedError()
+
+    with Outbox(path) as queue:
+        queue.observe_hook({**ident, "run_title": "Title"}, "turn.started", turn="t")
+        sender = Sender(queue, offline, destination="A", clock=lambda: 1)
+        sender.next_heartbeat = float("inf")
+        assert not sender.tick()
+        assert [ev["payload"]["source"] for ev in first_attempts] == ["qwen_code", "qwen_code"]
+    with Outbox(path) as queue:
+        sender = Sender(queue, lambda _: 204, destination="B", clock=lambda: 3)
+        sender.next_heartbeat = float("inf")
+        assert sender.tick() and queue.peek() is None
+    attempts = []
+    def old_relay(body):
+        event, = body["events"]
+        attempts.append(event)
+        return 422 if event["payload"]["source"] == "qwen_code" else 204
+
+    with Outbox(path) as queue:
+        end = queue.observe_hook(ident, "turn.failed", turn="t", failure_reason="tool_error")
+        sender = Sender(queue, old_relay, destination="A")
+        sender.next_heartbeat = float("inf")
+        assert sender.tick() and queue.peek() is None
+        assert [ev["payload"]["source"] for ev in attempts] == ["qwen_code", "qwen_code", "codex_cli"]
+        assert attempts[0] == end and "failure_reason" not in attempts[1]["payload"]
+        assert {ev["event_id"] for ev in attempts} == {end["event_id"]}
+        assert dict(queue.db.execute("SELECT destination,source FROM relay_run_sources")) == {"A": "codex_cli", "B": "qwen_code"}
+        assert not queue.db.execute("SELECT 1 FROM relay_attempt_sources").fetchone()
+
+
+def test_confirmed_native_binding_survives_isolated_422(tmp_path):
+    ident = Redactor().independent("qwen_code", "confirmed", None)
+    path = tmp_path / "queue"
+    with Outbox(path) as queue:
+        queue.observe_hook(ident, "turn.started", turn="t")
+        sender = Sender(queue, lambda _: 204, destination="A")
+        sender.next_heartbeat = float("inf")
+        assert sender.tick()
+
+    attempts = []
+    def old_relay(body):
+        event, = body["events"]
+        attempts.append(event)
+        return 422 if event["payload"]["source"] == "qwen_code" else 204
+
+    with Outbox(path) as queue:
+        end = queue.observe_hook(ident, "turn.failed", turn="t", failure_reason="tool_error")
+        sender = Sender(queue, old_relay, destination="A")
+        sender.next_heartbeat = float("inf")
+        assert not sender.tick() and queue.peek() == end
+        assert attempts[0] == end and "failure_reason" not in attempts[-1]["payload"]
+        assert all(ev["payload"]["source"] == "qwen_code" for ev in attempts)

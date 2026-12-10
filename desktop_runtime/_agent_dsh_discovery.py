@@ -13,6 +13,11 @@ from ._agent_hooks_dsh import (
 )
 
 DSH_OBSERVER_ID = "agent-monitor-observer"
+# Recognize the reserved ID even in flow maps or quoted keys that our
+# lossless block editor cannot safely interpret.
+_OBSERVER_ID_KEY = re.compile(
+    rf"""(?:^\s*(?:-\s+)?|[{{,]\s*)["']?id["']?\s*:\s*["']?{DSH_OBSERVER_ID}(?=["'\s,}}\]]|$)"""
+)
 DSH_OBSERVER_PKG = "@agent-monitor/dsh-observer"
 _DSH_APP_NAMES = ("DeepSeek Harness", "DSH", "DSH NEXT", "DSH Desktop", "dsh-desktop")
 _DSH_HOME_SUBDIRS = ("harness-home", "harness", ".dsh")
@@ -195,22 +200,33 @@ def _classify_observer_item(item_text: str, plugin_dir: Path, route_path: Path) 
             except DshHookError:
                 ids_found.append(m.group(1).strip())
     if DSH_OBSERVER_ID not in ids_found:
+        if any(_OBSERVER_ID_KEY.search(line) for line in raw_lines):
+            return "tampered"
         return "unrelated"
     first = raw_lines[0].strip() if raw_lines else ""
     if len(ids_found) != 1 or (first != "- insert:" and not first.startswith("- insert: #")):
         return "tampered"
     parsed, in_cfg, cfg_indent = {}, False, -1
+    item_col = None
     for ln in raw_lines[1:]:
         if not (m := _KV_LINE_RE.match(ln)):
             return "tampered"
         ind, dash, key, val_raw = m.groups()
         col, val = len(ind.expandtabs(2)) + (len(dash) if dash else 0), _strip_yaml_scalar(val_raw)
+        if item_col is None:
+            if not dash:
+                return "tampered"
+            item_col = col
+        elif dash:
+            return "tampered"  # The fields of two plugin entries cannot prove ownership.
         if in_cfg and col > cfg_indent:
-            if dash or key != "routePath" or "routePath" in parsed:
+            if key != "routePath" or "routePath" in parsed:
                 return "tampered"
             parsed["routePath"] = val
             continue
         in_cfg = False
+        if col != item_col:
+            return "tampered"
         if key == "config" and not val and "config" not in parsed:
             parsed["config"], in_cfg, cfg_indent = "", True, col
         elif key in ("id", "name") and key not in parsed:
