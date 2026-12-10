@@ -71,6 +71,49 @@ class UsageQuotaRefreshTest {
     }
 
     @Test
+    fun legacyFreshAntigravityDeadlineLessZeroIsPendingAlongsideValidZeroAndNonzeroBuckets() {
+        val missing = UsageBucket("old", "Old", "5h", usedPct = 0.0, resetAt = null)
+        val fresh = UsageSourceSummary(source = Source.ANTIGRAVITY, quotaKind = "multi_bucket",
+            quotaState = "fresh", buckets = listOf(missing))
+        val ui = deriveQuotaSourceUiModel(fresh, now)
+        assertEquals("待刷新", ui.compactChipText)
+        assertFalse(ui.showProgressBar)
+        val pending = ui.windows.single()
+        assertEquals("待刷新", pending.metaText)
+        assertNull(pending.remainingPct)
+        assertNull(pending.severity)
+        assertEquals(0f, pending.progressFraction)
+        val siblings = listOf(missing, missing.copy(bucketId = "sampled", usedPct = 35.0),
+            missing.copy(bucketId = "timed", resetAt = now.plusSeconds(60).toString()))
+        val mixed = deriveQuotaSourceUiModel(fresh.copy(buckets = siblings), now)
+        assertEquals("65%", mixed.compactChipText)
+        assertEquals(mapOf("old" to null, "sampled" to 65, "timed" to 100), mixed.windows.associate { it.id to it.remainingPct })
+    }
+
+    @Test
+    fun probeFailureSuppressesLegacyFullCreditsAndObservedRollingBarsInBothViews() {
+        val full = UsageSourceSummary(source = Source.QODER, quotaKind = "credits_pool",
+            quotaState = "probe_error", creditsRemaining = 100.0, creditsTotal = 100.0)
+        val rolling = UsageSourceSummary(source = Source.KIMI_CODE, quotaState = "probe_error",
+            window5hUsedPct = 28.0, window5hResetAt = now.plusSeconds(100).toString())
+        val withBuckets = full.copy(source = Source.ANTIGRAVITY, quotaKind = "multi_bucket",
+            buckets = listOf(UsageBucket("old", "Old", "5h", usedPct = 0.0)))
+        for (source in listOf(full, full.copy(cycleUsedPct = 0.0), rolling, withBuckets)) {
+            val ui = deriveQuotaSourceUiModel(source, now)
+            assertEquals("查询失败", ui.compactChipText)
+            assertEquals(QuotaStateBadge.PROBE_ERROR, ui.stateBadge)
+            assertNull(ui.primaryRemainingPct)
+            assertFalse(ui.showProgressBar)
+            val row = ui.windows.single()
+            assertEquals("查询失败", row.metaText)
+            assertNull(row.remainingPct)
+            assertNull(row.severity)
+            assertEquals(0f, row.progressFraction)
+            assertFalse(ui.detailLine.orEmpty().contains("100"))
+        }
+    }
+
+    @Test
     fun expiredBucketDoesNotHideTheRemainingSibling() {
         val fresh = UsageBucket("active", "Active", "7d", usedPct = 40.0, resetAt = now.plusSeconds(60).toString())
         val old = UsageBucket("old", "Old", "5h", usedPct = 97.0, resetAt = now.toString())

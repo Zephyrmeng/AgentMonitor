@@ -72,6 +72,8 @@ internal class QuotaLowAlertStore(
         }
     }
 
+    private var dirtyPersistence = false
+
     @Synchronized
     fun publishPending(
         profileScope: String,
@@ -83,6 +85,7 @@ internal class QuotaLowAlertStore(
         today: LocalDate = LocalDate.now(zone),
         publish: (QuotaLowAlertCandidate) -> Boolean,
     ): List<QuotaLowAlertCandidate> {
+        if (dirtyPersistence) persistRecords()
         val candidates = evaluate(profileScope, usage, enabled, threshold, referenceNow, zone, today)
         val sent = mutableListOf<QuotaLowAlertCandidate>()
         for (candidate in candidates) {
@@ -128,8 +131,8 @@ internal class QuotaLowAlertStore(
                 val resetKey = win.resetAt?.takeIf { it.isNotBlank() } ?: "no_reset"
                 val existing = records[mapKey]
 
-                val remaining = win.remainingPct
-                if (remaining == null || remaining >= recoveryFloor) {
+                val remaining = win.remainingPct ?: continue
+                if (remaining >= recoveryFloor) {
                     if (records.remove(mapKey) != null) dirty = true
                     continue
                 }
@@ -166,7 +169,12 @@ internal class QuotaLowAlertStore(
         while (records.size > MAX_STORED_QUOTA_ALERT_RECORDS) {
             records.remove(records.keys.first())
         }
-        storage.write(mapOf(QUOTA_LOW_ALERT_STORAGE_KEY to Json.encodeToString<Map<String, StoredLowQuotaRecord>>(records)))
+        val encoded = Json.encodeToString<Map<String, StoredLowQuotaRecord>>(records)
+        dirtyPersistence = try {
+            !storage.write(mapOf(QUOTA_LOW_ALERT_STORAGE_KEY to encoded))
+        } catch (_: Exception) {
+            true
+        }
     }
 
     @Synchronized
@@ -176,7 +184,7 @@ internal class QuotaLowAlertStore(
 internal fun isEligibleRealtimeQuotaSource(source: UsageSourceSummary): Boolean {
     if (source.quotaKind == "local_usage_only" || source.quotaKind == "balance_only") return false
     val state = source.quotaState
-    return state == null || state == "fresh"
+    return state == null || state == "fresh" || state == "window_reset"
 }
 
 internal fun formatQuotaLowAlertNotification(

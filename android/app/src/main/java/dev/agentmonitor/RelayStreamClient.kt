@@ -26,7 +26,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -108,7 +107,7 @@ internal class RelayStreamClient(
                     }
                     if (exit != AttemptExit.RESET) runtime.setConnection(TransportState.DISCONNECTED)
                     when (exit) {
-                        AttemptExit.DISCONNECTED -> runtime.setPhase(unreachablePhase(
+                        AttemptExit.DISCONNECTED, is AttemptExit.ServerBackoff -> runtime.setPhase(unreachablePhase(
                             profile.mode,
                             runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
                             leftLan = lan && !hasLocalTransport(),
@@ -124,7 +123,10 @@ internal class RelayStreamClient(
                         continue
                     }
                     if (hadConnection) waitMillis = 1_000L
-                    val wokenEarly = waitForRetry(waitMillis)
+                    val wokenEarly = if (exit is AttemptExit.ServerBackoff) {
+                        delay(exit.waitMillis(waitMillis))
+                        false
+                    } else waitForRetry(waitMillis)
                     waitMillis = nextReconnectWaitMillis(waitMillis, wokenEarly)
                 }
             } finally {
@@ -187,8 +189,20 @@ internal class RelayStreamClient(
         )
     }
 
+    private suspend fun probeAlternate(selected: EndpointCandidate) = probeDirectAlternate(
+        profile, selected, hasLocalTransport(), cooldowns, Build.VERSION.SDK_INT, runtime.lanDiscovery::rediscover,
+    ) { target ->
+        probeEndpointIdentity(profile.profileId, requireNotNull(profile.deviceId), requireNotNull(profile.spkiFingerprint), target)
+    }
+
     private suspend fun connectOnce(): AttemptExit {
         var transport: AttemptTransport? = null
+        var alternate: EndpointProbeOutcome.Matched? = null
+        suspend fun hasReadyAlternate(): Boolean {
+            val selected = transport?.candidate ?: return false
+            if (alternate == null) alternate = probeAlternate(selected)
+            return alternate != null
+        }
         try {
             transport = transport()
             val active = transport
@@ -197,7 +211,7 @@ internal class RelayStreamClient(
             }
             val subscription = sync.prepareSubscription({ fetchSnapshot(active.config, active.pinned?.client ?: http) }, page)
                 ?: return AttemptExit.CATCHING_UP
-            consumeStream(active, subscription, page)
+            consumeStream(active, subscription, page, ::hasReadyAlternate)
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: RouteUpgradeRequested) {
@@ -208,9 +222,15 @@ internal class RelayStreamClient(
             runtime.record(if (failure is LanAuthorizationRequired) "局域网授权已失效" else "连接中断或请求失败")
             if (lan) {
                 runtime.directRoutes.clearForProfile(profile.profileId)
-                return directAttemptFailure(failure, profile, transport?.candidate, cooldowns, runtime::setPhase) {
+                val exit = directAttemptFailure(failure, profile, transport?.candidate, cooldowns, runtime::setPhase, ::hasReadyAlternate) {
                     runtime.lanDiscovery.checkAuthorization(transport?.serviceName ?: profile.serviceName)
                 }
+                if (exit == AttemptExit.RETRY_ALTERNATE) {
+                    runtime.directRoutes.stagePreferredUpgrade(profile.profileId, checkNotNull(alternate))
+                }
+                return exit
+            } else if (failure is HttpStatusException && failure.requiresServerBackoff) {
+                return AttemptExit.ServerBackoff(failure.retryAfterSeconds)
             }
         } catch (_: IllegalArgumentException) {
             runtime.record("收到无法解析的 V1 响应")
@@ -226,6 +246,7 @@ internal class RelayStreamClient(
         transport: AttemptTransport,
         subscription: Subscription,
         fetchPage: suspend (HistoryRequest) -> EventsPageResponse,
+        hasReadyAlternate: suspend () -> Boolean,
     ) = coroutineScope {
         val messages = Channel<String>(64)
         val historyRefresh = Channel<Unit>(Channel.CONFLATED)
@@ -281,7 +302,7 @@ internal class RelayStreamClient(
             val history = launch {
                 sync.keepLiveHistoryUpdated(
                     historyRefresh, fetchPage, runtime::record,
-                    failoverOnIo = profile.hasLanCandidate && profile.hasTailscaleCandidate,
+                    failoverOnIo = hasReadyAlternate,
                 )
             }
             val lanUpgrade = launch {
@@ -292,8 +313,7 @@ internal class RelayStreamClient(
                             onTimeout(LAN_UPGRADE_PROBE_INTERVAL_MS) {}
                             runtime.directRoutes.foregroundUpgradeSignal.onReceive {}
                         }
-                        if (!hasLocalTransport()) continue
-                        val upgraded = probeLanUpgradeForProfile(runtime, profile, cooldowns)
+                        val upgraded = probeAlternate(transport.candidate)
                         if (upgraded != null) {
                             runtime.record("检测到局域网直连可用，平滑切回局域网（${displayEndpoint(upgraded.endpoint)}）")
                             runtime.directRoutes.stagePreferredUpgrade(profile.profileId, upgraded)
@@ -338,24 +358,6 @@ internal class RelayStreamClient(
 
     companion object {
         internal const val NEGOTIATED_FEATURES = "display_titles,live_telemetry"
-        private const val RAW_RETRY_AFTER_HEADER = "X-AgentMonitor-Raw-Retry-After"
-
-        private fun protectRetryAfter(chain: Interceptor.Chain): Response {
-            val response = chain.proceed(chain.request())
-                .newBuilder().removeHeader(RAW_RETRY_AFTER_HEADER).build()
-            if (response.code != 408 && response.code != 503) return response
-            val raw = response.header("Retry-After") ?: return response
-            if (raw == "0") return response
-
-            // OkHttp 4.12 parses retry delays before the application receives the response.
-            // Preserve the wire value for the application, including non-ASCII digits.
-            val headers = response.headers.newBuilder()
-                .addUnsafeNonAscii(RAW_RETRY_AFTER_HEADER, raw)
-                .set("Retry-After", Int.MAX_VALUE.toString())
-                .build()
-            return response.newBuilder().headers(headers).build()
-        }
-
         internal val http = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
@@ -430,7 +432,7 @@ internal suspend fun SyncCoordinator.keepLiveHistoryUpdated(
     refreshes: ReceiveChannel<Unit>,
     fetch: suspend (HistoryRequest) -> EventsPageResponse,
     record: (String) -> Unit,
-    failoverOnIo: Boolean = false,
+    failoverOnIo: suspend () -> Boolean = { false },
     waitForRetry: suspend (Long) -> Unit = { delay(it) },
 ) {
     val backoff = HistoryBackoff()
@@ -452,7 +454,7 @@ internal suspend fun SyncCoordinator.refreshLiveHistory(
     fetch: suspend (HistoryRequest) -> EventsPageResponse,
     record: (String) -> Unit,
     backoff: HistoryBackoff = HistoryBackoff(),
-    failoverOnIo: Boolean = false,
+    failoverOnIo: suspend () -> Boolean = { false },
 ): Long {
     try {
         refreshHistory(onPageMerged = {
@@ -466,7 +468,7 @@ internal suspend fun SyncCoordinator.refreshLiveHistory(
         val status = failure as? HttpStatusException
         if (status?.isRetryable == false || failure.isLanIdentityFailure()) throw failure
         // Keep server-directed backoff; a transport failure or unqualified 5xx can be route-specific.
-        if (failoverOnIo && status?.code != 429 && status?.retryAfterSeconds == null) throw failure
+        if (status?.requiresServerBackoff != true && failoverOnIo()) throw failure
         val retryMillis = backoff.failed(status?.retryAfterSeconds)
         record(if (backoff.failures == 1) "增量时间线补齐暂失败，等待下次刷新"
             else "增量时间线补齐连续失败（${backoff.failures} 次），已退避重试")

@@ -314,7 +314,7 @@ private fun QuotaMiniChip(
         null -> Color.Transparent
     }
     val trackColor = colors.dividerSubtle
-    val showBar = item.showProgressBar && !isProbeErr
+    val showBar = item.showProgressBar
     val bottomPad = if (showBar) 6.dp else 4.dp
     val meterDraw = if (showBar) {
         Modifier.drawWithContent {

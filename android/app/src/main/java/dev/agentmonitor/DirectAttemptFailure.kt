@@ -2,8 +2,20 @@ package dev.agentmonitor
 
 import java.io.IOException
 
-internal enum class AttemptExit {
-    DISCONNECTED, RETRY_ALTERNATE, NETWORK_CHANGE, MANUAL_RETRY, RESET, CATCHING_UP, ROUTE_UPGRADE, TERMINAL,
+internal sealed interface AttemptExit {
+    data object DISCONNECTED : AttemptExit
+    data object RETRY_ALTERNATE : AttemptExit
+    data object NETWORK_CHANGE : AttemptExit
+    data object MANUAL_RETRY : AttemptExit
+    data object RESET : AttemptExit
+    data object CATCHING_UP : AttemptExit
+    data object ROUTE_UPGRADE : AttemptExit
+    data object TERMINAL : AttemptExit
+
+    data class ServerBackoff(val retryAfterSeconds: Long?) : AttemptExit {
+        fun waitMillis(reconnectMillis: Long): Long =
+            maxOf(reconnectMillis, (retryAfterSeconds ?: 0L).coerceAtMost(Long.MAX_VALUE / 1000) * 1000)
+    }
 }
 
 internal class LanCredentialRevoked : IOException()
@@ -31,6 +43,7 @@ internal suspend fun directAttemptFailure(
     selected: EndpointCandidate?,
     cooldowns: EndpointCooldowns,
     setPhase: (ConnectionPhase) -> Unit,
+    hasReadyAlternate: suspend () -> Boolean,
     checkAuthorization: suspend () -> Boolean,
 ): AttemptExit {
     val hasTs = profile.hasTailscaleCandidate
@@ -38,6 +51,9 @@ internal suspend fun directAttemptFailure(
     if (terminal != null) {
         setPhase(terminal)
         return AttemptExit.TERMINAL
+    }
+    if (failure is HttpStatusException && failure.requiresServerBackoff) {
+        return AttemptExit.ServerBackoff(failure.retryAfterSeconds)
     }
     if (!hasTs) {
         try {
@@ -50,9 +66,8 @@ internal suspend fun directAttemptFailure(
         }
     }
     if (selected != null && (failure !is HttpStatusException || failure.isRetryable)) {
-        val newlyCooling = !cooldowns.isCooling(selected)
         cooldowns.markFailed(selected)
-        if (newlyCooling && hasTs && profile.hasLanCandidate) return AttemptExit.RETRY_ALTERNATE
+        if (hasReadyAlternate()) return AttemptExit.RETRY_ALTERNATE
     }
     return AttemptExit.DISCONNECTED
 }

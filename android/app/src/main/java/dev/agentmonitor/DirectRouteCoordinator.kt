@@ -435,30 +435,34 @@ internal suspend fun resolveDirectAttemptTransport(
     throw IOException("All direct endpoint candidates are unreachable")
 }
 
-internal suspend fun probeLanUpgradeForProfile(
-    runtime: MonitorRuntime,
+// Verify the other route before tearing down a working stream. On API 37 the
+// resolved, approved NSD target is the only LAN address eligible for this probe.
+internal suspend fun probeDirectAlternate(
     profile: ConnectionProfile,
+    selected: EndpointCandidate,
+    hasLocalTransport: Boolean,
     cooldowns: EndpointCooldowns,
-    sdkInt: Int = Build.VERSION.SDK_INT,
+    sdkInt: Int,
+    rediscover: suspend (ConnectionProfile) -> LanService?,
+    probe: suspend (DirectProbeTarget) -> EndpointProbeOutcome,
 ): EndpointProbeOutcome.Matched? {
-    val deviceId = profile.deviceId ?: return null
-    val fingerprint = profile.spkiFingerprint ?: return null
+    if (selected.isLan) {
+        val ready = profile.buildDirectProbeTargets(requireNsdForLan = true)
+            .filter { it.candidate.isTailscale && !cooldowns.isCooling(it.candidate) }
+        return (EndpointRacer.raceTargets(ready, probe = probe) as? EndpointRaceResult.Winner)?.matched
+    }
+    if (!selected.isTailscale || !hasLocalTransport || !profile.hasLanCandidate) return null
     if (sdkInt >= 37) {
-        if (profile.serviceName.isNullOrBlank()) return null
-        val discovered = runtime.lanDiscovery.rediscoverOptional(profile) ?: return null
-        val targets = profile.lanOnlyProbeTargets(discovered = discovered, requireNsdForLan = true)
-        return EndpointRacer.probeLanUpgrade(targets, cooldowns) { target ->
-            probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
-        }
+        val targets = approvedDirectTargets(profile, true, rediscover)
+        return EndpointRacer.probeLanUpgrade(targets, cooldowns, probe)
     }
-    val staticLanTargets = profile.lanOnlyProbeTargets(discovered = null, requireNsdForLan = false)
-    val staticMatched = EndpointRacer.probeLanUpgrade(staticLanTargets, cooldowns) { target ->
-        probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
-    }
-    if (staticMatched != null) return staticMatched
-    val discovered = runtime.lanDiscovery.rediscoverOptional(profile) ?: return null
-    val mdnsTargets = profile.lanOnlyProbeTargets(discovered = discovered, requireNsdForLan = true)
-    return EndpointRacer.probeLanUpgrade(mdnsTargets, cooldowns) { target ->
-        probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
-    }
+    val static = profile.lanOnlyProbeTargets()
+    EndpointRacer.probeLanUpgrade(static, cooldowns, probe)?.let { return it }
+    val service = try {
+        rediscover(profile)
+    } catch (_: IOException) {
+        null
+    } ?: return null
+    val discovered = profile.lanOnlyProbeTargets(service, requireNsdForLan = true)
+    return EndpointRacer.probeLanUpgrade(discovered, cooldowns, probe)
 }

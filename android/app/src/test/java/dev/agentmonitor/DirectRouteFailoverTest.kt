@@ -28,11 +28,19 @@ class DirectRouteFailoverTest {
         return (result as EndpointRaceResult.Winner).matched.target
     }
 
-    private suspend fun fail(failure: IOException, selected: DirectProbeTarget?, profile: ConnectionProfile = dual) =
-        directAttemptFailure(failure, profile, selected?.candidate, cooldowns, phases::add) {
-            assertFalse("Dual-route recovery must not depend on NSD", profile.hasTailscaleCandidate)
-            false
-        }
+    private suspend fun fail(
+        failure: IOException,
+        selected: DirectProbeTarget?,
+        profile: ConnectionProfile = dual,
+        hasReadyAlternate: suspend () -> Boolean = {
+            selected != null && probeDirectAlternate(profile, selected.candidate, true, cooldowns, 37, { discovered }) {
+                EndpointProbeOutcome.Matched(it)
+            } != null
+        },
+    ) = directAttemptFailure(failure, profile, selected?.candidate, cooldowns, phases::add, hasReadyAlternate) {
+        assertFalse("Dual-route recovery must not depend on NSD", profile.hasTailscaleCandidate)
+        false
+    }
 
     private val sync = SyncCoordinator(SnapshotStore(), { state ->
         if (state == TransportState.CONNECTED) phases.add(ConnectionPhase.CONNECTED)
@@ -134,9 +142,9 @@ class DirectRouteFailoverTest {
 
     @Test fun dualRouteHistoryHonorsServerBackoffAndSurfacesUnqualifiedGatewayFailures() = runBlocking {
         connect()
-        assertEquals(7_000L, sync.refreshLiveHistory({ throw HttpStatusException(503, 7) }, {}, failoverOnIo = true))
+        assertEquals(7_000L, sync.refreshLiveHistory({ throw HttpStatusException(503, 7) }, {}, failoverOnIo = { true }))
         try {
-            sync.refreshLiveHistory({ throw HttpStatusException(502, null) }, {}, failoverOnIo = true)
+            sync.refreshLiveHistory({ throw HttpStatusException(502, null) }, {}, failoverOnIo = { true })
             error("expected route failure")
         } catch (failure: HttpStatusException) {
             assertEquals(502, failure.code)
@@ -147,7 +155,7 @@ class DirectRouteFailoverTest {
         connect()
         val timeout = SocketTimeoutException("page")
         try {
-            sync.refreshLiveHistory({ throw timeout }, {}, failoverOnIo = true)
+            sync.refreshLiveHistory({ throw timeout }, {}, failoverOnIo = { true })
             error("expected a transport failure")
         } catch (failure: IOException) {
             assertSame(timeout, failure)
@@ -155,10 +163,70 @@ class DirectRouteFailoverTest {
         }
         assertFalse(cooldowns.isCooling(lan.candidate.copy(kind = "ts")))
         assertFalse(cooldowns.isCooling(lan.candidate.copy(port = 8766)))
-        fail(IOException("WS closed"), ts)
+        assertEquals(AttemptExit.DISCONNECTED, fail(IOException("WS closed"), ts))
         assertEquals(lan, race(dual.buildDirectProbeTargets()))
         cooldowns.clear()
         assertFalse(cooldowns.isCooling(lan.candidate))
         assertFalse(cooldowns.isCooling(ts.candidate))
+    }
+
+    @Test fun initialSnapshotAndTailRespectServerBackoffWithoutProbingOrCoolingEitherRoute() = runBlocking {
+        for (atSnapshot in listOf(true, false)) {
+            for ((status, expectedMillis) in listOf(HttpStatusException(429, null) to 2_000L,
+                HttpStatusException(429, 9) to 9_000L, HttpStatusException(503, 75) to 75_000L,
+                HttpStatusException(502, 0) to 2_000L)) {
+                val exit = try {
+                    sync.prepareSubscription({
+                        if (atSnapshot) throw status
+                        WireProtocol.snapshot(Raw.snapshot(1, 1))
+                    }) { throw status }
+                    error("expected initial request failure")
+                } catch (failure: IOException) {
+                    fail(failure, lan) { error("server backoff triggered a cross-route probe") }
+                }
+                assertTrue(exit is AttemptExit.ServerBackoff)
+                assertEquals(expectedMillis, (exit as AttemptExit.ServerBackoff).waitMillis(2_000L))
+                assertFalse(cooldowns.isCooling(lan.candidate))
+                assertFalse(cooldowns.isCooling(ts.candidate))
+            }
+        }
+    }
+
+    @Test fun lastReadyEndpointFailingReturnsToNormalBackoffBeforeAnyCooledProbe() = runBlocking {
+        cooldowns.markFailed(lan.candidate)
+        val exit = fail(SocketTimeoutException("initial history"), ts) {
+            probeDirectAlternate(dual, ts.candidate, true, cooldowns, 37, { discovered }) {
+                error("a cooling endpoint must not be probed during immediate failover")
+            } != null
+        }
+        assertEquals(AttemptExit.DISCONNECTED, exit)
+        assertTrue(cooldowns.isCooling(lan.candidate))
+        assertTrue(cooldowns.isCooling(ts.candidate))
+    }
+
+    @Test fun liveTailscaleSurvivesHistoryIoWhenLanIsAbsentUnauthorizedCoolingOrUnreachable() = runBlocking {
+        connect()
+        var version = 1
+        for (condition in listOf("cellular", "denied", "cooling", "offline", "legacy-cellular", "legacy-offline")) {
+            cooldowns.clear()
+            if (condition == "cooling") cooldowns.markFailed(lan.candidate)
+            for (failure in listOf(SocketTimeoutException("page"), HttpStatusException(502, null))) {
+                val wait = sync.refreshLiveHistory({ throw failure }, {}, failoverOnIo = {
+                    probeDirectAlternate(dual, ts.candidate, !condition.endsWith("cellular"), cooldowns,
+                        if (condition.startsWith("legacy")) 36 else 37, {
+                            check(!condition.endsWith("cellular"))
+                            if (condition == "denied") throw LanAuthorizationRequired()
+                            discovered
+                        }) {
+                        assertTrue("unavailable LAN was probed: $condition", condition.endsWith("offline"))
+                        EndpointProbeOutcome.Unreachable(it.candidate, "offline")
+                    } != null
+                })
+                assertEquals(1_000L, wait)
+                version++
+                sync.frame(WireProtocol.frame(Raw.frame("snapshot_update", version, version)))
+                assertTrue(sync.connected)
+            }
+        }
     }
 }

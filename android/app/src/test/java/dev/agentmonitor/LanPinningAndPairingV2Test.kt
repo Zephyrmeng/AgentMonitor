@@ -187,6 +187,28 @@ class LanPinningAndPairingV2Test {
     }
 
     @Test
+    fun pinnedInitialRequestsPreserveServerBackoffThroughOkHttp() = runBlocking {
+        val identity = TestIdentity(DESKTOP)
+        for ((snapshot, status, seconds) in listOf(Triple(true, 429, 27L), Triple(false, 503, 2_147_483_648L))) {
+            TestTlsServer(identity, "127.0.0.1", "$status Backoff", retryAfter = seconds.toString()).use { server ->
+                val config = RelayConfig(server.endpoint, viewer)
+                val transport = LanPinningClient("fixture", DESKTOP, identity.fingerprint, server.endpoint, null)
+                try {
+                    if (snapshot) RelayStreamClient.fetchSnapshot(config, transport.client)
+                    else RelayStreamClient.fetchPage(config, HistoryRequest(null, null), transport.client)
+                    fail("Expected server backoff")
+                } catch (response: HttpStatusException) {
+                    assertEquals(status, response.code)
+                    assertEquals(seconds, response.retryAfterSeconds)
+                    assertTrue(response.requiresServerBackoff)
+                } finally {
+                    transport.close()
+                }
+            }
+        }
+    }
+
+    @Test
     fun sameDesktopPinAcceptsAddressChangeWithNewEndpointScopedClient() {
         val identity = TestIdentity(DESKTOP)
         for (address in listOf("127.0.0.1", "::1")) {
@@ -266,6 +288,7 @@ private class TestTlsServer(
     val host: String,
     status: String = "200 OK",
     body: String = "",
+    retryAfter: String = "27",
 ) : AutoCloseable {
     private val keyStore = KeyStore.getInstance("PKCS12").apply {
         load(null)
@@ -302,7 +325,7 @@ private class TestTlsServer(
                 requests.add((listOf(requestLine) + headers + payload.concatToString()).joinToString("\n"))
                 val responseBody = body.toByteArray()
                 val wire = "HTTP/1.1 $status\r\nContent-Length: ${responseBody.size}\r\n" +
-                    "Retry-After: 27\r\nConnection: close\r\n\r\n"
+                    "Retry-After: $retryAfter\r\nConnection: close\r\n\r\n"
                 socket.outputStream.apply { write(wire.toByteArray()); write(responseBody); flush() }
             }
         } catch (_: IOException) {

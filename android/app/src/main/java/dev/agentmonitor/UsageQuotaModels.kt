@@ -149,6 +149,7 @@ internal fun extractQuotaWindows(
     today: LocalDate,
 ): List<QuotaWindowUiModel> {
     if (item.quotaKind == "local_usage_only") return emptyList()
+    val probeFailed = item.quotaState == "probe_error"
     val resetReported = item.quotaState == "window_reset"
     fun window(
         id: String,
@@ -157,19 +158,23 @@ internal fun extractQuotaWindows(
         resetAt: String?,
         isPrimary: Boolean = false,
         creditsCycle: Boolean = false,
+        antigravityBucket: Boolean = false,
     ): QuotaWindowUiModel? {
         val deadline = DisplayMapper.instant(resetAt)
         val expired = deadline != null && referenceNow != null && !deadline.isAfter(referenceNow)
         // Older collectors may restore an expired zeroed window from a stale cache.
-        val clearedWindow = resetAt == null && usedPct == 0.0 && (resetReported || item.quotaState == "stale")
+        val clearedWindow = deadline == null && usedPct == 0.0 &&
+            (antigravityBucket || resetReported || item.quotaState == "stale")
         val awaitingRefresh = expired || clearedWindow || (creditsCycle && resetReported)
         val remaining = when {
+            probeFailed && (usedPct != null || resetAt != null || creditsCycle) -> null
             awaitingRefresh -> null
             usedPct != null && usedPct.isFinite() -> (100.0 - usedPct.coerceIn(0.0, 100.0)).roundToInt()
             else -> return null
         }
         val severity = remaining?.let(QuotaSeverity::fromRemainingPct)
         val meta = when {
+            probeFailed -> QuotaStateBadge.PROBE_ERROR.label
             remaining == null || severity == null -> QuotaStateBadge.WINDOW_RESET.label
             id == "credits" -> formatRemainingWindowMeta(remaining, severity, null, zone, today) +
                 " · ${formatCreditsAmount(item.creditsRemaining)}/${formatCreditsAmount(item.creditsTotal)}"
@@ -190,7 +195,8 @@ internal fun extractQuotaWindows(
                 hasActiveGemini -> bucket.isPureGeminiBucket()
                 else -> bucket.isPrimaryBucket
             }
-            window(bucket.bucketId, label, bucket.usedPct, bucket.resetAt, isPrimary)
+            window(bucket.bucketId, label, bucket.usedPct, bucket.resetAt, isPrimary,
+                antigravityBucket = item.source == Source.ANTIGRAVITY)
         }
         if (bucketWindows.isNotEmpty()) return bucketWindows
     }
@@ -217,13 +223,14 @@ internal fun extractQuotaWindows(
 private fun formatQuotaDetailLine(item: UsageSourceSummary, windows: List<QuotaWindowUiModel>): String? {
     val parts = buildList {
         val hasCreditsWindow = windows.any { it.id == "credits" }
-        val cycleExpired = windows.any { (it.id == "cycle" || it.id == "credits") && it.remainingPct == null }
+        val showCreditsBalance = item.quotaState != "probe_error" && !hasCreditsWindow &&
+            windows.none { it.id == "cycle" && it.remainingPct == null }
         if (item.todayUsedCredits != null && item.todayUsedCredits > 0.0) {
             val unit = item.creditsUnit?.takeIf { it.isNotBlank() } ?: "Credits"
             add("今日已用 ${formatCreditsAmount(item.todayUsedCredits)} $unit")
-        } else if (!hasCreditsWindow && !cycleExpired && item.creditsRemaining != null && item.creditsTotal != null) {
+        } else if (showCreditsBalance && item.creditsRemaining != null && item.creditsTotal != null) {
             add("Credits ${formatCreditsAmount(item.creditsRemaining)} / ${formatCreditsAmount(item.creditsTotal)}")
-        } else if (!hasCreditsWindow && !cycleExpired && item.creditsRemaining != null) {
+        } else if (showCreditsBalance && item.creditsRemaining != null) {
             val unit = item.creditsUnit?.takeIf { it.isNotBlank() } ?: "Credits"
             if (unit == "¥" || unit == "$") {
                 add("余额 $unit${formatCreditsAmount(item.creditsRemaining)}")
@@ -239,7 +246,9 @@ private fun formatQuotaDetailLine(item: UsageSourceSummary, windows: List<QuotaW
                 add(if (windows.isNotEmpty()) "缓存余量 · 待下次会话刷新" else "OAuth 闲置已过期 · 下次对话或配置长效 Key 后自动刷新")
             }
         }
-        if (item.quotaState == "window_reset" || windows.any { it.remainingPct == null }) add("窗口已到期 · 待刷新")
+        if (item.quotaState == "window_reset" || (item.quotaState != "probe_error" && windows.any { it.remainingPct == null })) {
+            add("窗口待刷新")
+        }
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
@@ -273,10 +282,10 @@ internal fun deriveQuotaSourceUiModel(
 
     val compactChipText = when {
         isAuthExpired -> QuotaStateBadge.AUTH_EXPIRED.label
+        stateBadge == QuotaStateBadge.PROBE_ERROR -> stateBadge.label
         awaitingRefresh && stateBadge != null && stateBadge != QuotaStateBadge.WINDOW_RESET ->
             "${stateBadge.label}·${QuotaStateBadge.WINDOW_RESET.label}"
         awaitingRefresh -> QuotaStateBadge.WINDOW_RESET.label
-        stateBadge == QuotaStateBadge.PROBE_ERROR -> stateBadge.label
         stateBadge == QuotaStateBadge.CACHED -> primaryRemainingPct?.let { "旧 $it%" } ?: stateBadge.label
         primaryRemainingPct != null && severity != null -> formatRemainingChipText(primaryRemainingPct, severity)
         hasPositiveUsedCredits -> "${formatChipCompactCredits(item.todayUsedCredits)}Cr"

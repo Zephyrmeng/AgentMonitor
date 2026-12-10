@@ -122,7 +122,9 @@ internal class MonitorRuntime(private val app: Application) {
 
     private val cacheBaseline = TimelineCacheBaseline(this, { profiles.value.activeProfileId }, {
         store.current.value?.snapshot?.authorityId
-    })
+    }, timelineValue) {
+        store.current.value?.let { snapshotPersister.enqueue(it, clearAlerts = false, immediate = false) }
+    }
 
     internal fun invalidateCacheBaseline() = cacheBaseline.invalidate()
 
@@ -429,20 +431,14 @@ internal class MonitorRuntime(private val app: Application) {
 
     @Synchronized
     private fun persistSnapshot(local: ReceivedSnapshot, outcome: MergeOutcome, changedAuthority: Boolean) {
-        if (cacheBaseline.readPending) return // An identical receipt can be persisted after the disk read.
+        if (cacheBaseline.deferWriteIfReading()) return
         if (outcome == MergeOutcome.RESET_ACCEPTED) {
             timelineValue.value = emptyList(); snapshotPersister.clearPending()
         }
         snapshotPersister.enqueue(local, clearAlerts = false, immediate = changedAuthority)
     }
 
-    @Synchronized
-    fun mergeTimeline(entries: List<TimelineEntry>) {
-        if (entries.isEmpty()) return
-        invalidateCacheBaseline()
-        timelineValue.value = mergeTimelineEntries(timelineValue.value, entries)
-        store.current.value?.let { snapshotPersister.enqueue(it, clearAlerts = false, immediate = false) }
-    }
+    fun mergeTimeline(entries: List<TimelineEntry>) = cacheBaseline.mergeNetwork(entries)
 
     fun markFirstAlert(eventId: String): Boolean =
         profileStore.markFirstAlert(store.current.value?.snapshot?.authorityId, eventId, profiles.value.activeProfileId)
@@ -464,15 +460,7 @@ internal class MonitorRuntime(private val app: Application) {
             record("本地快照无法恢复"); return
         }
         if (!asyncTimeline) { timelineValue.value = profileStore.readTimelineCache(id); return }
-        val restored = store.current.value
         val ticket = cacheBaseline.capture(id)
-        scope.launch(Dispatchers.IO) {
-            cacheBaseline.restore(ticket, profileStore::readTimelineCache) { cached ->
-                timelineValue.value = mergeTimelineEntries(cached, timelineValue.value)
-                store.current.value?.takeUnless { it === restored }?.let {
-                    snapshotPersister.enqueue(it, clearAlerts = false, immediate = false)
-                }
-            }
-        }
+        scope.launch(Dispatchers.IO) { cacheBaseline.restore(ticket, profileStore::readTimelineCache) }
     }
 }
