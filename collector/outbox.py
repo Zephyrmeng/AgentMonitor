@@ -9,8 +9,8 @@ from uuid import uuid4
 from collector import _hook_waits
 from collector._relay_sources import migrate_legacy_attempts
 from collector._outbox_identity import (
-    PASSIVE_IDENTITY_SCHEMA, can_update_hook_turn, passive_identity, resolve_hook_payload,
-    resolve_passive_identity, store_passive_identity,
+    OUTBOX_IDENTITY_SCHEMA, can_update_hook_turn, passive_identity, resolve_hook_payload,
+    resolve_passive_identity, store_hook_session, store_passive_identity,
 )
 from desktop_runtime.outbox_paths import profile_outbox_path
 from shared.protocol import DISPLAY_FIELDS, FAILURE_REASONS, run_identity, validate_event
@@ -92,7 +92,7 @@ class Outbox:
             INSERT OR IGNORE INTO retry VALUES(1,0,0);
         """)
 
-        self.db.executescript(_hook_waits.SCHEMA + PASSIVE_IDENTITY_SCHEMA)
+        self.db.executescript(_hook_waits.SCHEMA + OUTBOX_IDENTITY_SCHEMA)
         migrate_legacy_attempts(self)
 
         # Old collectors INSERT explicit columns. Their rows, including ones
@@ -309,10 +309,9 @@ class Outbox:
                     state = _hook_waits.waiting_state(self.db, run, resolved_turn) or state
                 active_at = event["observed_at"]
                 stored_raw_sid = (row[5] if row and row[5] else eff_raw_sid)
-                self.db.execute(
-                    "INSERT OR REPLACE INTO hook_sessions"
-                    "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
-                    (run, json.dumps(ident), resolved_turn, int(closed), active_at, state, stored_raw_sid),
+                store_hook_session(
+                    self.db, (run, json.dumps(ident), resolved_turn, int(closed), active_at, state, stored_raw_sid),
+                    row[1] if row else None,
                 )
             return event
 

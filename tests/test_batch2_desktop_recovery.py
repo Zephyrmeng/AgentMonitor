@@ -150,6 +150,30 @@ def test_sandbox_start_cannot_restore_superseded_turn(sandbox_route, replay):
     assert _dump_hook_sessions(host)[ident["run_id"]] == before
 
 
+@pytest.mark.parametrize("direct", [False, True], ids=["sandbox", "direct"])
+def test_acknowledged_start_cannot_restore_equal_timestamp_turn(sandbox_route, direct):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "acked-start", None)
+    submissions = []
+    for turn in ("A", "B"):
+        if direct:
+            event = host.observe_hook(ident, "turn.started", turn=turn)
+            submission = {**_route(core), "events": [event], "hook_sessions": list(_dump_hook_sessions(host).values())}
+        else:
+            submission = _sandbox_submission(core, ident, turn=turn)
+            assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+        submissions.append(submission)
+    first, second = submissions
+    assert first["events"][0]["observed_at"] == second["events"][0]["observed_at"]
+    event_id = first["events"][0]["event_id"]
+    host.acknowledge(event_id)
+    assert host.db.execute("SELECT 1 FROM queue WHERE id=?", (event_id,)).fetchone() is None
+    current = _dump_hook_sessions(host)[ident["run_id"]]
+    assert current["turn"] == "B"
+    assert ingest_sandbox_hook_payload(core, first)["accepted"] == 1
+    assert _dump_hook_sessions(host)[ident["run_id"]] == current
+
+
 def test_newest_admitted_start_in_batch_can_advance_turn(sandbox_route):
     core, host = sandbox_route
     ident = Redactor().independent("claude_code", "batched-starts", None)
@@ -184,6 +208,66 @@ def test_older_sandbox_resolution_preserves_activity_and_remaining_waits(
     session = _dump_hook_sessions(host)[ident["run_id"]]
     assert session["state"] == (remaining if other_wait else "running")
     assert session["last_active_at"] == activity["observed_at"]
+
+
+def test_tool_only_replay_respects_persisted_approval_settlement(sandbox_route):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "tool-replay", None)
+    opened = _sandbox_submission(core, ident, "approval.requested", request="first")
+    ingest_sandbox_hook_payload(core, opened)
+    later = "2026-12-01T09:00:10Z"
+    activity = _sandbox_submission(core, ident, "tool.started", at=later)
+    activity["hook_sessions"][0]["state"] = "approval_requested"
+    ingest_sandbox_hook_payload(core, activity)
+    run = ident["run_id"]
+    assert _dump_hook_sessions(host)[run]["state"] == "approval_requested"
+    result = _sandbox_submission(core, ident, "approval.resolved", request="first", at="2026-12-01T09:00:05Z")
+    for submission in (result, activity):
+        assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+        session = _dump_hook_sessions(host)[run]
+        assert (session["state"], session["last_active_at"]) == ("running", later)
+
+
+def test_reply_settlement_preserves_untracked_approval_snapshot(sandbox_route):
+    core, host = sandbox_route
+    # Kimi also reports unkeyed permission requests, which have only the session snapshot.
+    ident = Redactor().independent("kimi_code", "mixed-waits", None)
+    approval = _sandbox_submission(core, ident, "approval.requested", at="2026-12-01T09:00:10Z")
+    reply = _sandbox_submission(core, ident, "reply.received", request="question", at="2026-12-01T09:00:05Z")
+    for submission in (approval, reply, approval):
+        ingest_sandbox_hook_payload(core, submission)
+        assert _dump_hook_sessions(host)[ident["run_id"]]["state"] == "approval_requested"
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["last-permission", "another-permission"])
+def test_kimi_keyed_permission_results_preserve_host_activity(sandbox_route, parallel):
+    from collector.adapters import kimi_hook
+
+    core, host = sandbox_route
+    redactor = Redactor()
+
+    def submit(name, key, at):
+        record = {"hook_event_name": name, "session_id": "kimi-permissions", "turn_id": "1", "id": key}
+        with Outbox(":memory:", clock=lambda: at) as sandbox:
+            event = kimi_hook.observe(record, redactor, sandbox)
+            submission = {**_route(core), "events": [event], "hook_sessions": list(_dump_hook_sessions(sandbox).values())}
+        assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+        return event["payload"]
+
+    opened = submit("PermissionRequest", "first", "2026-12-01T09:00:00Z")
+    if parallel:
+        submit("PermissionRequest", "second", "2026-12-01T09:00:01Z")
+    run = opened["run_id"]
+    activity_at = "2026-12-01T09:00:10Z"
+    submit("PreToolUse", "tool-call", activity_at)
+    assert _dump_hook_sessions(host)[run]["state"] == "approval_requested"
+    submit("PermissionResult", "first", "2026-12-01T09:00:05Z")
+    session = _dump_hook_sessions(host)[run]
+    assert (session["state"], session["last_active_at"]) == (
+        "approval_requested" if parallel else "running", activity_at)
+    if parallel:
+        submit("PermissionResult", "second", "2026-12-01T09:00:06Z")
+        assert _dump_hook_sessions(host)[run]["state"] == "running"
 
 
 def test_partial_admission_cannot_replace_closed_turn(sandbox_route):

@@ -1,7 +1,7 @@
 """Antigravity native plugin directory (`plugins/agent-monitor`), opt-out sentinels, and daemon RPC probe."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import socket
 import stat
+import sys
 import tempfile
 
 from platform_adapters.atomic_fs import atomic_write
@@ -208,6 +209,20 @@ def _remove_owned_plugin_files(hooks_json, plug_json, record, data_dir):
             path.unlink(missing_ok=True)
 
 
+def _plugin_lock_key(plug_dir: Path) -> str:
+    parent = plug_dir.parent.resolve()
+    if os.name == "nt":
+        return digest(os.fsencode(os.path.normcase(parent / plug_dir.name)))[:24]
+    ancestor = parent
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    info = ancestor.stat()
+    tail = str(parent.relative_to(ancestor) / plug_dir.name)
+    if sys.platform == "darwin":
+        tail = tail.casefold()
+    return digest(os.fsencode(f"{info.st_dev}:{info.st_ino}/{tail}"))[:24]
+
+
 def apply_antigravity_native_plugin(
     mgr,
     action: str,
@@ -218,12 +233,17 @@ def apply_antigravity_native_plugin(
 ) -> dict:
     """Manage `~/.gemini/config/plugins/agent-monitor/{plugin.json, hooks.json}` without touching global hooks.json."""
     plug_dir = antigravity_plugin_dir(mgr.home, mgr.env)
-    lock = nullcontext()
-    if action in ("enable", "repair", "disable"):
-        canonical = plug_dir.parent.resolve() / plug_dir.name
-        key = digest(os.fsencode(os.path.normcase(canonical)))[:24]
-        lock = RoutingLock(Path(tempfile.gettempdir()) / f"agent-monitor-agy-plugin-{key}.lock")
-    with lock:
+    with ExitStack() as locks:
+        if action in ("enable", "repair", "disable"):
+            lock_dir = Path(tempfile.gettempdir())
+            if os.name != "nt":
+                # Hold a stable path lock across mkdir, which changes the nearest ancestor's inode.
+                path = str(plug_dir.parent.resolve() / plug_dir.name)
+                path = path.casefold() if sys.platform == "darwin" else path
+                path_key = digest(os.fsencode(path))[:24]
+                locks.enter_context(RoutingLock(lock_dir / f"agent-monitor-agy-plugin-{path_key}.lock"))
+            key = _plugin_lock_key(plug_dir)
+            locks.enter_context(RoutingLock(lock_dir / f"agent-monitor-agy-plugin-{key}.lock"))
         return _apply_native_plugin(mgr, action, journal, record, installed, plug_dir)
 
 
