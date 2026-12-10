@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import re
 
+from collector._hook_waits import WaitContext
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
 
@@ -149,6 +150,14 @@ def _apply_activity(identity: dict, record: dict, name: str, kind: str, activity
         identity["activity"] = "thinking"
 
 
+def _observe_hook(queue, identity, kind, turn, request, **extra):
+    key = alias("request", request) if isinstance(request, str) and request else None
+    if getattr(queue, "tracks_hook_waits", False):
+        extra["wait_context"] = WaitContext((key,) if key else (), None, explicit_turn=turn is not None,
+                                            explicit_request=key is not None)
+    return queue.observe_hook(identity, kind, turn=turn, request=key, **extra)
+
+
 def observe(record, redactor, queue, *, activity_classifier=classify_tool_activity, title_lookup=None):
     """Map one Kimi Code hook stdin JSON object to a redacted V1 read-only observation."""
     if not isinstance(record, dict):
@@ -214,20 +223,15 @@ def observe(record, redactor, queue, *, activity_classifier=classify_tool_activi
 
     if name in ("PostToolUse", "PostToolUseFailure") and sync_ask:
         ask_req = record.get("request_id") or record.get("tool_call_id") or record.get("tool_use_id")
-        ask_req_alias = alias("request", ask_req) if isinstance(ask_req, str) and ask_req else None
         if name == "PostToolUse" and error is None:
             kind = "reply.received"
             request = ask_req
         else:
-            queue.observe_hook(dict(identity), "reply.received", turn=turn_alias, request=ask_req_alias, **extra)
+            _observe_hook(queue, dict(identity), "reply.received", turn_alias, ask_req, **extra)
 
     _apply_activity(identity, record, name, kind, activity_classifier)
-    request_alias = alias("request", request) if isinstance(request, str) and request else None
-    return queue.observe_hook(
-        identity,
-        kind,
-        turn=turn_alias,
-        request=request_alias,
+    return _observe_hook(
+        queue, identity, kind, turn_alias, request,
         error=error,
         new_turn=name in ("TurnStarted", "UserPromptSubmit"),
         **extra,

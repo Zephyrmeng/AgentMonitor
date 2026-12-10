@@ -9,7 +9,7 @@ from uuid import uuid4
 from collector import _hook_waits
 from collector._relay_sources import migrate_legacy_attempts
 from collector._outbox_identity import (
-    OUTBOX_IDENTITY_SCHEMA, can_update_hook_turn, passive_identity, resolve_hook_payload,
+    OUTBOX_IDENTITY_SCHEMA, _parse_utc_epoch, can_admit_hook_turn, passive_identity, resolve_hook_payload,
     resolve_passive_identity, store_hook_session, store_passive_identity,
 )
 from desktop_runtime.outbox_paths import profile_outbox_path
@@ -43,20 +43,6 @@ _SAFE_RAW_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 def now_utc():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _parse_utc_epoch(value):
-    if not isinstance(value, str) or not value:
-        return None
-    iso = value[:-1] + "+00:00" if value.endswith("Z") else value
-    iso = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), iso)
-    try:
-        dt = datetime.fromisoformat(iso)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.timestamp()
 
 
 class Outbox:
@@ -296,8 +282,9 @@ class Outbox:
                     resolved_turn = event["payload"]["turn_id"]
             else:
                 event = event if self._insert(event, body) else None
-            if event is not None and can_update_hook_turn(
-                row[1] if row else None, resolved_turn, starts_turn=kind == "turn.started",
+            if event is not None and can_admit_hook_turn(
+                self.db, run, row, resolved_turn,
+                start_time=_parse_utc_epoch(event["observed_at"]) if kind == "turn.started" else None,
             ):
                 already_closed_same_turn = bool(row and resolved_turn == row[1] and row[2])
                 closed = kind in _TERMINAL_EVENTS or already_closed_same_turn
@@ -306,6 +293,8 @@ class Outbox:
                 else:
                     state = _HOOK_STATE_BY_KIND.get(kind, row[4] if row and row[4] else "running")
                 if wait_context is not None and not closed:
+                    if kind in ("approval.requested", "reply.requested"):
+                        state = "running"  # A replay of a settled request has no open wait.
                     state = _hook_waits.waiting_state(self.db, run, resolved_turn) or state
                 active_at = event["observed_at"]
                 stored_raw_sid = (row[5] if row and row[5] else eff_raw_sid)

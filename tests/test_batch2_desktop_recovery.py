@@ -7,11 +7,14 @@ from uuid import uuid4
 
 import pytest
 
-from collector._hook_waits import WaitContext
+from collector._hook_waits import WaitContext, requested_hints, waiting_state
+from collector.adapters import claude_hook, kimi_hook
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
 from collector.telemetry_loop import TelemetryLoop
-from desktop_runtime._hook_ipc_fallback import _dump_hook_sessions, ingest_raw_hook_record, ingest_sandbox_hook_payload
+from desktop_runtime._hook_ipc_fallback import (
+    _dump_hook_sessions, _preload_readonly_hook_sessions, ingest_raw_hook_record, ingest_sandbox_hook_payload,
+)
 from desktop_runtime._status_board import build_board_summary
 from desktop_runtime.profiles import Profile
 from shared.protocol import Reducer
@@ -174,6 +177,41 @@ def test_acknowledged_start_cannot_restore_equal_timestamp_turn(sandbox_route, d
     assert _dump_hook_sessions(host)[ident["run_id"]] == current
 
 
+def _submit_adapter_hook(core, adapter, name, at, **fields):
+    state = core.controller.state
+    path = profile_outbox_path(state.profiles_root, state.active_profile_id)
+    with Outbox(":memory:", clock=lambda: at) as sandbox:
+        _preload_readonly_hook_sessions(path, sandbox)
+        record = {"session_id": "hooks", "turn_id": "A", "hook_event_name": name, **fields}
+        event = adapter.observe(record, Redactor(), sandbox)
+        data = {**_route(core), "events": [event], "hook_sessions": list(_dump_hook_sessions(sandbox).values()),
+                "hook_wait_hints": requested_hints(sandbox.db, [event])}
+    assert ingest_sandbox_hook_payload(core, data)["accepted"] == 1
+    return data
+
+
+@pytest.mark.parametrize("replay", [True, False], ids=["acknowledged-replay", "older-first-delivery"])
+def test_direct_kimi_start_preserves_newer_ipc_turn(sandbox_route, replay):
+    core, host = sandbox_route
+    at = "2026-12-01T10:00:00Z"
+    if replay:
+        first = _submit_adapter_hook(core, kimi_hook, "TurnStarted", at)
+    second = _submit_adapter_hook(core, kimi_hook, "TurnStarted", at if replay else "2026-12-01T10:00:01Z", turn_id="B")
+    run = second["events"][0]["payload"]["run_id"]
+    current = _dump_hook_sessions(host)[run]
+    assert current["turn"] == second["events"][0]["payload"]["turn_id"]
+    if replay:
+        event_id = first["events"][0]["event_id"]
+        host.acknowledge(event_id)
+        assert host.db.execute("SELECT 1 FROM queue WHERE id=?", (event_id,)).fetchone() is None
+    else:
+        host.db.execute("DELETE FROM hook_seen_turns")  # Simulate a pre-upgrade session.
+    record = {"session_id": "hooks", "turn_id": "A", "hook_event_name": "TurnStarted"}
+    assert kimi_hook.observe(record, Redactor(), host)["observed_at"] == at
+    assert _dump_hook_sessions(host)[run] == current
+    assert host.db.execute("SELECT 1 FROM hook_seen_turns WHERE run=? AND turn=?", (run, current["turn"])).fetchone()
+
+
 def test_newest_admitted_start_in_batch_can_advance_turn(sandbox_route):
     core, host = sandbox_route
     ident = Redactor().independent("claude_code", "batched-starts", None)
@@ -210,27 +248,57 @@ def test_older_sandbox_resolution_preserves_activity_and_remaining_waits(
     assert session["last_active_at"] == activity["observed_at"]
 
 
-def test_tool_only_replay_respects_persisted_approval_settlement(sandbox_route):
+@pytest.mark.parametrize("opened_kind,result_kind,fields,wait_state", [
+    ("PermissionRequest", "ApprovalResolved", {"request_id": "first"}, "approval_requested"),
+    ("Elicitation", "ElicitationResult", {}, "awaiting_reply"),
+])
+def test_claude_tool_only_replay_respects_settlement(sandbox_route, opened_kind, result_kind, fields, wait_state):
     core, host = sandbox_route
-    ident = Redactor().independent("claude_code", "tool-replay", None)
-    opened = _sandbox_submission(core, ident, "approval.requested", request="first")
-    ingest_sandbox_hook_payload(core, opened)
-    later = "2026-12-01T09:00:10Z"
-    activity = _sandbox_submission(core, ident, "tool.started", at=later)
-    activity["hook_sessions"][0]["state"] = "approval_requested"
-    ingest_sandbox_hook_payload(core, activity)
-    run = ident["run_id"]
+
+    def submit(name, seconds, **record):
+        return _submit_adapter_hook(core, claude_hook, name, f"2026-12-01T09:00:{seconds}Z", **record)
+
+    opened = submit(opened_kind, "00", **fields)["events"][0]["payload"]
+    run, turn = opened["run_id"], opened["turn_id"]
+    assert bool(opened["request_id"]) == bool(fields)
+    activity = submit("PreToolUse", "10", tool_name="Bash")
+    assert activity["hook_sessions"][0]["state"] == _dump_hook_sessions(host)[run]["state"] == wait_state
+    submit(result_kind, "05", **fields)
+    assert waiting_state(host.db, run, turn) is None
+    session = _dump_hook_sessions(host)[run]
+    assert (session["state"], session["last_active_at"]) == ("running", activity["events"][0]["observed_at"])
+    assert ingest_sandbox_hook_payload(core, activity)["accepted"] == 1
+    assert _dump_hook_sessions(host)[run] == session
+    submit(opened_kind, "11", **({"request_id": "second"} if fields else {}))
+    assert waiting_state(host.db, run, turn) == _dump_hook_sessions(host)[run]["state"] == wait_state
+
+
+@pytest.mark.parametrize("direct", [True, False], ids=["direct-result", "ipc-result"])
+def test_kimi_permission_result_then_ipc_tool_and_new_unkeyed_request(sandbox_route, direct):
+    core, host = sandbox_route
+
+    def submit(name, at, **fields):
+        return _submit_adapter_hook(core, kimi_hook, name, at, **fields)["events"][0]["payload"]
+
+    opened = submit("PermissionRequest", "2026-12-01T09:00:00Z", id="permission", request_id="other")
+    run, turn = opened["run_id"], opened["turn_id"]
     assert _dump_hook_sessions(host)[run]["state"] == "approval_requested"
-    result = _sandbox_submission(core, ident, "approval.resolved", request="first", at="2026-12-01T09:00:05Z")
-    for submission in (result, activity):
-        assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
-        session = _dump_hook_sessions(host)[run]
-        assert (session["state"], session["last_active_at"]) == ("running", later)
+    if direct:
+        record = {"session_id": "hooks", "turn_id": "A", "hook_event_name": "PermissionResult", "id": "permission"}
+        result = kimi_hook.observe(record, Redactor(), host)["payload"]
+    else:
+        result = submit("PermissionResult", "2026-12-01T10:00:00Z", id="permission")
+    assert result["request_id"] == opened["request_id"]
+    assert _dump_hook_sessions(host)[run]["state"] == "running"
+    submit("PreToolUse", "2026-12-01T10:00:01Z", tool_name="Bash")
+    assert _dump_hook_sessions(host)[run]["state"] == "running"
+    assert waiting_state(host.db, run, turn) is None
+    assert submit("PermissionRequest", "2026-12-01T10:00:02Z")["request_id"] is None
+    assert waiting_state(host.db, run, turn) == _dump_hook_sessions(host)[run]["state"] == "approval_requested"
 
 
-def test_reply_settlement_preserves_untracked_approval_snapshot(sandbox_route):
+def test_reply_settlement_preserves_unkeyed_approval(sandbox_route):
     core, host = sandbox_route
-    # Kimi also reports unkeyed permission requests, which have only the session snapshot.
     ident = Redactor().independent("kimi_code", "mixed-waits", None)
     approval = _sandbox_submission(core, ident, "approval.requested", at="2026-12-01T09:00:10Z")
     reply = _sandbox_submission(core, ident, "reply.received", request="question", at="2026-12-01T09:00:05Z")
@@ -241,8 +309,6 @@ def test_reply_settlement_preserves_untracked_approval_snapshot(sandbox_route):
 
 @pytest.mark.parametrize("parallel", [False, True], ids=["last-permission", "another-permission"])
 def test_kimi_keyed_permission_results_preserve_host_activity(sandbox_route, parallel):
-    from collector.adapters import kimi_hook
-
     core, host = sandbox_route
     redactor = Redactor()
 
@@ -409,9 +475,6 @@ def test_remote_passive_raw_and_sandbox_use_only_confirmed_wire_source(tmp_path)
 
 @pytest.mark.parametrize("new_turn_closed", [False, True])
 def test_late_sandbox_terminal_keeps_authoritative_new_turn(tmp_path, new_turn_closed):
-    from desktop_runtime._hook_ipc_fallback import _preload_readonly_hook_sessions
-    from collector.outbox import profile_outbox_path
-
     async def exercise():
         core = _core(tmp_path)
         async with _running(core):

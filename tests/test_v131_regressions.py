@@ -1,10 +1,13 @@
 """Regression tests for v1.3.1 fixes discovered during fresh-install dogfooding."""
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import io
 import json
+import multiprocessing
 import os
 import sys
+import tempfile
 
 import pytest
 from pathlib import Path
@@ -66,8 +69,6 @@ def test_native_plugin_takeover_contends_during_disable(native_plugin_install, m
         if not alternate.exists() or not alternate.samefile(base):
             pytest.skip("requires a case-insensitive test directory")
         second.env["GEMINI_CONFIG_DIR"] = str(alternate)
-        for tail in (Path("missing/plugins/agent-monitor"), Path("plugins/agent-monitor")):
-            assert agy_ops._plugin_lock_key(base / tail) == agy_ops._plugin_lock_key(alternate / tail)
     takeover = getattr(second, action)
     backup = agy_ops.mirror_private_backup
     lock = agy_ops.RoutingLock
@@ -88,25 +89,65 @@ def test_native_plugin_takeover_contends_during_disable(native_plugin_install, m
     assert second.check("antigravity")["status"] == "connected_idle"
 
 
+def _disable_in_child(manager, tmpdir):
+    paths = []
+    lock = agy_ops.RoutingLock
+
+    def record_lock(path):
+        paths.append(path)
+        return lock(path, timeout=0)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TMPDIR", str(tmpdir))
+        patch.setattr(tempfile, "tempdir", None)
+        patch.setattr(agy_ops, "RoutingLock", record_lock)
+        return manager.disable("antigravity")["status"], paths
+
+
 def test_first_plugin_install_holds_lock_across_parent_creation(native_plugin_install, monkeypatch, tmp_path):
     _, manager, _ = native_plugin_install
     first, second = manager("installer"), manager("contender")
     config = tmp_path / "new-config"
-    first.env["GEMINI_CONFIG_DIR"] = second.env["GEMINI_CONFIG_DIR"] = str(config)
+    config.mkdir()
+    alternate = config.with_name(config.name.upper())
+    data_alias = Path("/System/Volumes/Data") / config.resolve().relative_to(config.anchor)
+    if sys.platform == "darwin" and data_alias.exists() and data_alias.samefile(config):
+        alternate = data_alias
+    elif not alternate.exists() or not alternate.samefile(config):
+        alternate = tmp_path / "home" / ".." / config.name
+    assert str(alternate) != str(config)
+    assert alternate.samefile(config) and not (config / "plugins").exists()
+    first.env["GEMINI_CONFIG_DIR"], second.env["GEMINI_CONFIG_DIR"] = str(config), str(alternate)
+    tmp_a, tmp_b = tmp_path / "tmp-a", tmp_path / "tmp-b"
+    tmp_a.mkdir()
+    tmp_b.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_a))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    lock_paths = []
     lock, write = agy_ops.RoutingLock, agy_ops.atomic_write
-    monkeypatch.setattr(agy_ops, "RoutingLock", lambda path: lock(path, timeout=0))
+
+    def record_lock(path):
+        lock_paths.append(path)
+        return lock(path, timeout=0)
+
+    monkeypatch.setattr(agy_ops, "RoutingLock", record_lock)
+    expected = (Path("/tmp") / f"agent-monitor-u{os.getuid()}-agy-native-plugin.lock" if os.name == "posix"
+                else Path(os.environ["LOCALAPPDATA"]) / "agent-monitor-agy-native-plugin.lock")
     attempts = []
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
+        def write_during_enable(path, raw):
+            if path.name == "plugin.json":
+                assert (config / "plugins").is_dir()
+                attempts.append(pool.submit(_disable_in_child, second, tmp_b).result(timeout=15))
+            write(path, raw)
 
-    def write_during_enable(path, raw):
-        if path.name == "plugin.json" and not attempts:
-            assert (config / "plugins").is_dir()
-            attempts.append(second.disable("antigravity")["status"])
-        write(path, raw)
-
-    monkeypatch.setattr(agy_ops, "atomic_write", write_during_enable)
-    assert first.enable("antigravity")["status"] == "connected_idle"
-    assert attempts == ["error"]
-    assert second.disable("antigravity")["status"] == "not_enabled"
+        monkeypatch.setattr(agy_ops, "atomic_write", write_during_enable)
+        assert first.enable("antigravity")["status"] == "connected_idle"
+        assert attempts == [("error", [expected])]
+        assert pool.submit(_disable_in_child, second, tmp_b).result(timeout=15) == ("not_enabled", [expected])
+    assert lock_paths == [expected]
 
 
 @pytest.mark.parametrize("anchor", ["owned", "missing"])
