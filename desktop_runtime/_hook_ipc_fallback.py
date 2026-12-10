@@ -9,10 +9,10 @@ import sqlite3
 
 from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
 from collector._outbox_identity import (
-    can_update_hook_turn, freeze_imported_payload, remember_hook_turn, store_hook_session,
+    _parse_utc_epoch, can_admit_hook_turn, freeze_imported_payload, remember_hook_turn, store_hook_session,
 )
 from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints, waiting_state
-from collector.outbox import Outbox, _parse_utc_epoch, _TERMINAL_STATES, profile_outbox_path
+from collector.outbox import Outbox, _TERMINAL_STATES, profile_outbox_path
 from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
 from shared.protocol import run_identity, validate_event
@@ -216,15 +216,8 @@ def _merge_hook_session(queue, session, starts, resolved_waits):
         "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?", (run,),
     ).fetchone()
     current_turn = current[1] if current else None
-    old_time = _parse_utc_epoch(current[3]) if current else None
-    start_time = starts.get((run, turn))
-    starts_turn = not closed and start_time is not None and (old_time is None or start_time >= old_time)
-    if starts_turn and turn != current_turn:
-        starts_turn = queue.db.execute(
-            "SELECT 1 FROM hook_seen_turns WHERE run=? AND turn=?", (run, turn),
-        ).fetchone() is None
-    if not can_update_hook_turn(current_turn, turn, starts_turn=starts_turn):
-        remember_hook_turn(queue.db, run, current_turn)
+    start_time = None if closed else starts.get((run, turn))
+    if not can_admit_hook_turn(queue.db, run, current, turn, start_time=start_time):
         return
 
     ident = json.loads(current[0] if current else identity)
@@ -233,6 +226,7 @@ def _merge_hook_session(queue, session, starts, resolved_waits):
         raw_sid = current[5] or raw_sid
     if turn == current_turn:
         _, _, current_closed, current_active_at, current_state, _ = current
+        old_time = _parse_utc_epoch(current_active_at)
         new_time = _parse_utc_epoch(active_at)
         if old_time is not None and (new_time is None or new_time < old_time):
             active_at = current_active_at
@@ -246,6 +240,8 @@ def _merge_hook_session(queue, session, starts, resolved_waits):
         active_wait = waiting_state(queue.db, run, turn)
         if active_wait:
             state = active_wait
+        elif state in _WAIT_EVENTS and ident["source"] in TRACKED_SOURCES:
+            state = "running"
         elif state in _WAIT_EVENTS:
             wait_kind, resolution = _WAIT_EVENTS[state]
             if (run, turn, resolution) in resolved_waits or queue.db.execute(

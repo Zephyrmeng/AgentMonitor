@@ -1,5 +1,7 @@
 """Freeze run ownership for hook and passive observations."""
+from datetime import datetime, timezone
 import json
+import re
 from uuid import uuid4
 
 from collector.redactor import UNMAPPED_PROJECT
@@ -73,9 +75,31 @@ def resolve_hook_payload( base_identity, ownership, display, telemetry, clean_ra
     return ident, resolved_turn, raw_sid, payload
 
 
-def can_update_hook_turn(current_turn, incoming_turn, *, starts_turn):
-    """Only a start boundary can replace a different authoritative turn."""
-    return current_turn is None or incoming_turn == current_turn or starts_turn
+def _parse_utc_epoch(value):
+    if not isinstance(value, str) or not value:
+        return None
+    iso = value[:-1] + "+00:00" if value.endswith("Z") else value
+    iso = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), iso)
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def can_admit_hook_turn(db, run, current, incoming_turn, *, start_time):
+    """A different turn needs a fresh start at or after the current activity."""
+    if current is None or current[1] == incoming_turn:
+        return True
+    active_time = _parse_utc_epoch(current[3])
+    if start_time is not None and (active_time is None or start_time >= active_time):
+        seen = db.execute("SELECT 1 FROM hook_seen_turns WHERE run=? AND turn=?", (run, incoming_turn)).fetchone()
+        if seen is None:
+            return True
+    remember_hook_turn(db, run, current[1])  # Pre-upgrade sessions may have no history yet.
+    return False
 
 
 def remember_hook_turn(db, run, turn):

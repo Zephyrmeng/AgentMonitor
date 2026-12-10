@@ -19,7 +19,9 @@ CREATE INDEX IF NOT EXISTS hook_waits_pending ON hook_waits(run,kind) WHERE reso
 CREATE INDEX IF NOT EXISTS hook_waits_history ON hook_waits(resolved) WHERE resolved > 0;
 """
 _HISTORY_LIMIT = 1024
-TRACKED_SOURCES = frozenset({"claude_code", "codex_cli", "codex_desktop", "workbuddy", "codebuddy", "deepseek_harness"})
+TRACKED_SOURCES = frozenset({
+    "claude_code", "codex_cli", "codex_desktop", "workbuddy", "codebuddy", "deepseek_harness", "kimi_code",
+})
 _WAIT_TO_RESOLUTION = {
     "approval.requested": "approval.resolved", "reply.requested": "reply.received",
 }
