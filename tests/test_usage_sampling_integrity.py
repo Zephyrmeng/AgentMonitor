@@ -13,6 +13,8 @@ from collector import usage_dsh_probe, usage_local_probes, usage_probe
 from collector.telemetry_loop import TelemetryLoop
 from collector.usage_online_cache import ONLINE_QUOTA_CACHE_FILENAME, load_online_quota_cache
 from collector.usage_online_probes import OnlineQuotaCoordinator, merge_local_and_online_usage, parse_qoder_usage_info
+from collector.usage_probe_common import base_source_summary
+from desktop_runtime._status_board_quota import project_quota_items
 from shared.protocol import Reducer, validate_event
 
 UTC = timezone.utc
@@ -29,6 +31,47 @@ def heartbeat(seq, summary):
     validate_event(event)
     WIRE.validate(event)
     return event
+
+
+def test_recent_online_quota_keeps_its_own_clock_when_merged_with_local_tokens():
+    local = {"captured_at": NOW, "sources": [base_source_summary("codex_cli", source_updated_at=NOW, today_total=17)]}
+    later = NOW_DT + timedelta(minutes=10)
+    overlay = {"quota_kind": "rolling_windows", "source_updated_at": "2026-05-10T12:10:00Z", "window_5h_used_pct": 20}
+    summary = merge_local_and_online_usage(local, {"codex_cli": overlay}, now=later)
+    heartbeat(1, summary)
+    item = project_quota_items(summary, now=later)[0]
+    assert (item["quota_state"], item["today_total_tokens"], item["min_remaining_pct"]) == ("fresh", 17, 80)
+
+
+def test_future_online_only_observation_is_stale_at_projection():
+    later = NOW_DT + timedelta(minutes=15)
+    overlay = {"quota_kind": "rolling_windows", "source_updated_at": "2026-05-10T13:00:00Z", "window_5h_used_pct": 20}
+    summary = merge_local_and_online_usage(None, {"codex_cli": overlay}, now=later)
+    heartbeat(1, summary)
+    assert project_quota_items(summary, now=later)[0]["quota_state"] == "stale"
+
+
+def test_cached_future_quota_ages_from_receipt_across_heartbeats(tmp_path, monkeypatch):
+    now = NOW_DT
+    coordinator = OnlineQuotaCoordinator(enabled=True, sources=["codex_cli"], state_dir=tmp_path,
+                                         background=False, interval_s=3600, clock=lambda: now.timestamp())
+    calls = []
+
+    def future_quota(source, at):
+        calls.append(at)
+        return {"quota_kind": "rolling_windows", "source_updated_at": "2026-05-10T12:15:00Z", "window_5h_used_pct": 20}
+
+    monkeypatch.setattr(coordinator, "_probe_one", future_quota)
+    for elapsed, expected in [(0, "fresh"), (900, "stale")]:
+        now = NOW_DT + timedelta(seconds=elapsed)
+        summary = coordinator.enrich_usage_summary(None, elapsed)
+        heartbeat(elapsed + 1, summary)
+        assert summary["captured_at"] == NOW
+        item = project_quota_items(summary, now=now)[0]
+        assert (item["quota_state"], item["source_updated_at"]) == (expected, NOW)
+    assert calls == [NOW_DT]
+    persisted = load_online_quota_cache(tmp_path / ONLINE_QUOTA_CACHE_FILENAME, now=now)
+    assert persisted["codex_cli"]["source_updated_at"] == NOW
 
 
 @pytest.mark.parametrize("state", ["fresh", "auth_expired", "probe_error", "stale"])

@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 
 from collector.claude_statusline_bridge import format_utc, parse_timestamp
-from collector.usage_online_cache import refresh_cached_overlay_expiry
+from collector.usage_online_cache import MAX_QUOTA_FUTURE_SKEW_S, refresh_cached_overlay_expiry
 from collector.usage_probe_common import base_source_summary, mark_expired_windows
 
 _DAILY = ("today_total_tokens", "today_input_tokens", "today_output_tokens",
@@ -91,7 +91,6 @@ def _merge_quota(local, online, now):
 
 def merge_local_and_online_usage(local_summary: dict | None, online_overlays: dict[str, dict], *, now=None):
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
-    captured = local_summary["captured_at"] if local_summary is not None else format_utc(now_dt)
     by_source = {item["source"]: refresh_cached_overlay_expiry(item, now_dt)
                  for item in (local_summary or {}).get("sources", [])}
     for source, overlay in online_overlays.items():
@@ -101,5 +100,11 @@ def merge_local_and_online_usage(local_summary: dict | None, online_overlays: di
             by_source[source] = base_source_summary(source, source_updated_at=overlay.get("source_updated_at"))
         _merge_quota(by_source[source], deepcopy(overlay), now_dt)
     if by_source or local_summary is not None:
+        if local_summary is not None:
+            captured = local_summary["captured_at"]
+        else:
+            observed = (parse_timestamp(item.get("source_updated_at")) for item in by_source.values())
+            trusted = (stamp for stamp in observed if stamp and (stamp - now_dt).total_seconds() <= MAX_QUOTA_FUTURE_SKEW_S)
+            captured = format_utc(min(trusted, default=now_dt))
         return {"captured_at": captured, "sources": list(by_source.values())}
     return None

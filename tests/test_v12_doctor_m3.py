@@ -151,7 +151,7 @@ def _assert_no_private_leak(text: str, tmp_path: Path) -> None:
     assert "/var/folders/" not in text
     assert "pytest-of-" not in text
     if len(real_user) >= 3 and real_user.lower() not in ("root", "user", "test", "runner"):
-        component = rf"""[/\\]{re.escape(real_user)}(?=[/\\\s"'`\)\]}},:;>]|$)"""
+        component = rf"""[/\\]{re.escape(real_user)}(?=[/\\\s"'`\)\]}},:;>?#]|$)"""
         assert re.search(component, text) is None
 
 
@@ -168,6 +168,8 @@ def test_no_private_leak_allows_public_agent_monitor_path(tmp_path, monkeypatch)
     ".../agent",
     'path=".../agent"',
     "path .../agent, config missing",
+    "file:///mnt/profiles/agent?view=1",
+    "file:///mnt/profiles/agent#top",
 ])
 def test_no_private_leak_rejects_agent_as_path_component(tmp_path, monkeypatch, leak):
     monkeypatch.setattr(getpass, "getuser", lambda: "agent")

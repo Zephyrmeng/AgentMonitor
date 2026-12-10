@@ -11,7 +11,7 @@ from collector.claude_statusline_bridge import format_utc, parse_timestamp
 from collector.usage_dsh_probe import probe_deepseek_online_quota
 from collector.usage_online_cache import (
     load_online_quota_cache,
-    resolve_online_quota_cache_path, sanitize_cached_overlay, save_online_quota_cache,
+    resolve_online_quota_cache_path, sanitize_cached_overlay, save_online_quota_cache, stamp_received_overlay,
 )
 from collector.usage_online_codex import default_codex_rpc_runner, probe_codex_online_quota
 from collector.usage_online_parsers import (
@@ -381,6 +381,9 @@ class OnlineQuotaCoordinator:
             now_iso = format_utc(now_dt) or "1970-01-01T00:00:00Z"
             try:
                 fresh = self._probe_one(src, now_dt)
+                if isinstance(fresh, dict):
+                    received_at = datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
+                    fresh = stamp_received_overlay(fresh, received_at)
             except Exception:
                 fresh = None if src == "codex_cli" else {"quota_state": "probe_error", "source_updated_at": now_iso}
         except Exception:
