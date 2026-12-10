@@ -242,7 +242,7 @@ class DshProjcachePoller:
             tr.pending_reply_req_id = req_id
             tr.phase = "awaiting_reply"
             emitted = True
-        elif tr.phase == "awaiting_reply" or tr.pending_reply_req_id is not None:
+        elif sig.awaiting_reply is False and tr.pending_reply_req_id is not None:
             self._emit_to(events, "reply.received", ident, tid, obs_iso, active=True, request_id=tr.pending_reply_req_id)
             tr.pending_reply_req_id = None
             tr.phase = "running"
@@ -371,6 +371,8 @@ class DshProjcachePoller:
 
                     term_kind = sig.explicit_terminal
                     if term_kind == "run.idle" and sig.last_turn_end_kind is None:
+                        if tr.phase == "awaiting_reply" and sig.awaiting_reply is not None:
+                            self._sync_reply_wait(events, tr, sig, ident, tr.turn_id, obs_iso)
                         if tr.phase == "running":
                             self._emit_to(events, "run.idle", ident, tr.turn_id, obs_iso, active=False)
                             tr.phase = "inferred_idle"

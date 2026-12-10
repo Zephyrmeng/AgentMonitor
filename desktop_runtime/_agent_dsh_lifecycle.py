@@ -10,7 +10,7 @@ from ._agent_dsh_discovery import (
 from ._agent_dsh_profiles import DshBridgeScan, clean_legacy_root_cordis_patch, format_dsh_connected_guidance, scan_dsh_profiles
 from ._agent_dsh_storage import (
     DSH_PATCH_PLAN, cleanup_all_dsh_hook_artifacts, commit_observer_profiles,
-    commit_profile_hooks, digest_bytes, managed_profiles, remove_owned_dsh_hooks, run_dsh_installer_action,
+    commit_profile_hooks, digest_bytes, managed_profiles, preflight_profile_patch, remove_owned_dsh_hooks, run_dsh_installer_action,
 )
 from ._agent_hooks_dsh import (
     DSH_BRIDGE_INCOMPATIBLE_DETAIL, DSH_BRIDGE_MISSING_DETAIL, DSH_HOOKS_FILENAME,
@@ -165,7 +165,8 @@ def _inspect_hooks_file(
     if not owned:
         if groups:
             all_self = allow_self_adopt and all(
-                not items or (len(items) == 1 and _is_clean_instance_dsh_group(ev, items[0], state_file, command))
+                ev in desired and (items == [] or (len(items) == 1
+                    and _is_clean_instance_dsh_group(ev, items[0], state_file, command)))
                 for ev, items in groups.items()
             )
             if not all_self:
@@ -255,6 +256,14 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             if not installed and not has_live:
                 mgr._write_manifest_only(journal, agent, None)
                 return mgr._inactive(agent, False)
+            if scan.compatible_profiles and not scan.observer_profiles:
+                _inspect_hooks_file(hooks_path, desired, owned=False, state_file=mgr.state_file,
+                                    command=command, allow_self_adopt=True)
+                preflight_profile_patch(root_patch, hooks_path, owned=has_live)
+                for _, prof_patch in scan.compatible_profiles:
+                    preflight_profile_patch(prof_patch, hooks_path, owned=has_live)
+                if not mgr._helper_ready():
+                    raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
             clean_legacy_root_cordis_patch(
                 root_patch, hooks_path,
                 legacy_record=record if isinstance(record, dict) else None,
@@ -266,12 +275,9 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                     None, allow_tampered=True, force_manifest=True,
                 )
             elif scan.compatible_profiles:
-                if not mgr._helper_ready():
-                    raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
                 new_rec = commit_profile_hooks(
                     mgr, journal, root_patch, hooks_path, command, desired, desired_hooks_bytes,
-                    scan.compatible_profiles, record if isinstance(record, dict) else None,
-                    allow_tampered=True, force_manifest=True,
+                    scan.compatible_profiles, None, force_manifest=True,
                 )
             else:
                 cleanup_all_dsh_hook_artifacts(
@@ -339,14 +345,8 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
                           for name, _ in scan.incompatible_profiles}
 
         for _, prof_patch in scan.compatible_profiles:
-            p_state, _ = inspect_dsh_cordis_patch(read_raw_file(prof_patch), hooks_path)
             is_managed_prof = rec_state == "valid_profile_hooks" and prof_patch.resolve() in managed_prof_map
-            if p_state == "duplicated":
-                raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
-            if p_state == "tampered":
-                raise HookConflict(DSH_PATCH_EDITED_DETAIL if is_managed_prof else DSH_PATCH_UNOWNED_DETAIL)
-            if not is_managed_prof and p_state == "exact":
-                raise HookConflict(DSH_PATCH_UNOWNED_DETAIL)
+            preflight_profile_patch(prof_patch, hooks_path, owned=is_managed_prof)
 
         missing: list[str] = []
         drifted = False

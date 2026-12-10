@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
+from time import time_ns
 from uuid import uuid4
 
 from collector.redactor import alias
@@ -14,7 +15,10 @@ CREATE TABLE IF NOT EXISTS hook_waits (
     request TEXT NOT NULL, keys TEXT NOT NULL, tool TEXT, resolved INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run, turn, kind, request)
 );
+CREATE INDEX IF NOT EXISTS hook_waits_pending ON hook_waits(run,kind) WHERE resolved=0;
+CREATE INDEX IF NOT EXISTS hook_waits_history ON hook_waits(resolved) WHERE resolved > 0;
 """
+_HISTORY_LIMIT = 1024
 TRACKED_SOURCES = frozenset({"claude_code", "codex_cli", "codex_desktop", "workbuddy", "codebuddy", "deepseek_harness"})
 _WAIT_TO_RESOLUTION = {
     "approval.requested": "approval.resolved", "reply.requested": "reply.received",
@@ -32,6 +36,7 @@ class WaitContext:
     settle: tuple[str, ...] = ()
     unkeyed_progress: bool = False
     explicit_turn: bool = False
+    explicit_request: bool = False
 
 
 def request_keys(record, *, question=False):
@@ -54,12 +59,16 @@ def observe_with_waits(queue, identity, kind, record, *, turn=None, error=None,
         tool = alias("tool", name.strip().lower()) if isinstance(name, str) and name.strip() else None
         if kind in _WAIT_TO_RESOLUTION and not keys and tool:
             request = alias("request", uuid4().hex)
-        extra["wait_context"] = WaitContext(keys, tool, settle, unkeyed_progress, turn is not None)
+        primary = record.get("request_id")
+        extra["wait_context"] = WaitContext(keys, tool, settle, unkeyed_progress, turn is not None,
+                                            isinstance(primary, str) and bool(primary.strip()))
     return queue.observe_hook(identity, kind, turn=turn, request=request, error=error, **extra)
 
 
-def read_waits(db, run, turn=None):
-    sql = "SELECT turn,kind,request,keys,tool FROM hook_waits WHERE run=? AND resolved=0"
+def read_waits(db, run, turn=None, *, include_resolved=False):
+    sql = "SELECT turn,kind,request,keys,tool FROM hook_waits WHERE run=?"
+    if not include_resolved:
+        sql += " AND resolved=0"
     if turn is not None:
         return db.execute(sql + " AND turn=?", (run, turn)).fetchall()
     return db.execute(sql, (run,)).fetchall()
@@ -68,9 +77,19 @@ def read_waits(db, run, turn=None):
 def _matching_wait(rows, kind, context, turn, *, direct):
     candidates = [row for row in rows if row[1] == kind]
     if context.keys:
-        exact = [row for row in candidates if set(context.keys).intersection(json.loads(row[3]))]
-        primary = [row for row in exact if row[2] == context.keys[0]]
-        return (primary or exact)
+        if context.explicit_request:
+            primary = [row for row in candidates if row[2] == context.keys[0]]
+            if primary:
+                return primary
+            known = [row for row in candidates if context.keys[0] in json.loads(row[3])]
+            if known:
+                return known
+        keys = set(context.keys)
+        matches = [row for row in candidates if row[2] in keys or keys.intersection(json.loads(row[3]))]
+        if context.explicit_request and len(matches) == 1 and matches[0][2] not in keys:
+            # Both records name different requests. Sharing a tool is insufficient.
+            return []
+        return matches
     if direct or context.unkeyed_progress:
         return [row for row in candidates if row[0] == turn and not json.loads(row[3])
                 and (row[4] is None or row[4] == context.tool)]
@@ -85,7 +104,7 @@ def hook_settlements(db, event, context, previous_state):
     if not context.settle and direct_kind is None:
         return [], turn, request
     all_turns = context.keys and not context.explicit_turn
-    rows = read_waits(db, run, None if all_turns else turn)
+    rows = read_waits(db, run, None if all_turns else turn, include_resolved=bool(context.keys))
     resolves = []
     for resolution in context.settle:
         wait_kind = _RESOLUTION_TO_WAIT[resolution]
@@ -102,8 +121,23 @@ def hook_settlements(db, event, context, previous_state):
         if len(matches) == 1:
             return resolves, matches[0][0], matches[0][2] or None
         if len(matches) > 1:
-            return resolves, turn, None
+            return resolves, None, None  # Ambiguous results must not settle even an unkeyed wait.
     return resolves, turn, request
+
+
+def _prune_history(db):
+    # Older settlements still disambiguate tool-only results while a parallel wait is open.
+    db.execute("""
+        DELETE FROM hook_waits WHERE rowid IN (
+            SELECT old.rowid FROM (
+                SELECT rowid, run, kind, keys FROM hook_waits WHERE resolved > 0
+                ORDER BY resolved DESC, rowid DESC LIMIT -1 OFFSET ?
+            ) old WHERE NOT EXISTS (
+                SELECT 1 FROM hook_waits live, json_each(live.keys) lk, json_each(old.keys) ok
+                WHERE live.resolved=0 AND live.run=old.run AND live.kind=old.kind AND lk.value=ok.value
+            )
+        )
+    """, (_HISTORY_LIMIT,))
 
 
 def update_wait(db, event, context=None):
@@ -124,9 +158,17 @@ def update_wait(db, event, context=None):
         return
     for wait_kind in kinds:
         if request:
-            db.execute("INSERT INTO hook_waits (run,turn,kind,request,keys,resolved) VALUES(?,?,?,?,?,1) "
-                       "ON CONFLICT(run,turn,kind,request) DO UPDATE SET resolved=1",
-                       (run, turn, wait_kind, request, "[]"))
+            binding = (run, turn, wait_kind, request)
+            previous = db.execute("SELECT keys,resolved FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=?",
+                                  binding).fetchone()
+            keys = json.loads(previous[0]) if previous else []
+            if context and (not previous or not previous[1]):
+                keys = list(dict.fromkeys([*keys, *context.keys]))
+            # Old databases use 1 for settled. Positive timestamps retain that meaning and order eviction.
+            db.execute("INSERT INTO hook_waits (run,turn,kind,request,keys,resolved) VALUES(?,?,?,?,?,?) "
+                       "ON CONFLICT(run,turn,kind,request) DO UPDATE SET resolved=excluded.resolved, keys=excluded.keys",
+                       (*binding, json.dumps(keys), time_ns()))
+            _prune_history(db)
         else:
             db.execute("DELETE FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=''",
                        (run, turn, wait_kind))
@@ -148,7 +190,7 @@ def requested_hints(db, events):
         if kind not in _WAIT_TO_RESOLUTION:
             continue
         payload = event["payload"]
-        row = db.execute("SELECT keys,tool FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=?",
+        row = db.execute("SELECT keys,tool FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=? AND resolved=0",
                          (payload["run_id"], payload["turn_id"], kind, payload["request_id"] or "")).fetchone()
         if row is not None:
             hints[event["event_id"]] = {"keys": json.loads(row[0]), "tool": row[1]}
@@ -173,6 +215,8 @@ def _is_alias(value, prefix):
 
 def persist_hook_events(queue, event, context, previous_state):
     settlements, turn, request = hook_settlements(queue.db, event, context, previous_state)
+    if turn is None:
+        return None
     payload = event["payload"]
     if (turn, request) != (payload["turn_id"], payload["request_id"]):
         event = {**event, "payload": {**payload, "turn_id": turn, "request_id": request}}
@@ -188,7 +232,7 @@ def persist_hook_events(queue, event, context, previous_state):
         extra["observed_at"] = event["observed_at"]
         if not queue._insert(extra):
             break
-        update_wait(queue.db, extra)
+        update_wait(queue.db, extra, context)
     else:
         queue.seq += 1
         event["seq"] = queue.seq
@@ -204,4 +248,3 @@ def persist_hook_events(queue, event, context, previous_state):
     queue.db.execute("RELEASE hook_settlement")
     queue._count("rejected_hook_settlement")
     return None
-

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+from collector.hook_cli import INVALID_HOOK_TIME, RECEIPT_TIME_PRODUCER, hook_observed_at
 from collector.redactor import alias
 from shared.protocol.control import validate_scope
 
@@ -173,7 +174,12 @@ def core_observe_local_resolution(core, events, *, settled_at_override: str | No
         if not eff_settled_at and isinstance(raw_times, dict) and isinstance(ev_id, str):
             eff_settled_at = raw_times.get(ev_id)
         if not eff_settled_at:
-            eff_settled_at = event.get("observed_at")
+            eff_settled_at = hook_observed_at(event)
+        if event.get("producer_id") == RECEIPT_TIME_PRODUCER:
+            eff_settled_at = INVALID_HOOK_TIME
+        if terminal and eff_settled_at == INVALID_HOOK_TIME:
+            # A normalized request key can also be a tool alias. Only the raw hook identifies its explicit request.
+            continue
         try:
             removed.extend(gate.resolve_locally(
                 run_id=payload.get("run_id") or event.get("run_id"),
@@ -186,7 +192,7 @@ def core_observe_local_resolution(core, events, *, settled_at_override: str | No
 
 def core_observe_raw_hook_settlement(core, source: str, record: dict, events=None) -> list[str]:
     """Best-effort auto-withdraw for raw hook records that settle locally without producing events."""
-    settled_at = record.get("observed_at") if isinstance(record, dict) and isinstance(record.get("observed_at"), str) else None
+    settled_at = hook_observed_at(record)
     event_batch = events if isinstance(events, (list, tuple)) else ()
     if settled_at:
         _remember_raw_settled_at(core, event_batch, settled_at)
@@ -221,9 +227,12 @@ def core_observe_raw_hook_settlement(core, source: str, record: dict, events=Non
             (ev.get("observed_at") for ev in event_batch if isinstance(ev, dict) and isinstance(ev.get("observed_at"), str)),
             None,
         )
+    if terminal:
+        explicit = record.get("request_id")
+        request_id = (explicit.strip() if settled_at == INVALID_HOOK_TIME and isinstance(explicit, str) else None) or None
     for run_id in dict.fromkeys(run_ids):
         try:
-            removed.extend(gate.resolve_locally(run_id=run_id, request_id=None if terminal else request_id,
+            removed.extend(gate.resolve_locally(run_id=run_id, request_id=request_id,
                                                 reason="local_settled", from_hook=dsh_request,
                                                 settled_at=settled_at, terminal=terminal))
         except Exception:

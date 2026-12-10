@@ -414,7 +414,7 @@ def is_kimi_session_lock_alive(
     pid = holder.get("pid")
     if type(pid) is not int or pid <= 0:
         return None
-    return process.is_pid_alive(pid)
+    return process.probe_pid_liveness(pid)
 
 
 def lookup_zcode_title(session_id: str, *, zcode_dir: str | Path | None = None) -> str | None:

@@ -107,3 +107,70 @@ def test_enqueue_passive_rejection_does_not_persist_unaccepted_identity(tmp_path
         validate_event(passive)
         assert queue.enqueue_passive(passive) is False
         assert passive_identity(queue.db, "r-passive-rejected") is None
+
+
+@pytest.mark.parametrize("adapter", [claude_hook, codex_hook, workbuddy_hook, codebuddy_hook, deepseek_harness_hook])
+def test_replayed_resolution_preserves_parallel_approval_on_same_tool(tmp_path, adapter):
+    db = tmp_path / "outbox.sqlite"
+
+    def observe(name, **fields):
+        record = {"hook_event_name": name, "session_id": "session", "tool_use_id": "shared", **fields}
+        args = ("codex_cli", Redactor()) if adapter is codex_hook else (Redactor(),)
+        with Outbox(db) as queue:
+            return adapter.observe(record, *args, queue)
+
+    first = observe("PermissionRequest", request_id="A")["payload"]
+    second = observe("PermissionRequest", request_id="B")["payload"]
+    for _ in range(2):
+        result = observe("ApprovalResolved", request_id="A")["payload"]
+        assert (result["turn_id"], result["request_id"]) == (first["turn_id"], first["request_id"])
+    observe("ApprovalResolved")  # The shared tool key alone is ambiguous even after A closes.
+    observe("PostToolUse")
+    reducer = Reducer()
+    with Outbox(db) as queue:
+        for event in queue.peek_batch(32)[0]:
+            reducer.apply_event(event)
+    pending, = reducer.build_snapshot(NOW)["pending_items"]
+    assert pending["request_id"] == second["request_id"]
+    assert observe("ApprovalResolved", request_id="B")["payload"]["request_id"] == second["request_id"]
+
+
+def test_history_eviction_keeps_settled_key_while_its_tool_is_shared(tmp_path, monkeypatch):
+    from collector import _hook_waits
+
+    monkeypatch.setattr(_hook_waits, "_HISTORY_LIMIT", 1)
+    with Outbox(tmp_path / "outbox.sqlite") as queue:
+        def observe(kind, **fields):
+            return claude_hook.observe({"hook_event_name": kind, "session_id": "s", **fields}, Redactor(), queue)
+
+        observe("PermissionRequest", request_id="A", tool_use_id="shared")
+        second = observe("PermissionRequest", request_id="B", tool_use_id="shared")
+        observe("ApprovalResolved", request_id="A")
+        for request in ("other1", "other2"):
+            observe("ApprovalResolved", request_id=request)
+        assert queue.db.execute("SELECT COUNT(*) FROM hook_waits WHERE resolved>0").fetchone() == (2,)
+        observe("ApprovalResolved", tool_use_id="shared")
+        observe("ApprovalResolved", request_id="A", tool_use_id="shared")
+        reducer = Reducer()
+        for event in queue.peek_batch(32)[0]:
+            reducer.apply_event(event)
+        pending, = reducer.build_snapshot(NOW)["pending_items"]
+        assert pending["request_id"] == second["payload"]["request_id"]
+        observe("ApprovalResolved", request_id="B")
+        assert queue.db.execute("SELECT COUNT(*) FROM hook_waits WHERE resolved>0").fetchone() == (1,)
+
+
+def test_unknown_primary_cannot_claim_the_tool_only_wait_on_a_shared_call(tmp_path):
+    with Outbox(tmp_path / "outbox.sqlite") as queue:
+        def observe(name, **fields):
+            return claude_hook.observe({"hook_event_name": name, "session_id": "s", "tool_use_id": "shared",
+                                        **fields}, Redactor(), queue)
+        observe("PermissionRequest", request_id="A")
+        tool_only = observe("PermissionRequest")
+        observe("ApprovalResolved", request_id="A")
+        observe("ApprovalResolved", request_id="unseen")
+        reducer = Reducer()
+        for event in queue.peek_batch(16)[0]:
+            reducer.apply_event(event)
+        pending, = reducer.build_snapshot(NOW)["pending_items"]
+        assert pending["request_id"] == tool_only["payload"]["request_id"]

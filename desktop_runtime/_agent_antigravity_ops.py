@@ -14,6 +14,7 @@ from platform_adapters.process import is_pid_alive
 
 from ._agent_hooks import HookConflict, digest, expected_groups, json_bytes, plain_file, read_document, read_raw_file
 from ._agent_hooks_extended import has_active_legacy_antigravity_group, is_agent_monitor_command
+from ._agent_ownership import is_instance_handler
 from ._route_config import mirror_private_backup
 from .diagnostics import VERSION
 
@@ -91,6 +92,7 @@ def clean_legacy_antigravity_global_hooks(
     global_hooks_path: Path,
     state_file: Path,
     data_dir: Path,
+    expected_command: str = "",
 ) -> bool:
     """Safely remove AgentMonitor's legacy `agent_monitor_desktop` group from `~/.gemini/config/hooks.json`."""
     target = _resolve_preserving_dotfiles_symlink(global_hooks_path)
@@ -112,13 +114,15 @@ def clean_legacy_antigravity_global_hooks(
             continue
         retained = []
         for item in items:
-            if isinstance(item, dict) and is_agent_monitor_command(item.get("command")):
+            if isinstance(item, dict) and "hooks" not in item and is_instance_handler(
+                "antigravity", item, state_file, expected_command,
+            ):
                 changed = True
                 continue
             handlers = item.get("hooks") if isinstance(item, dict) else None
             if isinstance(handlers, list):
                 kept = [handler for handler in handlers if not (
-                    isinstance(handler, dict) and is_agent_monitor_command(handler.get("command")))]
+                    isinstance(handler, dict) and is_instance_handler("antigravity", handler, state_file, expected_command))]
                 if kept != handlers:
                     changed = True
                     if not kept and item.keys() <= {"matcher", "hooks"}:
@@ -299,7 +303,7 @@ def apply_antigravity_native_plugin(
             mirror_private_backup(mgr.data_dir, agent, plug_json, cur_plug_raw)
         atomic_write(plug_json, desired_plug_bytes)
         atomic_write(hooks_json, desired_hooks_bytes)
-        clean_legacy_antigravity_global_hooks(global_hooks, mgr.state_file, mgr.data_dir)
+        clean_legacy_antigravity_global_hooks(global_hooks, mgr.state_file, mgr.data_dir, command)
         new_rec = {
             "mode": "native_plugin",
             "path": str(hooks_json),
