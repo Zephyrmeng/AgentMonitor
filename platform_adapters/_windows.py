@@ -85,15 +85,16 @@ def open_lock(path):
         raise
 
 
-def process_is_alive(pid):
-    handle = _api(_k32, "OpenProcess", _H, _D, w.BOOL, _D)(0x101000, False, pid)
+def probe_pid_liveness(pid):
+    # A process handle is signalled on exit. SYNCHRONIZE is the only right needed.
+    handle = _api(_k32, "OpenProcess", _H, _D, w.BOOL, _D)(0x00100000, False, pid)
     if not handle:
-        return False
+        return False if c.get_last_error() == 87 else None  # ERROR_INVALID_PARAMETER: no such PID
     try:
-        status = _D()
-        return bool(_api(_k32, "GetExitCodeProcess", w.BOOL, _H, _P)(handle, c.byref(status))
-                    and status.value == 259
-                    and _api(_k32, "WaitForSingleObject", _D, _H, _D)(handle, 0) == 258)
+        status = _api(_k32, "WaitForSingleObject", _D, _H, _D)(handle, 0)
+        if status == 0:  # WAIT_OBJECT_0
+            return False
+        return True if status == 258 else None  # WAIT_TIMEOUT or an inconclusive wait
     finally:
         _close(handle)
 

@@ -166,3 +166,23 @@ def test_antigravity_disable_checks_native_ownership_and_ignores_manual_conflict
         assert not hooks.exists() and not plugin.exists()
     else:
         assert [path.read_bytes() for path in (hooks, plugin)] == before
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_legacy_antigravity_cleanup_preserves_other_instance_in_mixed_groups(tmp_path, platform):
+    from desktop_runtime._agent_antigravity_ops import clean_legacy_antigravity_global_hooks
+    from desktop_runtime._agent_hooks import hook_command
+
+    path = tmp_path / "hooks.json"
+    state = tmp_path / "instance one's state.json"
+    def handler(target):
+        return {"type": "command", "command": hook_command(["agent-monitor-hook"], target, "antigravity", platform)}
+
+    own, foreign = handler(state), handler(state.with_suffix(".json.old"))
+    user = {"type": "command", "command": "user-handler"}
+    path.write_text(json.dumps({"agent_monitor_desktop": {"enabled": True,
+        "Stop": [own, foreign, {"matcher": "*", "hooks": [foreign, own, user]}]}}))
+    assert clean_legacy_antigravity_global_hooks(path, state, tmp_path / "data")
+    assert json.loads(path.read_bytes()) == {"agent_monitor_desktop": {"enabled": True,
+        "Stop": [foreign, {"matcher": "*", "hooks": [foreign, user]}]}}
+    assert not clean_legacy_antigravity_global_hooks(path, state, tmp_path / "data")

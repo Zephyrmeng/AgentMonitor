@@ -24,6 +24,7 @@ from ._agent_hooks_dsh import (
     DSH_HOOKS_FILENAME,
     DSH_MATCHERS,
     DSH_PATCH_FILENAME,
+    DSH_PATCH_DUPLICATED_DETAIL, DSH_PATCH_EDITED_DETAIL, DSH_PATCH_UNOWNED_DETAIL,
     DshHookError,
     has_dsh_hook_bridge,
     inspect_dsh_cordis_patch,
@@ -71,6 +72,18 @@ def remove_owned_dsh_hooks(hooks_path: Path, expected_groups: dict) -> None:
     if doc == {"hooks": {event: [group] for event, group in expected_groups.items()}}:
         timestamped_backup(hooks_path)
         hooks_path.unlink(missing_ok=True)
+
+
+def preflight_profile_patch(patch_path: Path, hooks_path: Path, *, owned: bool) -> None:
+    from ._agent_hooks import read_raw_file
+
+    state, _ = inspect_dsh_cordis_patch(read_raw_file(patch_path), hooks_path)
+    if state == "duplicated":
+        raise DshHookError(DSH_PATCH_DUPLICATED_DETAIL)
+    if state == "tampered":
+        raise DshHookError(DSH_PATCH_EDITED_DETAIL if owned else DSH_PATCH_UNOWNED_DETAIL)
+    if state == "exact" and not owned:
+        raise DshHookError(DSH_PATCH_UNOWNED_DETAIL)
 
 
 def remove_profile_patch_entry(

@@ -32,7 +32,7 @@ class _ProjSignals:
     turn_open: bool | None = None
     open_turn_start_seq: int | None = None
     last_turn_end_kind: str | None = None
-    awaiting_reply: bool = False
+    awaiting_reply: bool | None = None
     reply_request_id: str | None = None
     goal_phase: str | None = None
     origin: str | None = None
@@ -89,13 +89,13 @@ def _extract_goal_phase(rows: dict) -> str | None:
     return None
 
 
-def _extract_user_questions(sid: str, rows: dict, fallback_seq: int | None) -> tuple[bool, str | None]:
+def _extract_user_questions(sid: str, rows: dict, fallback_seq: int | None) -> tuple[bool | None, str | None]:
     uq_cell = rows.get("userQuestions")
     uq_seq = nonneg_int(uq_cell.get("seq")) if isinstance(uq_cell, dict) else None
     uq_val = _row_val(rows, "userQuestions")
     active = uq_val.get("active") if isinstance(uq_val, dict) else None
     if not isinstance(active, list):
-        return False, None
+        return None, None
     for idx, item in enumerate(active):
         if not isinstance(item, dict):
             continue

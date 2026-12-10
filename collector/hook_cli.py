@@ -50,7 +50,37 @@ def _parse_arguments(arguments):
     return source, database, mapping
 
 
+# This producer records receipt time when a hook explicitly supplies a malformed clock.
+# Its observations remain displayable, but receipt time cannot authorize a run-wide settlement.
+RECEIPT_TIME_PRODUCER = "hook-receipt-time"
+INVALID_HOOK_TIME = "invalid"
+
+
+def hook_observed_at(record):
+    if not isinstance(record, dict) or "observed_at" not in record:
+        return None
+    from shared.protocol.control import parse_utc_timestamp
+
+    value = record["observed_at"]
+    try:
+        parse_utc_timestamp(value)
+    except ValueError:
+        return INVALID_HOOK_TIME
+    return value
+
+
 def observe_record(record, source, redactor, queue):
+    if hook_observed_at(record) != INVALID_HOOK_TIME or not hasattr(queue, "producer"):
+        return _observe_record(record, source, redactor, queue)
+    producer = queue.producer
+    try:
+        queue.producer = RECEIPT_TIME_PRODUCER
+        return _observe_record(record, source, redactor, queue)
+    finally:
+        queue.producer = producer
+
+
+def _observe_record(record, source, redactor, queue):
     from collector.activity import classify_tool_activity
     from collector.adapters import (
         antigravity_hook,

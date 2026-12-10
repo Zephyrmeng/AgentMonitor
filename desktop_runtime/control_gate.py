@@ -339,12 +339,12 @@ class ApprovalGate:
                         terminal: bool = False, request_is_alias: bool = False) -> list[str]:
         if action_id is None and request_id is None and (not terminal or run_id is None):
             return []
-        settled_dt = None
-        if settled_at:
-            try:
-                settled_dt = parse_utc_timestamp(settled_at)
-            except ValueError:
-                pass
+        try:
+            settled_dt = parse_utc_timestamp(settled_at) if settled_at is not None else None
+        except ValueError:
+            if admission_id is None and (request_id is None or action_id is not None):
+                return []
+            settled_dt = None
         self._sweep()
         with self._lock:
             if control_epoch is not None and self.control_epoch != control_epoch:
@@ -355,7 +355,7 @@ class ApprovalGate:
                 and target_matches(entry, action_id=action_id, run_id=run_id, request_id=request_id,
                                    terminal=terminal, settled_at=settled_dt, request_is_alias=request_is_alias)
             ]
-            if action_id is None and run_id is None and len(targets) > 1:
+            if (run_id is None or (settled_at is not None and settled_dt is None)) and len(targets) > 1:
                 return []
             removed, waiters = self._handback_locked(targets, reason)
         wake_waiters(waiters)

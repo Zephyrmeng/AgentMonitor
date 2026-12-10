@@ -15,18 +15,15 @@ from collector.local_titles import (
     CodexLocalMetadata,
     WorkBuddyLocalMetadata,
     classify_codex_source,
-    is_kimi_session_lock_alive,
     lookup_antigravity_metadata,
     lookup_antigravity_title,
     lookup_claude_title,
     lookup_codex_metadata,
-    lookup_kimi_title,
     lookup_qoder_title,
     lookup_qwen_code_title,
     lookup_workbuddy_metadata,
     lookup_zcode_title,
     parse_pbtxt_title,
-    read_kimi_session_lock,
 )
 from collector.outbox import Outbox
 from collector.redactor import Redactor
@@ -385,7 +382,7 @@ def test_antigravity_three_surfaces_and_codex_home_env(tmp_path, monkeypatch):
     assert lookup_codex_metadata("s-review").ignored is True
 
 
-def test_claude_workbuddy_kimi_zcode_qwen_readonly_titles_and_kimi_lock(tmp_path):
+def test_claude_workbuddy_zcode_qwen_readonly_titles(tmp_path):
     # 1) Claude Code: custom-title > ai-title > summary + sessions-index.json + symlink reject.
     cc_dir = tmp_path / "claude"
     cc_proj = cc_dir / "projects/-Users-demo"
@@ -422,31 +419,6 @@ def test_claude_workbuddy_kimi_zcode_qwen_readonly_titles_and_kimi_lock(tmp_path
         title="自定义 WB", cwd="/tmp/proj", status="active", transport="local",
     )
     assert lookup_workbuddy_metadata("wb-2", workbuddy_dir=wb_dir).title == "WB JSONL 标题"
-
-    # 3) Kimi Code: state.json + wire.jsonl + active lock helper.
-    km_dir = tmp_path / "kimi"
-    sdir = km_dir / "sessions/wd_demo/session_1"
-    (sdir / "agents/main").mkdir(parents=True)
-    (sdir / "state.json").write_text(json.dumps({"id": "session_1", "title": "Kimi 状态标题"}), encoding="utf-8")
-    (km_dir / "session_index.jsonl").write_text(json.dumps({"sessionId": "session_1", "sessionDir": str(sdir)}) + "\n", encoding="utf-8")
-    assert lookup_kimi_title("session_1", kimi_dir=km_dir) == "Kimi 状态标题"
-
-    sdir2 = km_dir / "sessions/wd_demo/session_2"
-    wire2 = sdir2 / "agents/main/wire.jsonl"
-    wire2.parent.mkdir(parents=True)
-    wire2.write_text(json.dumps({"session_title": "Kimi Wire 标题"}) + "\n", encoding="utf-8")
-    assert lookup_kimi_title("session_2", transcript_path=wire2, kimi_dir=km_dir) == "Kimi Wire 标题"
-
-    locks_dir = km_dir / "locks/sessions"
-    locks_dir.mkdir(parents=True)
-    (locks_dir / "session_1.lock").write_text(json.dumps({"pid": os.getpid(), "hostname": "test-host"}), encoding="utf-8")
-    assert read_kimi_session_lock("session_1", kimi_dir=km_dir)["pid"] == os.getpid()
-    assert is_kimi_session_lock_alive("session_1", kimi_dir=km_dir, hostname="test-host") is True
-    assert is_kimi_session_lock_alive("session_missing", kimi_dir=km_dir, hostname="test-host") is False
-    (locks_dir / "session_dead.lock").write_text(json.dumps({"pid": 99999999, "hostname": "test-host"}), encoding="utf-8")
-    assert is_kimi_session_lock_alive("session_dead", kimi_dir=km_dir, hostname="test-host") is False
-    (locks_dir / "session_remote.lock").write_text(json.dumps({"pid": 99999999, "hostname": "other-host"}), encoding="utf-8")
-    assert is_kimi_session_lock_alive("session_remote", kimi_dir=km_dir, hostname="test-host") is True
 
     # 4) ZCode: db.sqlite session table (custom / generated / skip default & deleted).
     zc_dir = tmp_path / "zcode"
@@ -510,22 +482,3 @@ def test_lookup_qoder_title_auto_detects_cn_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     assert lookup_qoder_title("qd-cn-1", transcript_path=cn_tx) == "Qoder CN 国内版标题"
     assert lookup_qoder_title("qd-cn-1") == "Qoder CN 国内版标题"
-
-
-def test_kimi_lock_uses_platform_process_probe(tmp_path, monkeypatch):
-    lock = tmp_path / "locks" / "sessions" / "kimi-session.lock"
-    lock.parent.mkdir(parents=True)
-    lock.write_text('{"pid": 1234, "hostname": "local"}', encoding="utf-8")
-    calls = []
-
-    def probe(pid):
-        calls.append(pid)
-        return True
-
-    def unexpected_kill(*_args):
-        raise AssertionError("Kimi lock lookup sent a process signal")
-
-    monkeypatch.setattr("platform_adapters.process.is_pid_alive", probe)
-    monkeypatch.setattr("os.kill", unexpected_kill)
-    assert is_kimi_session_lock_alive("kimi-session", kimi_dir=tmp_path, hostname="local") is True
-    assert calls == [1234]
