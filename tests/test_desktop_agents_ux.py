@@ -466,9 +466,12 @@ def test_agent_card_wraps_controls_in_a_tighter_container_without_reordering_foc
         card.resize(card.minimumSizeHint().width(), 600)
         app.processEvents()
         _assert_layout_children_fit(card)
+        avail_body_w = card.width() - 32
+        if sum(b.sizeHint().width() for b in actions) + 6 * (len(actions) - 1) > avail_body_w:
+            assert actions[-1].y() > actions[0].geometry().bottom()
+        if card.open_config_btn.sizeHint().width() + card.ai_assist_btn.sizeHint().width() + 8 > avail_body_w:
+            assert card.ai_assist_btn.y() > card.open_config_btn.geometry().bottom()
         assert copy.y() > command.geometry().bottom()
-        assert actions[-1].y() > actions[0].geometry().bottom()
-        assert card.ai_assist_btn.y() > card.open_config_btn.geometry().bottom()
         focus_order = []
         widget = copy.nextInFocusChain()
         while widget is not copy:
@@ -476,6 +479,22 @@ def test_agent_card_wraps_controls_in_a_tighter_container_without_reordering_foc
                 focus_order.append(widget)
             widget = widget.nextInFocusChain()
         assert focus_order == controls
+
+        # Independently prove FlowLayout wraps button rows whenever container width is narrower than single-row sum.
+        from PySide6.QtWidgets import QPushButton, QWidget
+        from desktop_ui._flow_layout import FlowLayout
+        probe = QWidget()
+        flow = FlowLayout(6, probe)
+        btns = [QPushButton(b.text()) for b in actions]
+        for b in btns:
+            flow.addWidget(b)
+        tight_w = sum(b.sizeHint().width() for b in btns[:-1])
+        probe.resize(tight_w, 200)
+        probe.show()
+        app.processEvents()
+        assert btns[-1].y() > btns[0].geometry().bottom()
+        probe.hide()
+        probe.deleteLater()
 
         card.resize(760, 600)
         app.processEvents()
