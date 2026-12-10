@@ -256,9 +256,13 @@ internal class RelayStreamClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val failure = if (response != null && lan && response.code in setOf(401, 403)) {
-                    LanCredentialRevoked()
-                } else IOException("Observation stream failed", t)
+                val retryAfter = response?.header("Retry-After")?.let { parseRetryAfterSeconds(it) }
+                val failure = when {
+                    lan && (response?.code == 401 || response?.code == 403) -> LanCredentialRevoked()
+                    response != null && (response.code >= 400 || retryAfter != null) ->
+                        HttpStatusException(response.code, retryAfter)
+                    else -> IOException("Observation stream failed", t)
+                }
                 messages.close(failure)
             }
 

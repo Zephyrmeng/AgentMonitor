@@ -290,15 +290,8 @@ private class TestTlsServer(
     body: String = "",
     retryAfter: String = "27",
 ) : AutoCloseable {
-    private val keyStore = KeyStore.getInstance("PKCS12").apply {
-        load(null)
-        setKeyEntry("fixture", identity.pair.private, charArrayOf(), arrayOf(identity.certificate))
-    }
-    private val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-        init(keyStore, charArrayOf())
-    }
-    private val context = SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) }
-    private val listener = context.serverSocketFactory.createServerSocket(0, 1, InetAddress.getByName(host)) as SSLServerSocket
+    private val listener = identity.serverContext().serverSocketFactory
+        .createServerSocket(0, 1, InetAddress.getByName(host)) as SSLServerSocket
     val port = listener.localPort
     val endpoint = requireNotNull(lanEndpoint(host, port))
     val requests = LinkedBlockingQueue<String>()
@@ -350,6 +343,17 @@ internal class TestIdentity(
 ) {
     val fingerprint = "sha256:" + Base64.getUrlEncoder().withoutPadding()
         .encodeToString(MessageDigest.getInstance("SHA-256").digest(pair.public.encoded))
+
+    fun serverContext(): SSLContext {
+        val keyStore = KeyStore.getInstance("PKCS12").apply {
+            load(null)
+            setKeyEntry("fixture", pair.private, charArrayOf(), arrayOf(certificate))
+        }
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(keyStore, charArrayOf())
+        }
+        return SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) }
+    }
 
     // Minimal DER fixture, signed by the real EC private key, parsed by the platform X.509 factory.
     val certificate: X509Certificate = run {
