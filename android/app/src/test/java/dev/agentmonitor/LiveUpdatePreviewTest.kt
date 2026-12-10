@@ -1,5 +1,6 @@
 package dev.agentmonitor
 
+import dev.agentmonitor.MonitorNotificationManager.Companion.alertNotificationId
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineStart
@@ -330,37 +331,29 @@ class LiveUpdatePreviewTest {
         assertEquals("s6:auth:A:B:e", authorityATag)
         assertEquals("s8:auth:A:B:e", authorityABTag)
         assertNotEquals(authorityATag, authorityABTag)
-        assertEquals("ev-1", formatAlertNotificationTag(null, "ev-1"))
-
-        assertEquals("auth:A", parseScopedAlertTag(authorityATag))
-        assertEquals("auth:A:B", parseScopedAlertTag(authorityABTag))
-        assertTrue(matchesAlertNotificationScope(null, authorityATag, "auth:A"))
-        assertFalse(matchesAlertNotificationScope(null, authorityATag, "auth:A:B"))
-        assertTrue(matchesAlertNotificationScope(null, authorityABTag, "auth:A:B"))
-        assertFalse(matchesAlertNotificationScope(null, authorityABTag, "auth:A"))
     }
 
     @Test
-    fun activeAlertScopeMatchingPrefersStoredScopeAndPreservesAmbiguousLegacyTagsForScopedTargets() {
-        assertTrue(matchesAlertNotificationScope("auth:A", "s8:auth:A:B:e", "auth:A"))
-        assertFalse(matchesAlertNotificationScope("auth:A", "s8:auth:A:B:e", "auth:A:B"))
-        assertFalse(matchesAlertNotificationScope("auth:A", null, null))
-        assertFalse(matchesAlertNotificationScope(null, "auth:A:B:e", "auth:A"))
-        assertFalse(matchesAlertNotificationScope(null, "auth:A:B:e", "auth:A:B"))
-        assertFalse(matchesAlertNotificationScope(null, "ev-1", "auth:A"))
-        assertFalse(matchesAlertNotificationScope(null, null, "auth:A"))
-        assertTrue(matchesAlertNotificationScope(null, "ev-1", null))
-        assertTrue(matchesAlertNotificationScope(null, null, null))
-        assertFalse(matchesAlertNotificationScope(null, "s6:auth:A:ev-1", null))
+    fun literalLegacyAlertTagCanCoexistWithScopedAlertAndSurviveScopedCancellation() {
+        val legacyScope: String? = null
+        val scopedScope = "auth:A"
+        val legacyTag = formatAlertNotificationTag(legacyScope, "s6:auth:A:e")
+        assertEquals("s6:auth:A:e", legacyTag)
+        assertEquals(legacyTag, formatAlertNotificationTag(scopedScope, "e"))
+        assertEquals(101, alertNotificationId(legacyScope))
+        assertEquals(107, alertNotificationId(scopedScope))
+        assertNotEquals(alertNotificationId(legacyScope), alertNotificationId(scopedScope))
+        assertFalse(matchesAlertNotificationScope(extraScope = legacyScope, targetScope = scopedScope))
     }
 
     @Test
-    fun scopedAlertTagParserRejectsMalformedLengthsAndDelimiters() {
-        val malformedTags = listOf(
-            "s6auth:A:ev-1", "s:auth:A:ev-1", "s+6:auth:A:ev-1", "s-6:auth:A:ev-1",
-            "s2147483648:auth:A:ev-1", "s2147483647:auth:A:ev-1", "s6:auth:A", "s5:auth:A:ev-1",
-        )
-        for (tag in malformedTags) assertNull(tag, parseScopedAlertTag(tag))
+    fun activeAlertScopeMatchingRequiresExactStoredScope() {
+        assertTrue(matchesAlertNotificationScope("auth:A", "auth:A"))
+        assertTrue(matchesAlertNotificationScope("auth:A:B", "auth:A:B"))
+        assertFalse(matchesAlertNotificationScope("auth:A", "auth:A:B"))
+        assertFalse(matchesAlertNotificationScope("auth:A:B", "auth:A"))
+        assertFalse(matchesAlertNotificationScope("auth:A", null))
+        assertTrue(matchesAlertNotificationScope(null, null))
     }
 
     @Test

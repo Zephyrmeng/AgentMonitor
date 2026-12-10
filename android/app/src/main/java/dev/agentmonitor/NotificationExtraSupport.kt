@@ -66,22 +66,8 @@ internal fun buildForegroundNoticeNotification(
 internal fun formatAlertNotificationTag(sourceScope: String?, eventId: String): String =
     if (sourceScope != null) "s${sourceScope.length}:$sourceScope:$eventId" else eventId
 
-internal fun parseScopedAlertTag(tag: String?): String? {
-    if (tag == null || !tag.startsWith('s')) return null
-    val lengthEnd = tag.indexOf(':', startIndex = 1)
-    if (lengthEnd <= 1) return null
-    val lengthText = tag.substring(1, lengthEnd)
-    if (lengthText.any { it !in '0'..'9' }) return null
-    val scopeLength = lengthText.toIntOrNull() ?: return null
-    val scopeStart = lengthEnd + 1
-    if (scopeLength >= tag.length - scopeStart) return null
-    val scopeEnd = scopeStart + scopeLength
-    if (tag[scopeEnd] != ':') return null
-    return tag.substring(scopeStart, scopeEnd)
-}
-
-internal fun matchesAlertNotificationScope(extraScope: String?, tag: String?, targetScope: String?): Boolean =
-    (extraScope ?: parseScopedAlertTag(tag)) == targetScope
+internal fun matchesAlertNotificationScope(extraScope: String?, targetScope: String?): Boolean =
+    extraScope == targetScope
 
 internal fun isFailureAlertNotification(eventType: String?): Boolean =
     eventType == null || eventType in failureAlertWireNames
@@ -100,17 +86,17 @@ internal fun CoroutineScope.launchAcknowledgedAlertCancellation(
 internal fun cancelActiveAlertNotifications(
     system: NotificationManager,
     alertId: Int,
+    legacyAlertId: Int,
     sourceScope: String?,
     cancel: (String?, Int) -> Unit,
     predicate: (Notification) -> Boolean,
 ) {
     try {
         system.activeNotifications.forEach { entry ->
-            if (entry.id == alertId &&
-                matchesAlertNotificationScope(
-                    entry.notification.extras?.getString(EXTRA_ALERT_SOURCE_SCOPE), entry.tag, sourceScope,
-                ) && predicate(entry.notification)
-            ) cancel(entry.tag, alertId)
+            if ((entry.id == alertId || entry.id == legacyAlertId) &&
+                matchesAlertNotificationScope(entry.notification.extras?.getString(EXTRA_ALERT_SOURCE_SCOPE), sourceScope) &&
+                predicate(entry.notification)
+            ) cancel(entry.tag, entry.id)
         }
     } catch (_: RuntimeException) {
         // Notification listeners may race with cancellation; stale entries are harmless.
