@@ -146,7 +146,7 @@ class BoardMirror:
         self._reducer = Reducer()
         self._dirty = False
         self._snapshot: dict | None = None
-        self._disk_sig: tuple[int, int] | None = None
+        self._disk_sig = None
         self._disk_snapshot: dict | None = None
         self._quota_file_sig: tuple[int, int] | None = None
         self._quota_file_cache: dict[str, dict] = {}
@@ -188,9 +188,11 @@ class BoardMirror:
             mem_snap = self._snapshot
             if getattr(selected, "mode", None) != "lan":
                 return mem_snap
+            if not getattr(core, "lan_running", False):
+                return self._load_readonly_relay_snapshot(getattr(core, "relay_path", None)) or mem_snap
             lan_app = getattr(getattr(core, "lan", None), "app", None)
             live_relay = getattr(getattr(lan_app, "state", None), "relay", None)
-            live_snap = getattr(live_relay, "_snapshot", None) if getattr(core, "lan_running", False) else None
+            live_snap = getattr(live_relay, "_snapshot", None)
             if isinstance(mem_snap, dict) and (
                 not isinstance(live_snap, dict)
                 or mem_snap.get("cursor_seq", 0) >= live_snap.get("cursor_seq", 0)
@@ -205,7 +207,12 @@ class BoardMirror:
             return None
         try:
             st = Path(relay_path).stat()
-            sig = (st.st_mtime_ns, st.st_size)
+            try:
+                wal = Path(str(relay_path) + "-wal").stat()
+                wal_sig = (wal.st_mtime_ns, wal.st_size)
+            except FileNotFoundError:
+                wal_sig = None
+            sig = (st.st_mtime_ns, st.st_size, wal_sig, (self._snapshot or {}).get("cursor_seq"))
         except OSError:
             return self._disk_snapshot
         if sig == self._disk_sig:
@@ -221,7 +228,14 @@ class BoardMirror:
                 ev = json.loads(raw_json)
                 if isinstance(ev, dict):
                     reducer.apply_event(ev, is_replay=True, received_at=received_at)
-            self._disk_snapshot = reducer.build_snapshot(datetime.now(timezone.utc)) if rows else None
+            # Start with committed history, then apply LAN observations still
+            # awaiting delivery. The reducer deduplicates shared event IDs.
+            if rows:
+                for entry in self._reducer.timeline:
+                    reducer.apply_event(entry["event"], is_replay=True)
+                self._disk_snapshot = reducer.build_snapshot(datetime.now(timezone.utc))
+            else:
+                self._disk_snapshot = None
             self._disk_sig = sig
         except Exception:
             pass

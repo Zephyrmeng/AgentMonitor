@@ -297,7 +297,8 @@ class ProfileController:
             configure_sender_telemetry(
                 self._sender.sender, self.profiles.data_dir, quota_settings,
                 home_dir=self._home_dir, env=self._env, secret_store=self._secrets,
-                board_observer=self._board_observer, invalidate_cache=invalidate_cache,
+                board_observer=self._board_observer if self._sender.local_ingest else None,
+                invalidate_cache=invalidate_cache,
             )
             self._sender.sender.next_heartbeat = monotonic()
 
@@ -339,7 +340,7 @@ class ProfileController:
             configure_sender_telemetry(
                 sender, self.profiles.data_dir, self._quota_settings,
                 home_dir=self._home_dir, env=self._env, secret_store=self._secrets,
-                board_observer=self._board_observer,
+                board_observer=self._board_observer if profile.mode == "lan" else None,
             )
             return _ProfileSender(sender, self._local_ingest if profile.mode == "lan" else None)
         except BaseException:

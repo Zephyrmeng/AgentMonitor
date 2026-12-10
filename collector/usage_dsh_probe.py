@@ -158,29 +158,6 @@ def probe_deepseek_harness_local_usage(
         return None
 
     deadline = time.monotonic() + float(time_budget)
-    use_mtime_prune = now is None
-    candidates: list[tuple[float, str, Path]] = []
-    try:
-        with os.scandir(sessions_dir) as it:
-            for entry in it:
-                if time.monotonic() >= deadline:
-                    break
-                if entry.is_symlink() or not entry.name.endswith(".json"):
-                    continue
-                sid = entry.name[:-5]
-                if not is_safe_dsh_session_id(sid):
-                    continue
-                try:
-                    st = os.stat(entry.path, follow_symlinks=False)
-                except OSError:
-                    continue
-                if stat.S_ISREG(st.st_mode) and (not use_mtime_prune or st.st_mtime >= (day_start_ts - 60.0)):
-                    candidates.append((float(st.st_mtime), sid, Path(entry.path)))
-    except OSError:
-        return None
-
-    candidates.sort(key=lambda item: item[0], reverse=True)
-
     baseline_path, may_create = _resolve_baseline_path(
         state_dir, explicit_dsh_dir=(dsh_dir is not None or "AGENT_MONITOR_DSH_DIR" in os.environ),
     )
@@ -195,8 +172,37 @@ def probe_deepseek_harness_local_usage(
         prior_key = format_utc(datetime.fromtimestamp(prior_bounds[2], tz=timezone.utc))
         previous, latest, counts = latest if old_day == prior_key else {}, {}, {}
 
+    use_mtime_prune = now is None
+    candidates = []
+    missing_boundaries = previous.keys() - latest.keys()
+    try:
+        with os.scandir(sessions_dir) as it:
+            for entry in it:
+                if time.monotonic() >= deadline:
+                    break
+                if entry.is_symlink() or not entry.name.endswith(".json"):
+                    continue
+                sid = entry.name[:-5]
+                if not is_safe_dsh_session_id(sid):
+                    continue
+                try:
+                    st = os.stat(entry.path, follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                sid_hash = hashlib.sha256(f"dsh:{sid}".encode("utf-8")).hexdigest()[:24]
+                boundary = st.st_mtime < day_start_ts and sid_hash in missing_boundaries
+                if use_mtime_prune and st.st_mtime < day_start_ts - 60 and not boundary:
+                    continue
+                candidates.append((boundary, st.st_mtime, sid, sid_hash, Path(entry.path)))
+    except OSError:
+        return None
+
+    candidates.sort(reverse=True)
+
     zero = (0, 0, 0, 0)
-    for _, sid, file_path in candidates:
+    for _, _, sid, sid_hash, file_path in candidates:
         if time.monotonic() >= deadline:
             break
         loaded = read_dsh_projcache_file(file_path, base_resolved=base_res)
@@ -207,7 +213,6 @@ def probe_deepseek_harness_local_usage(
         if proj.token_totals is None:
             continue
         cur = proj.token_totals
-        sid_hash = hashlib.sha256(f"dsh:{sid}".encode("utf-8")).hexdigest()[:24]
         created_dt = parse_timestamp(proj.created_at_ms)
         prompt_dt = parse_timestamp(proj.last_prompt_at_ms)
         obs_epoch = prompt_dt.timestamp() if prompt_dt is not None else mtime
@@ -231,14 +236,12 @@ def probe_deepseek_harness_local_usage(
         if delta[3] > 0 and (updated_at is None or obs_epoch > updated_at.timestamp()):
             updated_at = datetime.fromtimestamp(obs_epoch, tz=timezone.utc)
 
-    if time.monotonic() >= deadline:
-        return None
     if (previous or latest or counts) and (day_key, previous, latest, counts, updated_at) != orig_snapshot:
         _save_baseline_state(
             baseline_path, may_create_dir=may_create, day_key=day_key, previous=previous, latest=latest, counts=counts, updated_at=updated_at,
         )
 
-    if not counts:
+    if time.monotonic() >= deadline or not counts:
         return None
     today_in, today_cr, today_out, today_tot = (min(sum(column), MAX_COUNT) for column in zip(*counts.values()))
     if today_tot <= 0:

@@ -182,6 +182,23 @@ def resolve_endpoint(cli_endpoint, db_path):
     return lines[0]
 
 
+_MAX_BATCH_BYTES = 1536 * 1024
+
+
+def _wire_bytes(value):
+    return json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+
+def _bounded_prefix(batch):
+    # Include the wrapper, the larger boolean spelling and array separators.
+    size = len(_wire_bytes({"events": [], "drain_more": False}))
+    for index, event in enumerate(batch):
+        size += len(_wire_bytes(event)) + int(index > 0)
+        if size > _MAX_BATCH_BYTES:
+            return max(1, index)
+    return len(batch)
+
+
 def http_transport(endpoint, bearer=None):
     url = validate_endpoint(endpoint)
     hostname = url.hostname
@@ -200,7 +217,7 @@ def http_transport(endpoint, bearer=None):
         else:
             conn = http.client.HTTPConnection(hostname, port, timeout=timeout)
         try:
-            conn.request("POST", path, json.dumps(event).encode(), headers)
+            conn.request("POST", path, _wire_bytes(event), headers)
             return conn.getresponse().status
         finally:
             conn.close()
@@ -280,22 +297,51 @@ class Sender:
         if self.clock() < deadline:
             return None
         batch, has_more = self.outbox.peek_batch(self.batch_size)
-        return (batch, has_more, failures) if batch else None
+        if not batch:
+            return None
+        size = _bounded_prefix(batch)
+        return batch[:size], has_more or size < len(batch), failures
 
     def delivery_attempts(self, batch):
         """Advance on the SQLite owner thread only after the previous form got a 422."""
-        candidate = self.relay_sources.project(batch, self.clock())
+        candidate = self.relay_sources.project(batch)
+        self.relay_sources.reserve(candidate)
         yield candidate
         if _has_usage_extensions(candidate):
             candidate = [strip_usage_extensions_event(event) for event in candidate]
             yield candidate
         if _has_telemetry_extensions(candidate):
-            projected = [strip_telemetry_fields_event(event) for event in candidate]
-            self.relay_sources.reserve(candidate, projected)
-            candidate = projected
-            yield candidate
+            unknown_sources = {ev["payload"]["source"] for ev in candidate
+                               if "source" in ev["payload"] and ev["payload"].get("run_id") not in self.relay_sources.bound}
+            if len(unknown_sources) > 1:
+                return  # Isolate a FIFO prefix before negotiating unrelated sources.
+            if self.relay_sources.missing_native_acks and unknown_sources & TELEMETRY_ONLY_SOURCES:
+                # Older outboxes only remembered downgraded ACKs. A metadata
+                # rejection alone cannot establish that this source is unsupported.
+                bare = [strip_display_fields_event(strip_telemetry_fields_event(ev, compat_source=False))
+                        for ev in candidate]
+                if bare != candidate:
+                    yield bare
+            self.relay_sources.reject()
+            projected = self.relay_sources.downgrade(candidate)
+            self.relay_sources.reserve(projected)
+            # A new unsupported source need not strip a published run's
+            # failure reason or another event's quota from the same batch.
+            if self.relay_sources.bound:
+                selective = [old if old["payload"].get("source") == new["payload"].get("source") else new
+                             for old, new in zip(candidate, projected)]
+                if selective != candidate and selective != projected:
+                    yield selective
+            if projected != candidate:
+                candidate = projected
+                yield candidate
         if any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
-            yield [strip_display_fields_event(event) for event in candidate]
+            candidate = [strip_display_fields_event(event) for event in candidate]
+            yield candidate
+        if len(candidate) == 1:
+            retry = self.relay_sources.retry_single_native(candidate[0])
+            if retry is not None:
+                yield [retry]
 
     def post_once(self, batch, has_more, *, keep_sending=lambda: True):
         """Network-only phase. Safe to run away from the SQLite owner thread."""
@@ -309,11 +355,18 @@ class Sender:
     def complete_batch(self, batch, failures, status, delivered):
         if 200 <= status < 300:
             with self.outbox.transaction():
-                self.relay_sources.confirm(batch, delivered, self.clock())
+                self.relay_sources.confirm(delivered, self.clock())
                 self.outbox.remove_acknowledged(event["event_id"] for event in batch)
             return True
         if 400 <= status < 500 and status != 408:
             self.relay_sources.reject()
+        if status == 413 or (status == 422 and len(batch) > 1):
+            with self.outbox.transaction():
+                if len(batch) == 1:
+                    self.outbox.quarantine_oversize(batch[0]["event_id"])
+                else:
+                    self.outbox.limit_flight(len(batch) // 2)
+            return True  # Immediate FIFO retry, including after a sender restart.
         delay = min(300, 2 ** min(failures, 9))
         self.outbox.defer(self.clock() + delay, failures + 1)
         return False

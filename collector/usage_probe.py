@@ -414,10 +414,12 @@ class LocalUsageRotation:
     def __init__(self):
         self.cursor = count()
         self.day_start = None
+        self.attempted = set()
         self.checked = set()
 
     def start(self, day_start, size):
         if self.day_start != day_start:
+            self.attempted.clear()
             self.checked.clear()
             self.day_start = day_start
         return next(self.cursor) % size
@@ -475,6 +477,8 @@ def probe_all_local_usage(
         remaining = deadline - started
         if remaining <= 0:
             break
+        if rotation is not None:
+            rotation.attempted.add(source)
         try:
             budget = min(0.15, remaining)
             attempt_deadline = started + budget
@@ -489,6 +493,6 @@ def probe_all_local_usage(
             sources.pop(source, None)
         if rotation is not None:
             rotation.checked.add(source)
-    if sources or previous is not None or (rotation is not None and rotation.checked == runners.keys()):
+    if sources or previous is not None or (rotation is not None and rotation.attempted == runners.keys()):
         return {"captured_at": captured_at, "sources": [sources[k] for k in order if k in sources]}
     return None

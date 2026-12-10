@@ -233,3 +233,103 @@ def test_online_balance_does_not_advance_unobserved_local_windows_clock():
     assert (item["credits_remaining"], item["window_5h_used_pct"]) == (5, 25)
     assert item["quota_kind"] == "rolling_windows" and item["source_updated_at"] == "2026-05-10T08:00:00Z"
     heartbeat(1, result)
+
+
+@pytest.mark.parametrize("same_receipt_clock", [False, True])
+def test_future_quota_clock_allows_corrected_and_empty_heartbeats(same_receipt_clock):
+    from datetime import timedelta
+
+    reducer = Reducer()
+    future = "2099-12-31T23:59:59Z"
+    first = heartbeat(1, {"captured_at": NOW if same_receipt_clock else future,
+                          "sources": [{"source": "codex_cli", "today_total_tokens": 100}]})
+    first["observed_at"] = future
+    reducer.apply_event(first, received_at=NOW)
+    assert reducer.timeline[0]["event"] == first
+    # Equal captured_at isolates the second ordering component (observed_at).
+    later = (NOW_DT + timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
+    correction = heartbeat(2, {"captured_at": NOW, "sources": [{"source": "codex_cli", "today_total_tokens": 10}]})
+    correction["observed_at"] = later
+    assert reducer.apply_event(correction, received_at=later).applied
+    assert reducer.build_snapshot(later)["usage_summary"] == correction["payload"]["usage_summary"]
+    cleared = heartbeat(3, {"captured_at": "2026-05-11T00:00:00Z", "sources": []})
+    reducer.apply_event(cleared, received_at=cleared["observed_at"])
+    assert reducer.build_snapshot(cleared["observed_at"])["usage_summary"]["sources"] == []
+
+
+@pytest.mark.parametrize("old_local", [True, False])
+def test_partial_quota_refresh_exposes_oldest_retained_window_on_board(old_local):
+    from desktop_runtime._status_board_quota import project_quota_items
+
+    old = "2026-05-10T08:00:00Z"
+    daily = {"source_updated_at": old if old_local else NOW, "quota_kind": "rolling_windows",
+             "quota_state": "fresh", "window_7d_used_pct": 98}
+    rpc = {"source_updated_at": NOW if old_local else old, "window_5h_used_pct": 20,
+           "quota_kind": "rolling_windows", "quota_state": "fresh"}
+    summary = merge_local_and_online_usage({"captured_at": NOW, "sources": [{"source": "codex_cli", **daily}]},
+                                           {"codex_cli": rpc}, now=NOW)
+    heartbeat(1, summary)
+    entry, = summary["sources"]
+    assert (entry["source_updated_at"], entry["window_5h_used_pct"], entry["window_7d_used_pct"]) == (old, 20, 98)
+    tile = project_quota_items(summary, now=NOW_DT)[0]
+    assert (tile["source"], tile["quota_state"], tile["min_remaining_pct"]) == ("codex_cli", "stale", 2)
+
+
+def test_cold_start_timed_out_source_clears_yesterday_and_is_retried(tmp_path, monkeypatch):
+    ticks, calls = [0.0], []
+    monkeypatch.setattr(usage_probe.time, "monotonic", lambda: ticks[0])
+    def timed_out(**kwargs):
+        calls.append(True)
+        ticks[0] += 0.16
+        return None
+    monkeypatch.setattr(usage_probe, "_probe_codex_source", timed_out)
+    dirs = dict.fromkeys(("codex_dir", "antigravity_dir", "claude_dir", "kimi_dir", "workbuddy_dir",
+                          "codebuddy_dir", "zcode_dir", "qwen_dir", "qoder_dir", "dsh_dir"), tmp_path)
+    loop = TelemetryLoop(enable_default_probes=True, usage_interval=1, clock=NOW_DT.timestamp, state_dir=tmp_path, **dirs)
+    reducer = Reducer()
+    reducer.apply_event(heartbeat(1, {"captured_at": "2026-05-09T12:00:00Z",
+                                     "sources": [{"source": "codex_cli", "today_total_tokens": 123}]}))
+    payload = loop.heartbeat_payload(0)
+    reducer.apply_event(heartbeat(2, payload["usage_summary"]))
+    assert reducer.build_snapshot(NOW)["usage_summary"] == {"captured_at": NOW, "sources": []}
+    assert len(loop._usage_rotation.attempted) == 10 and len(loop._usage_rotation.checked) == 9
+    assert "codex_cli" not in loop._usage_rotation.checked
+    loop.heartbeat_payload(2)
+    assert len(calls) == 2
+
+
+def test_production_mtime_prune_recovers_yesterday_final_counter(tmp_path, monkeypatch):
+    from test_deepseek_harness_backend import _write_projcache
+
+    start = NOW_DT.replace(hour=23, minute=40)
+    final = start.replace(minute=55)
+    resumed = start.replace(hour=0, minute=1) + timedelta(days=1)
+    wall = [start]
+    monkeypatch.setattr(usage_probe, "_current_local_now", lambda: wall[0])
+    def write(at, total):
+        _write_projcache(tmp_path / "dsh", "resumed", created_ms=int(start.timestamp() * 1000),
+                         last_prompt_ms=int(at.timestamp() * 1000), totals=(total, 0, 0, 0), mtime=at.timestamp())
+    def sample():
+        return usage_dsh_probe.probe_deepseek_harness_local_usage(
+            dsh_dir=tmp_path / "dsh", state_dir=tmp_path / "state", local_tz=UTC)
+    write(start, 100)
+    assert sample()["today_total_tokens"] == 100
+    write(final, 150)
+    wall[0] = resumed
+    assert sample() is None
+    write(resumed, 160)
+    assert sample()["today_total_tokens"] == 10
+    assert sample()["today_total_tokens"] == 10
+
+
+@pytest.mark.parametrize("stamp", [None, "2026-05-10T00:00:00Z"])
+def test_local_balance_does_not_refresh_older_online_window(stamp):
+    from desktop_runtime._status_board_quota import project_quota_items
+
+    local = {"captured_at": NOW, "sources": [{"source": "codex_cli", "quota_kind": "balance_only",
+             "credits_remaining": 7, "source_updated_at": NOW}]}
+    rpc = {"quota_kind": "rolling_windows", "quota_state": "fresh", "source_updated_at": stamp, "window_5h_used_pct": 20}
+    summary = merge_local_and_online_usage(local, {"codex_cli": rpc}, now=NOW)
+    entry, = summary["sources"]
+    assert (entry["window_5h_used_pct"], entry["credits_remaining"], entry["source_updated_at"]) == (20, 7, stamp)
+    assert project_quota_items(summary, now=NOW_DT)[0]["quota_state"] == "stale"

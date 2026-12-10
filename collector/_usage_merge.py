@@ -46,17 +46,21 @@ def _merge_quota(local, online, now):
                       if k not in ("credits_unit", "cycle_window_kind"))
     prefer_online = not local_quota or (online_time is not None and
                                         (local_time is None or online_time >= local_time))
-    # With only one V1 quota clock, retain the local window clock if the
-    # online result observes only a balance, even when that balance is newer.
-    window_keys = ("window_5h_used_pct", "window_5h_reset_at", "window_7d_used_pct", "window_7d_reset_at",
-                   "cycle_used_pct", "cycle_reset_at", "buckets")
-    keep_window_clock = (any(local.get(k) is not None for k in window_keys)
-                         and all(online.get(k) is None for k in window_keys))
+    # V1 has one observation clock for all windows. Replacing one window
+    # cannot advance the clock of a different window retained from local data.
+    local_windows = False
+    online_windows = False
     if online.get("quota_kind"):
         for group in _QUOTA_GROUPS:
-            if not any(online.get(k) is not None for k in group):
+            has_local = any(local.get(k) is not None for k in group)
+            has_online = any(online.get(k) is not None for k in group)
+            uses_online = has_online and (prefer_online or not has_local)
+            if group[0] != "credits_remaining":
+                local_windows |= has_local and not uses_online
+                online_windows |= uses_online
+            if not has_online:
                 continue
-            if not prefer_online and any(local.get(k) is not None for k in group):
+            if not uses_online:
                 if group[0] == "credits_remaining" and (not local.get("credits_unit")
                                                         or local["credits_unit"] == online.get("credits_unit")):
                     for key in group:
@@ -66,11 +70,18 @@ def _merge_quota(local, online, now):
             for key in group:
                 if key in online or key in local:
                     local[key] = online.get(key)
-        if prefer_online and not keep_window_clock:
+        if (prefer_online or online_windows) and not local_windows:
             local["source_updated_at"] = online.get("source_updated_at")
             for key in ("quota_kind", "quota_state"):
                 if online.get(key) is not None:
                     local[key] = online[key]
+        if local_windows and online_windows:
+            if online_time is None or local_time is None:
+                local["source_updated_at"] = None
+                if local.get("quota_state") not in _ERRORS:
+                    local["quota_state"] = "stale"
+            elif online_time < local_time:
+                local["source_updated_at"] = online["source_updated_at"]
         if online.get("plan_label") and (prefer_online or not local.get("plan_label")):
             local["plan_label"] = online["plan_label"]
     if online.get("quota_state") in _ERRORS:

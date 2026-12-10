@@ -81,7 +81,7 @@ def project_quota_items(usage_summary: dict | None, *, now: datetime | None = No
         quota_state = str(entry.get("quota_state") or "fresh")
         pools, expired = _quota_windows(entry, now)
         observed_at = entry.get("source_updated_at")
-        observed = parse_timestamp(observed_at or (usage_summary or {}).get("captured_at"))
+        observed = parse_timestamp(entry.get("source_updated_at", (usage_summary or {}).get("captured_at")))
         if entry and quota_state == "fresh":
             if cached or (observed and (now - observed).total_seconds() > freshness_s):
                 quota_state = "stale"

@@ -7,6 +7,7 @@ import sqlite3
 from uuid import uuid4
 
 from collector import _hook_waits
+from collector._relay_sources import migrate_legacy_attempts
 from collector._outbox_identity import (
     PASSIVE_IDENTITY_SCHEMA, passive_identity, resolve_hook_payload, resolve_passive_identity, store_passive_identity,
 )
@@ -91,6 +92,7 @@ class Outbox:
         """)
 
         self.db.executescript(_hook_waits.SCHEMA + PASSIVE_IDENTITY_SCHEMA)
+        migrate_legacy_attempts(self)
 
         # Old collectors INSERT explicit columns. Their rows, including ones
         # appended after upgrade, keep the default and are checked on first read.
@@ -190,11 +192,18 @@ class Outbox:
         """Import a complete envelope without regenerating replay metadata."""
         body = self._prepare_event(event)
         with self.transaction():
-            if not self._insert(event, body):
-                return False
-            if hook_wait_hints is not None:
-                _hook_waits.update_wait(self.db, event, hook_wait_hints)
-            return True
+            return self.insert_imported(event, body, hook_wait_hints=hook_wait_hints)
+
+    def insert_imported(self, event, body=None, *, hook_wait_hints=None):
+        """Insert a validated import and its wait inside the caller's transaction."""
+        if not self._insert(event, body):
+            return False
+        if hook_wait_hints is not None:
+            _hook_waits.update_wait(self.db, event, hook_wait_hints)
+        return True
+
+    def import_identity(self, run_id):
+        return passive_identity(self.db, run_id) or self.frozen_identity(run_id)
 
     def enqueue_passive(self, event):
         with self.transaction():
@@ -418,7 +427,7 @@ class Outbox:
                         "SELECT position,id,body,validated_v1 FROM queue ORDER BY position LIMIT ?",
                         (flight[1] + 1,),
                     ).fetchall()
-                    cand_batch = [row for row in cand_rows if row[0] <= flight[0]]
+                    cand_batch = [row for row in cand_rows[:flight[1]] if row[0] <= flight[0]]
                     if cand_batch:
                         rows, batch = cand_rows, cand_batch
             if batch is None:
@@ -431,7 +440,7 @@ class Outbox:
                         "SELECT position,id,body,validated_v1 FROM queue ORDER BY position LIMIT ?", (size + 1,)
                     ).fetchall()
                     if flight:
-                        batch = [row for row in rows if row[0] <= flight[0]]
+                        batch = [row for row in rows[:size] if row[0] <= flight[0]]
                     else:
                         batch = rows[:size]
                         if batch:
@@ -449,6 +458,16 @@ class Outbox:
                     self._peek_cache = (cache_key, checked)
                 return list(checked[:len(batch)]), len(checked) > len(batch)
 
+    def limit_flight(self, size):
+        # last_position still fences the tail against concurrent producer eviction.
+        self.db.execute("UPDATE in_flight SET size=min(size,?)", (size,))
+
+    def quarantine_oversize(self, event_id):
+        self.db.execute("INSERT INTO quarantined_queue SELECT position,id,body,? FROM queue WHERE id=?",
+                        ("Relay rejected single event (HTTP 413)", event_id))
+        self._count("quarantined_oversize")
+        self.remove_acknowledged([event_id])
+
     def _discard_empty_flight(self):
         self.db.execute("DELETE FROM in_flight WHERE NOT EXISTS "
                         "(SELECT 1 FROM queue WHERE position <= in_flight.last_position)")
@@ -458,7 +477,7 @@ class Outbox:
         # If quarantine or an ID-only ACK removed part of the reserved prefix,
         # a later INSERT may reuse its tail rowid. Keep only surviving members.
         self.db.execute("UPDATE in_flight SET (last_position,size) = "
-                        "(SELECT max(position),count(*) FROM queue WHERE position <= in_flight.last_position)")
+                        "(SELECT max(position),min(in_flight.size,count(*)) FROM queue WHERE position <= in_flight.last_position)")
 
     def retry_state(self):
         return self.db.execute("SELECT failures,next_at FROM retry WHERE singleton=1").fetchone()

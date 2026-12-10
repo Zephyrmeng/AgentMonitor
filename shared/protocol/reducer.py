@@ -418,7 +418,7 @@ class Reducer:
                     self._mac_seen, applied = heartbeat_at, True
                 usage = event["payload"].get("usage_summary")
                 if usage is not None:
-                    usage_stamp = (_utc(usage["captured_at"]), at)
+                    usage_stamp = (min(_utc(usage["captured_at"]), receipt), heartbeat_at)
                     if self._usage_stamp is None or usage_stamp > self._usage_stamp:
                         self._usage_stamp = usage_stamp
                         if usage != self._usage_summary:
