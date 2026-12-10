@@ -9,8 +9,8 @@ import sqlite3
 
 from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
 from collector._outbox_identity import can_update_hook_turn, freeze_imported_payload
-from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints
-from collector.outbox import Outbox, profile_outbox_path
+from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints, waiting_state
+from collector.outbox import Outbox, _parse_utc_epoch, _TERMINAL_STATES, profile_outbox_path
 from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
 from shared.protocol import run_identity, validate_event
@@ -203,6 +203,39 @@ def _observe_lan_queue(core, profile_id, events):
         mirror.observe_batch(events, profile_id=profile_id)
 
 
+def _merge_hook_session(queue, session, starts):
+    run, identity, turn, closed, active_at, state, raw_sid = session
+    current = queue.db.execute(
+        "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?", (run,),
+    ).fetchone()
+    current_turn = current[1] if current else None
+    if not can_update_hook_turn(current_turn, turn, starts_turn=not closed and (run, turn) in starts):
+        return
+
+    ident = json.loads(current[0] if current else identity)
+    ident.update(queue.import_identity(run) or {})
+    if current:
+        raw_sid = current[5] or raw_sid
+    if turn == current_turn:
+        _, _, current_closed, current_active_at, current_state, _ = current
+        old_time, new_time = _parse_utc_epoch(current_active_at), _parse_utc_epoch(active_at)
+        if old_time is not None and (new_time is None or new_time < old_time):
+            active_at = current_active_at
+            if not closed or (current_closed and current_state in _TERMINAL_STATES):
+                state = current_state
+        if current_closed:
+            if not closed or state not in _TERMINAL_STATES:
+                state = current_state if current_state in _TERMINAL_STATES else "turn_ended"
+            closed = 1
+    if not closed and isinstance(ident.get("source"), str) and ident["source"] in TRACKED_SOURCES:
+        state = waiting_state(queue.db, run, turn) or state
+    queue.db.execute(
+        "INSERT OR REPLACE INTO hook_sessions"
+        "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
+        (run, json.dumps(ident), turn, closed, active_at, state, raw_sid),
+    )
+
+
 def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     """Validate V1 events from sandboxed hooks and append them to the active DesktopCore Outbox."""
     if not isinstance(data, dict):
@@ -259,21 +292,9 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                         rejected_runs.add(payload.get("run_id"))
                 starts = {(ev["payload"]["run_id"], ev["payload"]["turn_id"]) for ev in accepted
                           if ev["event_type"] == "turn.started"}
-                for run, identity, turn, closed, *fields in validated_sessions:
-                    if run in rejected_runs:
-                        continue
-                    current = queue.db.execute("SELECT turn FROM hook_sessions WHERE run=?", (run,)).fetchone()
-                    if not can_update_hook_turn(current[0] if current else None, turn,
-                                                starts_turn=not closed and (run, turn) in starts):
-                        continue
-                    frozen = queue.import_identity(run)
-                    if frozen:
-                        identity = json.dumps({**json.loads(identity), **frozen})
-                    queue.db.execute(
-                        "INSERT OR REPLACE INTO hook_sessions"
-                        "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
-                        (run, identity, turn, closed, *fields),
-                    )
+                for session in validated_sessions:
+                    if session[0] not in rejected_runs:
+                        _merge_hook_session(queue, session, starts)
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except sqlite3.Error:

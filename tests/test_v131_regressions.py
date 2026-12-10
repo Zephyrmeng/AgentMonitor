@@ -25,6 +25,83 @@ def _make_helper(tmp_path: Path) -> Path:
     return helper
 
 
+@pytest.fixture
+def native_plugin_install(tmp_path):
+    home = tmp_path / "home"
+    (home / ".gemini/antigravity").mkdir(parents=True)
+    env = {"HOME": str(home), "PATH": "", "AGENT_MONITOR_AGY_NATIVE_PLUGIN": "1"}
+
+    def manager(instance):
+        root = tmp_path / instance
+        return AgentManager(root / "data", _make_helper(root), root / "state.json",
+                            home_dir=home, platform="darwin", env=env)
+
+    first = manager("first")
+    assert first.enable("antigravity")["status"] == "connected_idle"
+    return first, manager, antigravity_plugin_dir(home, env)
+
+
+def test_native_plugin_disable_after_takeover_preserves_both_files(native_plugin_install):
+    first, manager, directory = native_plugin_install
+    hooks, plugin = directory / "hooks.json", directory / "plugin.json"
+    first_hooks, manifest = hooks.read_bytes(), plugin.read_bytes()
+    second = manager("second")
+    assert second.enable("antigravity")["status"] == "connected_idle"
+    second_hooks = hooks.read_bytes()
+    assert first_hooks != second_hooks and plugin.read_bytes() == manifest
+
+    assert first.disable("antigravity")["status"] == "not_enabled"
+    assert (hooks.read_bytes(), plugin.read_bytes()) == (second_hooks, manifest)
+    assert second.check("antigravity")["status"] == "connected_idle"
+
+
+@pytest.mark.parametrize("anchor", ["owned", "missing"])
+def test_native_plugin_disable_cleans_owned_files_and_directory(native_plugin_install, anchor):
+    first, _, directory = native_plugin_install
+    hooks, plugin = directory / "hooks.json", directory / "plugin.json"
+    expected = {path.name: path.read_bytes() for path in (hooks, plugin)}
+    if anchor == "missing":
+        hooks.unlink()
+        del expected[hooks.name]
+    assert first.disable("antigravity")["status"] == "not_enabled"
+    assert not directory.exists()
+    backups = first.data_dir / "backups" / "antigravity"
+    for name, raw in expected.items():
+        backup, = backups.glob(f"{name}.*.bak")
+        assert backup.read_bytes() == raw
+
+
+@pytest.mark.parametrize("anchor", ["edited", "dangling_symlink", "directory"])
+def test_native_plugin_disable_preserves_unowned_anchor_and_manifest(native_plugin_install, anchor):
+    first, _, directory = native_plugin_install
+    hooks, plugin = directory / "hooks.json", directory / "plugin.json"
+    manifest = plugin.read_bytes()
+    hooks.unlink()
+    if anchor == "edited":
+        hooks.write_bytes(b'{"user": true}')
+    elif anchor == "directory":
+        hooks.mkdir()
+    else:
+        hooks.symlink_to("missing-target")
+    assert first.disable("antigravity")["status"] == "not_enabled"
+    assert plugin.read_bytes() == manifest
+    if anchor == "edited":
+        assert hooks.read_bytes() == b'{"user": true}'
+    elif anchor == "directory":
+        assert hooks.is_dir()
+    else:
+        assert hooks.readlink() == Path("missing-target")
+
+
+def test_native_plugin_disable_preserves_user_edited_manifest(native_plugin_install):
+    first, _, directory = native_plugin_install
+    plugin = directory / "plugin.json"
+    plugin.write_bytes(b'{"user": true}')
+    assert first.disable("antigravity")["status"] == "not_enabled"
+    assert not (directory / "hooks.json").exists()
+    assert plugin.read_bytes() == b'{"user": true}'
+
+
 def test_antigravity_native_plugin_wraps_hooks_under_named_top_key_and_migrates_flat_legacy(tmp_path: Path) -> None:
     home, data_dir, state_file = tmp_path / "home", tmp_path / "data", tmp_path / "state.json"
     (home / ".gemini" / "antigravity").mkdir(parents=True)
