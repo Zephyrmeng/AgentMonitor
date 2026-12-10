@@ -107,6 +107,7 @@ def test_dsh_observer_in_direct_wheel_and_sdist(tmp_path):
     source = tmp_path / "source"
     shutil.copytree(ROOT, source, symlinks=True, ignore=shutil.ignore_patterns(
         ".git", ".venv", ".pytest_cache", "__pycache__", "build", "dist", "*.egg-info",
+        "android", "docs", "assets", ".tools",
     ))
     expected = (ROOT / PLUGIN).read_bytes()
     assert expected
