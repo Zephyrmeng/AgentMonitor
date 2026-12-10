@@ -56,10 +56,18 @@ def test_native_plugin_disable_after_takeover_preserves_both_files(native_plugin
     assert second.check("antigravity")["status"] == "connected_idle"
 
 
-@pytest.mark.parametrize("action", ["enable", "repair"])
-def test_native_plugin_takeover_contends_during_disable(native_plugin_install, monkeypatch, action):
+@pytest.mark.parametrize(("action", "case_alias"), [("enable", False), ("repair", False), ("enable", True)])
+def test_native_plugin_takeover_contends_during_disable(native_plugin_install, monkeypatch, action, case_alias):
     first, manager, directory = native_plugin_install
     second = manager("second")
+    if case_alias:
+        base = directory.parent.parent
+        alternate = base.with_name(base.name.capitalize())
+        if not alternate.exists() or not alternate.samefile(base):
+            pytest.skip("requires a case-insensitive test directory")
+        second.env["GEMINI_CONFIG_DIR"] = str(alternate)
+        for tail in (Path("missing/plugins/agent-monitor"), Path("plugins/agent-monitor")):
+            assert agy_ops._plugin_lock_key(base / tail) == agy_ops._plugin_lock_key(alternate / tail)
     takeover = getattr(second, action)
     backup = agy_ops.mirror_private_backup
     lock = agy_ops.RoutingLock
@@ -78,6 +86,27 @@ def test_native_plugin_takeover_contends_during_disable(native_plugin_install, m
     assert takeover("antigravity")["status"] == "connected_idle"
     assert (directory / "hooks.json").is_file() and (directory / "plugin.json").is_file()
     assert second.check("antigravity")["status"] == "connected_idle"
+
+
+def test_first_plugin_install_holds_lock_across_parent_creation(native_plugin_install, monkeypatch, tmp_path):
+    _, manager, _ = native_plugin_install
+    first, second = manager("installer"), manager("contender")
+    config = tmp_path / "new-config"
+    first.env["GEMINI_CONFIG_DIR"] = second.env["GEMINI_CONFIG_DIR"] = str(config)
+    lock, write = agy_ops.RoutingLock, agy_ops.atomic_write
+    monkeypatch.setattr(agy_ops, "RoutingLock", lambda path: lock(path, timeout=0))
+    attempts = []
+
+    def write_during_enable(path, raw):
+        if path.name == "plugin.json" and not attempts:
+            assert (config / "plugins").is_dir()
+            attempts.append(second.disable("antigravity")["status"])
+        write(path, raw)
+
+    monkeypatch.setattr(agy_ops, "atomic_write", write_during_enable)
+    assert first.enable("antigravity")["status"] == "connected_idle"
+    assert attempts == ["error"]
+    assert second.disable("antigravity")["status"] == "not_enabled"
 
 
 @pytest.mark.parametrize("anchor", ["owned", "missing"])

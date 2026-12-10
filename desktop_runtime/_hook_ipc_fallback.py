@@ -8,7 +8,9 @@ import re
 import sqlite3
 
 from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
-from collector._outbox_identity import can_update_hook_turn, freeze_imported_payload
+from collector._outbox_identity import (
+    can_update_hook_turn, freeze_imported_payload, remember_hook_turn, store_hook_session,
+)
 from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints, waiting_state
 from collector.outbox import Outbox, _parse_utc_epoch, _TERMINAL_STATES, profile_outbox_path
 from collector.redactor import Redactor
@@ -20,6 +22,11 @@ from .profiles import _read_json, read_runtime_state, routing_lock
 
 _MAX_INGEST_EVENTS = 32
 _MAX_INGEST_SESSIONS = 32
+_WAIT_EVENTS = {
+    "approval_requested": ("approval.requested", "approval.resolved"),
+    "awaiting_reply": ("reply.requested", "reply.received"),
+}
+_KEYED_WAIT_EVENTS = frozenset(kind for pair in _WAIT_EVENTS.values() for kind in pair)
 _ALLOWED_HOOK_STATES = frozenset({
     "running", "idle", "approval_requested", "awaiting_reply",
     "turn_ended", "completed", "failed", "cancelled", "deferred",
@@ -212,7 +219,12 @@ def _merge_hook_session(queue, session, starts, resolved_waits):
     old_time = _parse_utc_epoch(current[3]) if current else None
     start_time = starts.get((run, turn))
     starts_turn = not closed and start_time is not None and (old_time is None or start_time >= old_time)
+    if starts_turn and turn != current_turn:
+        starts_turn = queue.db.execute(
+            "SELECT 1 FROM hook_seen_turns WHERE run=? AND turn=?", (run, turn),
+        ).fetchone() is None
     if not can_update_hook_turn(current_turn, turn, starts_turn=starts_turn):
+        remember_hook_turn(queue.db, run, current_turn)
         return
 
     ident = json.loads(current[0] if current else identity)
@@ -230,17 +242,18 @@ def _merge_hook_session(queue, session, starts, resolved_waits):
             if not closed or state not in _TERMINAL_STATES:
                 state = current_state if current_state in _TERMINAL_STATES else "turn_ended"
             closed = 1
-    if not closed and isinstance(ident.get("source"), str) and ident["source"] in TRACKED_SOURCES:
+    if not closed:
         active_wait = waiting_state(queue.db, run, turn)
         if active_wait:
             state = active_wait
-        elif (run, turn) in resolved_waits and state in ("approval_requested", "awaiting_reply"):
-            state = "running"
-    queue.db.execute(
-        "INSERT OR REPLACE INTO hook_sessions"
-        "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
-        (run, json.dumps(ident), turn, closed, active_at, state, raw_sid),
-    )
+        elif state in _WAIT_EVENTS:
+            wait_kind, resolution = _WAIT_EVENTS[state]
+            if (run, turn, resolution) in resolved_waits or queue.db.execute(
+                "SELECT 1 FROM hook_waits WHERE run=? AND turn=? AND kind=? AND resolved>0 LIMIT 1",
+                (run, turn, wait_kind),
+            ).fetchone():
+                state = "running"
+    store_hook_session(queue.db, (run, json.dumps(ident), turn, closed, active_at, state, raw_sid), current_turn)
 
 
 def ingest_sandbox_hook_payload(core, data: dict) -> dict:
@@ -285,31 +298,39 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
             with queue.transaction():
                 rejected_runs = set()
                 starts = {}
+                resolved_waits = set()
                 for ev in events:
                     payload = ev["payload"]
                     frozen = queue.import_identity(payload.get("run_id"))
                     if frozen:
                         ev = {**ev, "payload": freeze_imported_payload(payload, frozen)}
                     hint = None
-                    if ev["payload"].get("source") in TRACKED_SOURCES:
-                        request = payload["request_id"]
-                        hint = validated_hints.get(ev["event_id"], WaitContext((request,) if request else (), None))
-                    new_start = ev["event_type"] == "turn.started" and queue.db.execute(
+                    kind = ev["event_type"]
+                    request = payload.get("request_id")
+                    if ev["payload"].get("source") in TRACKED_SOURCES or (request and kind in _KEYED_WAIT_EVENTS):
+                        hint = validated_hints.get(ev["event_id"]) or WaitContext(
+                            (request,) if request else (), None, explicit_request=bool(request),
+                        )
+                    new_start = kind == "turn.started" and queue.db.execute(
                         "SELECT 1 FROM queue WHERE id=?", (ev["event_id"],),
                     ).fetchone() is None
                     if queue.insert_imported(ev, hook_wait_hints=hint):
                         accepted.append(ev)
+                        if hint is not None and kind in ("approval.resolved", "reply.received"):
+                            resolved_waits.add((payload["run_id"], payload["turn_id"], kind))
                         if new_start:
                             key = (payload["run_id"], payload["turn_id"])
                             at = _parse_utc_epoch(ev["observed_at"])
                             starts[key] = max(at, starts.get(key, at))
                     else:
                         rejected_runs.add(payload.get("run_id"))
-                resolved_waits = {(ev["payload"]["run_id"], ev["payload"]["turn_id"]) for ev in accepted
-                                  if ev["event_type"] in ("approval.resolved", "reply.received")}
                 for session in validated_sessions:
                     if session[0] not in rejected_runs:
                         _merge_hook_session(queue, session, starts, resolved_waits)
+                # A sandbox batch can carry multiple starts but only its final session snapshot.
+                for run, turn in starts:
+                    if run not in rejected_runs:
+                        remember_hook_turn(queue.db, run, turn)
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except sqlite3.Error:

@@ -6,8 +6,11 @@ from collector.redactor import UNMAPPED_PROJECT
 from shared.protocol import DISPLAY_FIELDS, TELEMETRY_FIELDS, run_identity
 
 _STRICT_CORE_IDENTITY = ("source", "run_id", "session_id")
-PASSIVE_IDENTITY_SCHEMA = """
+OUTBOX_IDENTITY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS passive_run_identity (run TEXT PRIMARY KEY, identity TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hook_seen_turns (
+    run TEXT NOT NULL, turn TEXT NOT NULL, PRIMARY KEY (run, turn)
+) WITHOUT ROWID;
 """
 
 
@@ -73,6 +76,20 @@ def resolve_hook_payload( base_identity, ownership, display, telemetry, clean_ra
 def can_update_hook_turn(current_turn, incoming_turn, *, starts_turn):
     """Only a start boundary can replace a different authoritative turn."""
     return current_turn is None or incoming_turn == current_turn or starts_turn
+
+
+def remember_hook_turn(db, run, turn):
+    db.execute("INSERT OR IGNORE INTO hook_seen_turns VALUES(?,?)", (run, turn))
+
+
+def store_hook_session(db, session, previous_turn):
+    run, _, turn, *_ = session
+    if previous_turn is not None and previous_turn != turn:
+        # Capture a pre-upgrade session before its only record is overwritten.
+        remember_hook_turn(db, run, previous_turn)
+    remember_hook_turn(db, run, turn)
+    db.execute("INSERT OR REPLACE INTO hook_sessions"
+               "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)", session)
 
 
 def passive_identity(db, run):

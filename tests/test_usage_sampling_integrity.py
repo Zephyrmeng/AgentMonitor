@@ -51,6 +51,29 @@ def test_future_online_only_observation_is_stale_at_projection():
     assert project_quota_items(summary, now=later)[0]["quota_state"] == "stale"
 
 
+def test_cached_qoder_does_not_backdate_new_codex_heartbeat():
+    reducer = Reducer()
+    later = "2026-05-10T12:05:00Z"
+    codex = {"quota_kind": "rolling_windows", "source_updated_at": NOW, "window_5h_used_pct": 20}
+    first = merge_local_and_online_usage(None, {"codex_cli": codex}, now=NOW)
+    assert reducer.apply_event(heartbeat(1, first), received_at=NOW).applied
+    initial, = reducer.build_snapshot(NOW)["usage_summary"]["sources"]
+    assert (initial["source"], initial["window_5h_used_pct"]) == ("codex_cli", 20)
+
+    overlays = {"codex_cli": {**codex, "source_updated_at": later, "window_5h_used_pct": 95},
+                "qoder": {"quota_kind": "credits_pool", "cycle_used_pct": 40, "source_updated_at": "2026-05-10T09:00:00Z"}}
+    summary = merge_local_and_online_usage(None, overlays, now=later)
+    event = heartbeat(2, summary)
+    event["observed_at"] = later
+    assert reducer.apply_event(event, received_at=later).applied
+    saved = reducer.build_snapshot(later)["usage_summary"]
+    assert saved["captured_at"] == later
+    sources = {entry["source"]: entry for entry in saved["sources"]}
+    assert (sources["codex_cli"]["window_5h_used_pct"], sources["qoder"]["cycle_used_pct"]) == (95, 40)
+    items = {item["source"]: item for item in project_quota_items(saved, now=NOW_DT + timedelta(minutes=5))}
+    assert (items["codex_cli"]["quota_state"], items["qoder"]["quota_state"]) == ("fresh", "stale")
+
+
 def test_cached_future_quota_ages_from_receipt_across_heartbeats(tmp_path, monkeypatch):
     now = NOW_DT
     coordinator = OnlineQuotaCoordinator(enabled=True, sources=["codex_cli"], state_dir=tmp_path,
@@ -66,7 +89,7 @@ def test_cached_future_quota_ages_from_receipt_across_heartbeats(tmp_path, monke
         now = NOW_DT + timedelta(seconds=elapsed)
         summary = coordinator.enrich_usage_summary(None, elapsed)
         heartbeat(elapsed + 1, summary)
-        assert summary["captured_at"] == NOW
+        assert summary["captured_at"] == now.isoformat().replace("+00:00", "Z")
         item = project_quota_items(summary, now=now)[0]
         assert (item["quota_state"], item["source_updated_at"]) == (expected, NOW)
     assert calls == [NOW_DT]
