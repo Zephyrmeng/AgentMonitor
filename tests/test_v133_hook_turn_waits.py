@@ -3,7 +3,7 @@ import pytest
 
 from collector._hook_waits import WaitContext, waiting_state
 from collector.adapters import claude_hook, kimi_hook
-from collector.outbox import Outbox
+from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
 from desktop_runtime._hook_ipc_fallback import ingest_sandbox_hook_payload
 from test_batch2_desktop_recovery import _submit_adapter_hook, sandbox_route
@@ -63,3 +63,22 @@ def test_replaying_unkeyed_wait_preserves_current_state(sandbox_route, adapter, 
     assert waiting_state(host.db, run, turn) == state
     assert ingest_sandbox_hook_payload(core, settled)["accepted"] == 1
     assert waiting_state(host.db, run, turn) == host.open_hook_sessions()[run]["work_state"] == state
+
+
+def test_upgrade_backfills_hook_wait_events_from_preexisting_queue(sandbox_route):
+    core, host = sandbox_route
+    opened = _submit_adapter_hook(core, kimi_hook, "PermissionRequest", "2026-12-01T10:00:00Z")
+    settled = _submit_adapter_hook(core, kimi_hook, "PermissionResult", "2026-12-01T10:00:10Z")
+    event = opened["events"][0]
+    run, turn = event["payload"]["run_id"], event["payload"]["turn_id"]
+    assert waiting_state(host.db, run, turn) is None
+
+    # Simulate opening a pre-upgrade outbox DB where hook_wait_events did not yet exist.
+    host.db.execute("DROP TABLE hook_wait_events")
+    st = core.controller.state
+    with Outbox(profile_outbox_path(st.profiles_root, st.active_profile_id)) as upgraded:
+        upgraded.acknowledge_many([event["event_id"], settled["events"][0]["event_id"]])
+        assert upgraded.peek() is None
+        assert ingest_sandbox_hook_payload(core, opened)["accepted"] == 1
+        assert waiting_state(upgraded.db, run, turn) is None
+        assert upgraded.open_hook_sessions()[run]["work_state"] == "running"

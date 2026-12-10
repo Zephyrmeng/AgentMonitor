@@ -144,6 +144,33 @@ def _prune_history(db):
     """, (_HISTORY_LIMIT,))
 
 
+def init_schema(db):
+    had_wait_events = bool(db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_wait_events'",
+    ).fetchone())
+    db.executescript(SCHEMA)
+    if not had_wait_events:
+        backfill_wait_events(db)
+
+
+def backfill_wait_events(db):
+    """Populate replay history from queued wait/resolution envelopes on schema upgrade."""
+    eligible = (*_WAIT_TO_RESOLUTION, *_RESOLUTION_TO_WAIT)
+    rows = db.execute("SELECT id, body FROM queue ORDER BY position DESC LIMIT ?", (_HISTORY_LIMIT * 4,)).fetchall()
+    seen, base = [], time_ns()
+    for idx, (event_id, raw) in enumerate(rows):
+        try:
+            ev = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(ev, dict) and ev.get("event_type") in eligible:
+            seen.append((event_id, base - idx))
+            if len(seen) >= _HISTORY_LIMIT:
+                break
+    if seen:
+        db.executemany("INSERT OR IGNORE INTO hook_wait_events(event_id,seen_at) VALUES(?,?)", seen)
+
+
 def apply_imported_wait(db, event, context):
     kind = event["event_type"]
     if kind in _WAIT_TO_RESOLUTION or kind in _RESOLUTION_TO_WAIT:

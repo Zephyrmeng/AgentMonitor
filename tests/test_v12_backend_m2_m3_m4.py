@@ -311,6 +311,10 @@ def test_route_json_proxy_bypass_codex_trust_preservation_antigravity_plugin_and
     assert t_hash in config_toml.read_text(encoding="utf-8")
 
     # 3. Antigravity native plugin directory + dotfiles symlink preservation + daemon hub_<port>.json probe
+    monkeypatch.setattr(
+        "desktop_runtime._agent_antigravity_ops._antigravity_mutation_lock_path",
+        lambda: tmp_path / "agy-native-plugin.lock",
+    )
     real_dotfiles_hooks = tmp_path / "dotfiles/agy_hooks.json"
     _write(real_dotfiles_hooks, json.dumps({
         "user_keep": {"enabled": True},

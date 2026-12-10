@@ -78,7 +78,8 @@ class Outbox:
             INSERT OR IGNORE INTO retry VALUES(1,0,0);
         """)
 
-        self.db.executescript(_hook_waits.SCHEMA + OUTBOX_IDENTITY_SCHEMA)
+        _hook_waits.init_schema(self.db)
+        self.db.executescript(OUTBOX_IDENTITY_SCHEMA)
         migrate_legacy_attempts(self)
 
         # Old collectors INSERT explicit columns. Their rows, including ones
