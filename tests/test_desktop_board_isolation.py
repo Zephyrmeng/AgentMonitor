@@ -27,8 +27,10 @@ NOW = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
 @pytest.mark.parametrize(("source_s", "capture_s", "now_s", "expected"), [
     (3600, None, 900, "stale"),
     (3600, 0, 900, "stale"),
-    (600, 0, 570, "stale"),  # Close to wall time, still implausible at capture.
-    (3600, 0, 10, "fresh"),
+    (600, 0, 570, "fresh"),  # Online and local probes have independent clocks.
+    (600, 0, 600, "fresh"),
+    (3600, 0, 10, "stale"),
+    (3600, 900, 900, "stale"),
     (3600, 3600, 900, "stale"),
     (None, 61, 0, "stale"),
     (None, 0, 0, "fresh"),
@@ -48,6 +50,13 @@ def test_quota_freshness_uses_trusted_source_or_capture_time(source_s, capture_s
     codex = next(item for item in items if item["source"] == "codex_cli")
     assert codex["quota_state"] == expected
     assert codex["source_updated_at"] == entry.get("source_updated_at")
+
+
+def test_expired_window_with_unknown_source_time_shows_pending_refresh():
+    entry = {"source": "codex_cli", "source_updated_at": None, "window_5h_used_pct": 80,
+             "window_5h_reset_at": STAMP}
+    quota = project_quota_items({"captured_at": STAMP, "sources": [entry]}, now=NOW)[0]
+    assert (quota["quota_state"], quota["display_value"]) == ("window_reset", "5h 待刷新")
 
 
 def test_switching_profiles_binds_each_delivery_to_its_original_mirror(tmp_path, monkeypatch):

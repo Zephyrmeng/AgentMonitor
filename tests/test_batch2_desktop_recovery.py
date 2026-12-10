@@ -56,9 +56,9 @@ def sandbox_route(tmp_path):
         yield core, host
 
 
-def _sandbox_submission(core, ident, kind="turn.started", *, turn="A", at="2026-12-01T09:00:00Z"):
+def _sandbox_submission(core, ident, kind="turn.started", *, turn="A", at="2026-12-01T09:00:00Z", request=None):
     with Outbox(":memory:", clock=lambda: at) as sandbox:
-        event = sandbox.observe_hook(ident, kind, turn=turn)
+        event = sandbox.observe_hook(ident, kind, turn=turn, request=request)
         return {**_route(core), "events": [event], "hook_sessions": list(_dump_hook_sessions(sandbox).values())}
 
 
@@ -126,11 +126,64 @@ def test_new_sandbox_turn_reopens_with_frozen_identity_and_raw_session(sandbox_r
     ident = Redactor().independent("claude_code", "closed", None)
     host.observe_hook(ident, "turn.ended", turn="A", raw_session_id="host-session")
     frozen = host.frozen_identity(ident["run_id"])
-    submission = _sandbox_submission(core, {**ident, "project_id": "other"}, turn="B")
+    submission = _sandbox_submission(core, {**ident, "project_id": "other"}, turn="B", at="2026-12-01T10:00:10Z")
     assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
     session = host.open_hook_sessions()[ident["run_id"]]
     assert (session["turn_id"], session["work_state"], session["identity"], session["raw_session_id"]) == (
         "B", "running", frozen, "host-session")
+
+
+@pytest.mark.parametrize("replay", [True, False], ids=["replayed-start", "delayed-first-start"])
+def test_sandbox_start_cannot_restore_superseded_turn(sandbox_route, replay):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "reordered", None)
+    first = _sandbox_submission(core, ident)
+    if replay:
+        assert ingest_sandbox_hook_payload(core, first)["accepted"] == 1
+    # Equal clocks isolate duplicate detection. A delayed first delivery needs the clock guard.
+    at = first["events"][0]["observed_at"] if replay else "2026-12-01T09:00:10Z"
+    second = _sandbox_submission(core, ident, turn="B", at=at)
+    assert ingest_sandbox_hook_payload(core, second)["accepted"] == 1
+    before = _dump_hook_sessions(host)[ident["run_id"]]
+    assert before["turn"] == "B"
+    assert ingest_sandbox_hook_payload(core, first)["accepted"] == 1
+    assert _dump_hook_sessions(host)[ident["run_id"]] == before
+
+
+def test_newest_admitted_start_in_batch_can_advance_turn(sandbox_route):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "batched-starts", None)
+    host.observe_hook(ident, "turn.started", turn="A")
+    latest = "2026-12-01T10:00:10Z"
+    submission = _sandbox_submission(core, ident, turn="B", at=latest)
+    submission["events"].extend(_sandbox_submission(core, ident, turn="B")["events"])
+    assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 2
+    session = _dump_hook_sessions(host)[ident["run_id"]]
+    assert (session["turn"], session["last_active_at"]) == ("B", latest)
+
+
+@pytest.mark.parametrize("kind,resolution,other_kind,remaining", [
+    ("approval.requested", "approval.resolved", "reply.requested", "awaiting_reply"),
+    ("reply.requested", "reply.received", "approval.requested", "approval_requested"),
+])
+@pytest.mark.parametrize("other_wait", [False, True], ids=["last-wait", "another-wait"])
+def test_older_sandbox_resolution_preserves_activity_and_remaining_waits(
+    sandbox_route, kind, resolution, other_kind, remaining, other_wait,
+):
+    core, host = sandbox_route
+    ident = Redactor().independent("claude_code", "waiting", None)
+    ingest_sandbox_hook_payload(core, _sandbox_submission(core, ident, kind, request="first", at="2026-12-01T09:59:50Z"))
+    if other_wait:
+        ingest_sandbox_hook_payload(core, _sandbox_submission(core, ident, other_kind, request="second",
+                                                             at="2026-12-01T09:59:51Z"))
+    activity = host.observe_hook(ident, "tool.started", turn="A", wait_context=WaitContext((), None))
+    before = _dump_hook_sessions(host)[ident["run_id"]]
+    assert before["state"] in ("approval_requested", "awaiting_reply")
+    submission = _sandbox_submission(core, ident, resolution, request="first", at="2026-12-01T09:59:55Z")
+    assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+    session = _dump_hook_sessions(host)[ident["run_id"]]
+    assert session["state"] == (remaining if other_wait else "running")
+    assert session["last_active_at"] == activity["observed_at"]
 
 
 def test_partial_admission_cannot_replace_closed_turn(sandbox_route):

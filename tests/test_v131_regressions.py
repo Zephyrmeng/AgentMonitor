@@ -10,6 +10,7 @@ import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
+from desktop_runtime import _agent_antigravity_ops as agy_ops
 from desktop_runtime._agent_antigravity_ops import antigravity_plugin_dir
 from desktop_runtime.agent_manager import AgentManager
 from desktop_runtime.doctor import run_doctor
@@ -55,6 +56,30 @@ def test_native_plugin_disable_after_takeover_preserves_both_files(native_plugin
     assert second.check("antigravity")["status"] == "connected_idle"
 
 
+@pytest.mark.parametrize("action", ["enable", "repair"])
+def test_native_plugin_takeover_contends_during_disable(native_plugin_install, monkeypatch, action):
+    first, manager, directory = native_plugin_install
+    second = manager("second")
+    takeover = getattr(second, action)
+    backup = agy_ops.mirror_private_backup
+    lock = agy_ops.RoutingLock
+    monkeypatch.setattr(agy_ops, "RoutingLock", lambda path: lock(path, timeout=0))
+    attempts = []
+
+    def backup_while_contended(data_dir, agent, path, raw):
+        if data_dir == first.data_dir and path.name == "hooks.json":
+            # Both ownership reads have completed. Attempt the takeover before the first unlink.
+            attempts.append(takeover(agent)["status"])
+        return backup(data_dir, agent, path, raw)
+
+    monkeypatch.setattr(agy_ops, "mirror_private_backup", backup_while_contended)
+    assert first.disable("antigravity")["status"] == "not_enabled"
+    assert attempts == ["error"]
+    assert takeover("antigravity")["status"] == "connected_idle"
+    assert (directory / "hooks.json").is_file() and (directory / "plugin.json").is_file()
+    assert second.check("antigravity")["status"] == "connected_idle"
+
+
 @pytest.mark.parametrize("anchor", ["owned", "missing"])
 def test_native_plugin_disable_cleans_owned_files_and_directory(native_plugin_install, anchor):
     first, _, directory = native_plugin_install
@@ -82,7 +107,12 @@ def test_native_plugin_disable_preserves_unowned_anchor_and_manifest(native_plug
     elif anchor == "directory":
         hooks.mkdir()
     else:
-        hooks.symlink_to("missing-target")
+        try:
+            hooks.symlink_to("missing-target")
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("Windows symlink privilege unavailable")
+            raise
     assert first.disable("antigravity")["status"] == "not_enabled"
     assert plugin.read_bytes() == manifest
     if anchor == "edited":

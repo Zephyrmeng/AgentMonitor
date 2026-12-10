@@ -13,13 +13,14 @@ import os
 from pathlib import Path
 import secrets
 
-from collector.claude_statusline_bridge import resolve_claude_rate_limits_dirs
+from collector.claude_statusline_bridge import format_utc, parse_timestamp, resolve_claude_rate_limits_dirs
 from collector.redactor import sanitize_display_text
 from collector.usage_online_creds import read_readonly_text
 from collector.usage_probe_common import mark_expired_windows, normalize_antigravity_buckets
 from shared.protocol.telemetry import SOURCES, _DEFS, _valid
 
 ONLINE_QUOTA_CACHE_FILENAME = "online_quota_cache.json"
+MAX_QUOTA_FUTURE_SKEW_S = 60.0
 _MAX_CACHE_BYTES = 262144
 _CACHE_FIELDS = (
     "quota_kind", "quota_state", "source_updated_at", "plan_label", "credits_unit",
@@ -27,6 +28,14 @@ _CACHE_FIELDS = (
     "credits_total", "window_5h_reset_at", "window_7d_reset_at", "cycle_reset_at",
     "cycle_window_kind", "buckets",
 )
+
+
+def stamp_received_overlay(overlay: dict, received_at: datetime) -> dict:
+    """Replace an implausible source clock once, before caching or merging the sample."""
+    observed = parse_timestamp(overlay.get("source_updated_at"))
+    if observed and (observed - received_at).total_seconds() > MAX_QUOTA_FUTURE_SKEW_S:
+        return {**overlay, "source_updated_at": format_utc(received_at)}
+    return overlay
 
 
 def sanitize_cached_overlay(overlay: object) -> dict | None:

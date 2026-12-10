@@ -1,6 +1,7 @@
 """Antigravity native plugin directory (`plugins/agent-monitor`), opt-out sentinels, and daemon RPC probe."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import os
@@ -8,8 +9,10 @@ from pathlib import Path
 import re
 import socket
 import stat
+import tempfile
 
 from platform_adapters.atomic_fs import atomic_write
+from platform_adapters.locks import RoutingLock
 from platform_adapters.process import is_pid_alive
 
 from ._agent_hooks import HookConflict, digest, expected_groups, json_bytes, plain_file, read_document, read_raw_file
@@ -214,8 +217,18 @@ def apply_antigravity_native_plugin(
     installed: bool,
 ) -> dict:
     """Manage `~/.gemini/config/plugins/agent-monitor/{plugin.json, hooks.json}` without touching global hooks.json."""
-    agent = "antigravity"
     plug_dir = antigravity_plugin_dir(mgr.home, mgr.env)
+    lock = nullcontext()
+    if action in ("enable", "repair", "disable"):
+        canonical = plug_dir.parent.resolve() / plug_dir.name
+        key = digest(os.fsencode(os.path.normcase(canonical)))[:24]
+        lock = RoutingLock(Path(tempfile.gettempdir()) / f"agent-monitor-agy-plugin-{key}.lock")
+    with lock:
+        return _apply_native_plugin(mgr, action, journal, record, installed, plug_dir)
+
+
+def _apply_native_plugin(mgr, action, journal, record, installed, plug_dir):
+    agent = "antigravity"
     plug_json = plug_dir / "plugin.json"
     hooks_json = plug_dir / "hooks.json"
     global_hooks = antigravity_config_base(mgr.home, mgr.env).resolve() / "hooks.json"

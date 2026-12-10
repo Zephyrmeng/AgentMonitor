@@ -1,11 +1,31 @@
 """Each scenario owns its TLS listener, uvicorn process, outbox and durable relay."""
 from pathlib import Path
 import sys
+from threading import current_thread
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import p0_e2e_lab
 from scripts.run_p0_e2e import SCENARIOS, offline_waits, run_scenario
+
+
+def test_websocket_worker_startup_failure_reaches_caller(monkeypatch):
+    ws = p0_e2e_lab._SyncAsyncWs("wss://unused.invalid", tls=None, headers={})
+    workers = []
+
+    def fail_loop_init(session):
+        workers.append(current_thread())
+        raise OSError("loop init failed")
+
+    monkeypatch.setattr(p0_e2e_lab.asyncio, "run", fail_loop_init)
+    result = ws._ready.result
+    monkeypatch.setattr(ws._ready, "result", lambda: result(timeout=2))
+    with pytest.raises(OSError, match="loop init failed"):
+        with ws:
+            pytest.fail("handshake unexpectedly succeeded")
+    worker, = workers
+    assert not worker.is_alive()
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda scenario: scenario.__name__)

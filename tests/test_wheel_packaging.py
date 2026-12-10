@@ -10,11 +10,54 @@ import sys
 import tarfile
 from zipfile import ZipFile
 
+import pytest
 from packaging.version import Version
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "collector/dsh_plugin/index.mjs"
+PACKAGES = ("shared", "relay", "collector", "platform_adapters", "desktop_runtime", "desktop_ui")
+BUILD_FILES = ("pyproject.toml", "README.md", "LICENSE")
+
+
+def _stage_package_sources(root, destination):
+    root = root.resolve()
+    if (root / ".git").exists():
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "--", *BUILD_FILES, *PACKAGES], cwd=root)
+        paths = (root / os.fsdecode(name) for name in tracked.split(b"\0") if name)
+    else:
+        # Source exports have no Git index. Include Python sources and declared package data.
+        patterns = [*BUILD_FILES, *(f"{pkg}/**/*.py" for pkg in PACKAGES), "shared/protocol/schema.json",
+                    "collector/dsh_plugin/*.mjs", *(f"collector/install_plan/*.{ext}" for ext in ("json", "md", "template"))]
+        paths = (path for pattern in patterns for path in root.glob(pattern))
+    for path in paths:
+        relative = path.relative_to(root)
+        if any(part.startswith((".", "__pycache__")) or part == "secrets" or ".sqlite" in part or part.endswith(".bak")
+               for part in relative.parts):
+            continue
+        if path.is_file() and path.resolve() == path:
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+
+
+@pytest.mark.parametrize("with_git", [True, False])
+def test_stage_excludes_private_files(tmp_path, with_git):
+    root, stage = tmp_path / "repo", tmp_path / "stage"
+    sources = ["pyproject.toml", "collector/module.py", PLUGIN]
+    private = [".env", "deploy/relay/secrets/token", "collector/.env.local", "collector/probe.sqlite",
+               "collector/secrets/private.py", "collector/__pycache__/module.pyc", "collector/module.py.bak"]
+    if with_git:
+        private.append("collector/untracked.py")
+    for name in sources + private:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"canary")
+    if with_git:
+        _run(["git", "init", "--quiet"], cwd=root)
+        _run(["git", "add", "--", *sources], cwd=root)
+    _stage_package_sources(root, stage)
+    assert {path.relative_to(stage).as_posix() for path in stage.rglob("*") if path.is_file()} == set(sources)
 
 
 def _run(args, *, cwd, env=None):
@@ -105,10 +148,7 @@ def test_dsh_observer_in_direct_wheel_and_sdist(tmp_path):
     tmp_path = tmp_path.resolve()
     assert not tmp_path.is_relative_to(ROOT)
     source = tmp_path / "source"
-    shutil.copytree(ROOT, source, symlinks=True, ignore=shutil.ignore_patterns(
-        ".git", ".venv", ".pytest_cache", "__pycache__", "build", "dist", "*.egg-info",
-        "android", "docs", "assets", ".tools",
-    ))
+    _stage_package_sources(ROOT, source)
     expected = (ROOT / PLUGIN).read_bytes()
     assert expected
     python, pip = _build_tools(tmp_path)

@@ -1,7 +1,7 @@
 """TLS loopback Relay, Collector and simulated viewer used by the P0 end-to-end scenarios."""
 import asyncio
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime
 import json
 import os
@@ -78,12 +78,17 @@ class _SyncAsyncWs:
         self._ready = Future()
 
     async def _session(self):
+        async with connect(self.url, ssl=self.tls, additional_headers=self.headers, proxy=None,
+                           open_timeout=10, close_timeout=2) as connection:
+            close_requested = asyncio.Event()
+            self._ready.set_result((asyncio.get_running_loop(), close_requested, connection))
+            await close_requested.wait()
+
+    def _run(self):
         try:
-            async with connect(self.url, ssl=self.tls, additional_headers=self.headers, proxy=None,
-                               open_timeout=10, close_timeout=2) as connection:
-                close_requested = asyncio.Event()
-                self._ready.set_result((asyncio.get_running_loop(), close_requested, connection))
-                await close_requested.wait()
+            # Close the coroutine even if asyncio.run fails to create its event loop.
+            with closing(self._session()) as session:
+                asyncio.run(session)
         except BaseException as exc:
             if not self._ready.done():
                 self._ready.set_exception(exc)
@@ -98,7 +103,7 @@ class _SyncAsyncWs:
     def __enter__(self):
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="p0-websocket")
         try:
-            self._finished = self._worker.submit(lambda: asyncio.run(self._session()))
+            self._finished = self._worker.submit(self._run)
             self._loop, _, self._connection = self._ready.result()
         except BaseException:
             # An interrupted caller may leave a handshake in flight.
