@@ -101,7 +101,7 @@ def _build_stylesheet(p: SoftGlassPalette, surface_solid: str) -> str:
             font-weight: 600;
             color: {p.text_primary};
         }}
-        QLabel[caption="true"] {{
+        QLabel[caption="true"], QTextEdit[agentCommand="true"] {{
             font-size: 12px;
             font-weight: 500;
             color: {p.text_tertiary};
@@ -116,9 +116,14 @@ def _build_stylesheet(p: SoftGlassPalette, surface_solid: str) -> str:
             font-size: 13px;
             font-weight: 400;
         }}
-        QLabel[mono="true"] {{
+        QLabel[mono="true"], QTextEdit[agentCommand="true"] {{
             font-family: {mono};
             font-size: 12px;
+        }}
+        QTextEdit[agentCommand="true"] {{
+            background: transparent;
+            border: none;
+            padding: 0;
         }}
         QLabel[chip="true"] {{
             background: {p.control_fill};

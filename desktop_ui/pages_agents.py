@@ -1,4 +1,5 @@
 """Local coding agent onboarding page supporting all 9 agents with Keyed diff reuse."""
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from desktop_ui._agent_card import AgentCardWidget, format_action_outcome, translate_agent_detail
@@ -11,6 +12,7 @@ from desktop_ui._agent_error_texts import (
     STATUS_RANK,
     format_batch_enable_outcome,
 )
+from desktop_ui._flow_layout import FlowLayout
 from desktop_ui.brand_icons import agent_display_name, brand_order_index
 from desktop_ui.controls import RefreshSpinButton, SoftGlassButton, StatusButton
 from desktop_ui.file_actions import open_config_file_readonly
@@ -68,17 +70,16 @@ class AgentsPage:
 
         self.widget, layout = page("Agent", "管理这台电脑上各个 AI 编程应用的只读监控接入。", chip_text="本地 Hook")
         bar_card, bar_box = card(elevated=True, spacing=10, margins=(16, 12, 16, 12))
-        top_row = QHBoxLayout()
-        top_row.setSpacing(8)
+        top_row = FlowLayout(8)
         w_run, self.running_count = _metric_chip("运行中", "running")
         w_conn, self.connected_count = _metric_chip("已接入", "good")
         w_attn, self.attention_count = _metric_chip("待处理", "warn")
         for item in (w_run, w_conn, w_attn):
             top_row.addWidget(item)
-        top_row.addStretch()
         self.refresh_btn = RefreshSpinButton("全部检查")
         self.refresh_btn.clicked.connect(self._handle_refresh)
         top_row.addWidget(self.refresh_btn)
+        top_row.setAlignment(self.refresh_btn, Qt.AlignmentFlag.AlignRight)
         bar_box.addLayout(top_row)
 
         nav_row = QHBoxLayout()

@@ -83,7 +83,6 @@ class SettingsPage:
         self.theme.activated.connect(self._save_theme)
         self.display_name = QLineEdit()
         self.display_name.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.display_name.setMinimumWidth(220)
         self.display_name.setMaxLength(80)
         self.display_name.textChanged.connect(lambda _: _mark_invalid(self.display_name, False))
         self._name_shake = FieldShakeHelper(self.display_name)
@@ -126,7 +125,6 @@ class SettingsPage:
         self.viewer_token = QLineEdit()
         for fld in (self.endpoint, self.write_token, self.viewer_token):
             fld.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            fld.setMinimumWidth(220)
             fld.textChanged.connect(lambda _, f=fld: self._on_remote_field_edited(f))
         self._endpoint_shake = FieldShakeHelper(self.endpoint)
         self._write_shake = FieldShakeHelper(self.write_token)
