@@ -152,10 +152,41 @@ def test_remote_passive_raw_and_sandbox_use_only_confirmed_wire_source(tmp_path)
                     "hook_sessions": list(_dump_hook_sessions(sandbox).values())})["accepted"] == 1
                 snap = core._board_mirror.resolve_snapshot(core)
                 assert snap["runs"] == [first]
-                assert sender.tick()
+                while sender.outbox.peek():
+                    assert sender.tick()
                 runs = core._board_mirror.resolve_snapshot(core)["runs"]
                 assert len(runs) == 2 and {r["source"] for r in runs} == {"codex_cli"}
                 assert next(r for r in runs if r["run_id"] == ident["run_id"])["work_state"] == "failed"
                 assert [e["event_id"] for e in received if e["payload"].get("run_id") == ident["run_id"]] == [
                     passive["event_id"], end["event_id"]]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("new_turn_closed", [False, True])
+def test_late_sandbox_terminal_keeps_authoritative_new_turn(tmp_path, new_turn_closed):
+    from desktop_runtime._hook_ipc_fallback import _preload_readonly_hook_sessions
+    from collector.outbox import profile_outbox_path
+
+    async def exercise():
+        core = _core(tmp_path)
+        async with _running(core):
+            await core.monitor_start()
+            state = core.controller.state
+            host = core.controller._sender.sender.outbox
+            ident = Redactor().independent("deepseek_harness", "session", None)
+            run = ident["run_id"]
+            host.observe_hook(ident, "turn.started", turn="A")
+            with Outbox(":memory:") as sandbox:
+                _preload_readonly_hook_sessions(profile_outbox_path(state.profiles_root, state.active_profile_id), sandbox)
+                end = sandbox.observe_hook(ident, "turn.ended")
+                submission = {**_route(core), "events": [end], "hook_sessions": list(_dump_hook_sessions(sandbox).values())}
+            host.observe_hook(ident, "turn.started", turn="B")
+            if new_turn_closed:
+                host.observe_hook(ident, "turn.failed", turn="B")
+            before = _dump_hook_sessions(host)[run]
+            assert before["turn"] == "B" and before["closed"] is new_turn_closed
+            assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+            body, = host.db.execute("SELECT body FROM queue WHERE id=?", (end["event_id"],)).fetchone()
+            assert json.loads(body)["payload"]["turn_id"] == "A"
+            assert _dump_hook_sessions(host)[run] == before
     asyncio.run(exercise())

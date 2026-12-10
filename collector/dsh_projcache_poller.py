@@ -370,12 +370,14 @@ class DshProjcachePoller:
                         tr.title = eff_title
 
                     term_kind = sig.explicit_terminal
-                    if term_kind == "run.idle" and sig.last_turn_end_kind is None:
+                    if term_kind == "run.idle" and (
+                        sig.last_turn_end_kind is None or tr.pending_reply_req_id is not None
+                    ):
                         if tr.phase == "awaiting_reply" and sig.awaiting_reply is not None:
                             self._sync_reply_wait(events, tr, sig, ident, tr.turn_id, obs_iso)
                         if tr.phase == "running":
                             self._emit_to(events, "run.idle", ident, tr.turn_id, obs_iso, active=False)
-                            tr.phase = "inferred_idle"
+                            tr.phase = "inferred_idle" if sig.last_turn_end_kind is None else "idle"
                         continue
                     if term_kind is not None:
                         fail_rsn = sig.failure_reason if term_kind == "turn.failed" else None

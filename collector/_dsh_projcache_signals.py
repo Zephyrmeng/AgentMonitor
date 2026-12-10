@@ -96,11 +96,13 @@ def _extract_user_questions(sid: str, rows: dict, fallback_seq: int | None) -> t
     active = uq_val.get("active") if isinstance(uq_val, dict) else None
     if not isinstance(active, list):
         return None, None
+    missing_state = False
     for idx, item in enumerate(active):
-        if not isinstance(item, dict):
+        state = item.get("state") if isinstance(item, dict) else None
+        if not isinstance(state, str) or not state.strip():
+            missing_state = True
             continue
-        state = item.get("state")
-        if not isinstance(state, str) or state.strip().lower() not in _ACTIVE_QUESTION_STATES:
+        if state.strip().lower() not in _ACTIVE_QUESTION_STATES:
             continue
         raw_qid = None
         for key in ("id", "questionId", "question_id", "requestId", "request_id", "callId", "call_id"):
@@ -111,7 +113,7 @@ def _extract_user_questions(sid: str, rows: dict, fallback_seq: int | None) -> t
         if raw_qid is None:
             raw_qid = f"uq:{uq_seq if uq_seq is not None else (fallback_seq or 0)}:{idx}"
         return True, alias("request", sid, raw_qid)
-    return False, None
+    return (None if missing_state else False), None
 
 
 def _extract_turn_boundary(rows: dict) -> tuple[bool | None, int | None, str | None, str | None, str | None]:

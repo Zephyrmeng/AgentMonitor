@@ -86,6 +86,29 @@ def preflight_profile_patch(patch_path: Path, hooks_path: Path, *, owned: bool) 
         raise DshHookError(DSH_PATCH_UNOWNED_DETAIL)
 
 
+def preflight_observer_patch(patch_path, plugin_dir, route_path, *, managed=False, adopt_exact=False):
+    from ._agent_hooks import read_raw_file
+
+    state, _ = inspect_dsh_observer_cordis_patch(read_raw_file(patch_path), plugin_dir, route_path)
+    if state == "duplicated":
+        raise DshHookError(DSH_PATCH_DUPLICATED_DETAIL)
+    if state == "tampered":
+        raise DshHookError(DSH_PATCH_EDITED_DETAIL if managed else DSH_PATCH_UNOWNED_DETAIL)
+    if state == "exact" and not (managed or adopt_exact):
+        raise DshHookError(DSH_PATCH_UNOWNED_DETAIL)
+
+
+def legacy_profile_patches(dsh_home):
+    from ._agent_hooks import plain_file
+
+    profiles_dir = dsh_home / "profiles"
+    if profiles_dir.is_dir() and not profiles_dir.is_symlink():
+        for profile in profiles_dir.iterdir():
+            patch = profile / DSH_PATCH_FILENAME
+            if profile.is_dir() and not profile.is_symlink() and plain_file(patch):
+                yield patch
+
+
 def remove_profile_patch_entry(
     prof_patch: Path, hooks_path: Path, *, existed_before: bool = True,
     empty_seq: bool = False, allow_tampered: bool = False,
@@ -149,8 +172,6 @@ def cleanup_all_dsh_hook_artifacts(
     dsh_home: Path, root_patch: Path, hooks_path: Path, record: dict | None, *,
     allow_tampered: bool = False, data_dir: Path | None = None,
 ) -> None:
-    from ._agent_hooks import plain_file
-
     mode = record.get("mode") if record is not None else None
     observer = mode == "dsh_observer"
     if mode == "passive_projcache":
@@ -159,12 +180,8 @@ def cleanup_all_dsh_hook_artifacts(
         clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=record, allow_tampered=allow_tampered)
     metadata = managed_profiles(record)
     targets = {key: Path(item["patch_path"]) for key, item in metadata.items()}
-    profiles_dir = dsh_home / "profiles"
-    if allow_tampered and profiles_dir.is_dir():
-        for prof in profiles_dir.iterdir():
-            cand = prof / DSH_PATCH_FILENAME
-            if prof.is_dir() and not prof.is_symlink() and plain_file(cand):
-                targets[cand.resolve()] = cand
+    if allow_tampered:
+        targets.update((patch.resolve(), patch) for patch in legacy_profile_patches(dsh_home))
     for key, prof_patch in sorted(targets.items(), key=lambda entry: str(entry[0])):
         if prof_patch.parent.is_symlink() or prof_patch.parent.parent.is_symlink():
             continue

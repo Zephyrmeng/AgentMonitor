@@ -189,7 +189,7 @@ def test_codex_and_antigravity_activity_redaction_isolation_and_422_fallback(tmp
             assert key not in ev_forged["payload"]
 
     posted_batches: list[list[dict]] = []
-    responses = iter([422, 422, 200])
+    responses = iter([422, 422, 422, 200])
 
     def fake_old_relay(body: dict) -> int:
         posted_batches.append(body["events"])
@@ -204,13 +204,15 @@ def test_codex_and_antigravity_activity_redaction_isolation_and_422_fallback(tmp
         q2.observe_hook(ident, "tool.started")
         sender = Sender(q2, fake_old_relay)
         sender.next_heartbeat = float("inf")
-        assert sender.tick() is True and len(posted_batches) == 3
+        assert sender.tick() is True and len(posted_batches) == 4
         assert posted_batches[0][0]["payload"]["source"] == "claude_code"
         assert posted_batches[0][0]["payload"]["activity"] == "editing"
-        assert posted_batches[1][0]["payload"]["source"] == "codex_cli"
+        assert posted_batches[1][0]["payload"]["source"] == "claude_code"
         assert "activity" not in posted_batches[1][0]["payload"]
         assert posted_batches[1][0]["payload"]["run_title"] == "兼容测试"
         assert "run_title" not in posted_batches[2][0]["payload"]
+        assert posted_batches[2][0]["payload"]["source"] == "claude_code"
+        assert posted_batches[3][0]["payload"]["source"] == "codex_cli"
 
 
 def test_sender_usage_probe_caching_and_zombie_codex_failsafe_cleanup(tmp_path):

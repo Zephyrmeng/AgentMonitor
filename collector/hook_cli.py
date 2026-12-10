@@ -50,7 +50,7 @@ def _parse_arguments(arguments):
     return source, database, mapping
 
 
-# This producer records receipt time when a hook explicitly supplies a malformed clock.
+# This producer records receipt time for a malformed or implausibly future hook clock.
 # Its observations remain displayable, but receipt time cannot authorize a run-wide settlement.
 RECEIPT_TIME_PRODUCER = "hook-receipt-time"
 INVALID_HOOK_TIME = "invalid"
@@ -59,18 +59,22 @@ INVALID_HOOK_TIME = "invalid"
 def hook_observed_at(record):
     if not isinstance(record, dict) or "observed_at" not in record:
         return None
+    from datetime import datetime, timedelta, timezone
     from shared.protocol.control import parse_utc_timestamp
 
     value = record["observed_at"]
     try:
-        parse_utc_timestamp(value)
+        if parse_utc_timestamp(value) > datetime.now(timezone.utc) + timedelta(seconds=60):
+            return INVALID_HOOK_TIME
     except ValueError:
         return INVALID_HOOK_TIME
     return value
 
 
-def observe_record(record, source, redactor, queue):
-    if hook_observed_at(record) != INVALID_HOOK_TIME or not hasattr(queue, "producer"):
+def observe_record(record, source, redactor, queue, *, observed_at=None):
+    if observed_at is None:
+        observed_at = hook_observed_at(record)
+    if observed_at != INVALID_HOOK_TIME or not hasattr(queue, "producer"):
         return _observe_record(record, source, redactor, queue)
     producer = queue.producer
     try:

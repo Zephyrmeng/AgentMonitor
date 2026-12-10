@@ -10,7 +10,8 @@ from ._agent_dsh_discovery import (
 from ._agent_dsh_profiles import DshBridgeScan, clean_legacy_root_cordis_patch, format_dsh_connected_guidance, scan_dsh_profiles
 from ._agent_dsh_storage import (
     DSH_PATCH_PLAN, cleanup_all_dsh_hook_artifacts, commit_observer_profiles,
-    commit_profile_hooks, digest_bytes, managed_profiles, preflight_profile_patch, remove_owned_dsh_hooks, run_dsh_installer_action,
+    commit_profile_hooks, digest_bytes, legacy_profile_patches, managed_profiles, preflight_observer_patch,
+    preflight_profile_patch, remove_owned_dsh_hooks, run_dsh_installer_action,
 )
 from ._agent_hooks_dsh import (
     DSH_BRIDGE_INCOMPATIBLE_DETAIL, DSH_BRIDGE_MISSING_DETAIL, DSH_HOOKS_FILENAME,
@@ -236,7 +237,9 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
     try:
         rec_state = validate_dsh_ownership_record(root_patch, hooks_path, record)
 
-        if rec_state == "corrupt":
+        obs_plugin_dir = mgr.data_dir / "managed-plugins" / "dsh-observer"
+        obs_route_file = route_config_path(mgr.data_dir)
+        if rec_state == "corrupt" or (manifest_corrupt and record is None and action == "repair" and scan.observer_profiles):
             has_live = has_live_dsh_instance_hooks(root_patch, mgr.state_file, command)
             root_state, _ = inspect_dsh_cordis_patch(read_raw_file(root_patch), hooks_path)
             from_manifest = manifest_corrupt or (isinstance(record, dict) and record.get("corrupt_manifest") is True)
@@ -259,20 +262,24 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
             if scan.compatible_profiles and not scan.observer_profiles:
                 _inspect_hooks_file(hooks_path, desired, owned=False, state_file=mgr.state_file,
                                     command=command, allow_self_adopt=True)
-                preflight_profile_patch(root_patch, hooks_path, owned=has_live)
-                for _, prof_patch in scan.compatible_profiles:
-                    preflight_profile_patch(prof_patch, hooks_path, owned=has_live)
                 if not mgr._helper_ready():
                     raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
+            preflight_profile_patch(root_patch, hooks_path, owned=has_live)
+            for _, prof_patch in scan.observer_profiles:
+                preflight_observer_patch(prof_patch, obs_plugin_dir, obs_route_file, adopt_exact=True)
+            for _, prof_patch in scan.compatible_profiles:
+                preflight_profile_patch(prof_patch, hooks_path, owned=has_live)
+            if has_live and not (scan.compatible_profiles or scan.observer_profiles):
+                for patch in legacy_profile_patches(dsh_home):
+                    preflight_profile_patch(patch, hooks_path, owned=True)
             clean_legacy_root_cordis_patch(
                 root_patch, hooks_path,
                 legacy_record=record if isinstance(record, dict) else None,
-                allow_tampered=has_live,
             )
             if scan.observer_profiles:
                 new_rec = commit_observer_profiles(
                     mgr, journal, root_patch, hooks_path, scan.observer_profiles,
-                    None, allow_tampered=True, force_manifest=True,
+                    None, force_manifest=True,
                 )
             elif scan.compatible_profiles:
                 new_rec = commit_profile_hooks(
@@ -328,17 +335,9 @@ def apply_dsh_agent(mgr, action: str, journal: dict, manifest_corrupt: bool, rec
 
         managed_prof_map = managed_profiles(record) if owned else {}
 
-        obs_plugin_dir = mgr.data_dir / "managed-plugins" / "dsh-observer"
-        obs_route_file = route_config_path(mgr.data_dir)
         for _, prof_patch in scan.observer_profiles:
-            o_state, _ = inspect_dsh_observer_cordis_patch(read_raw_file(prof_patch), obs_plugin_dir, obs_route_file)
             is_managed_obs = rec_state == "valid_dsh_observer" and prof_patch.resolve() in managed_prof_map
-            if o_state == "duplicated":
-                raise HookConflict(DSH_PATCH_DUPLICATED_DETAIL)
-            if o_state == "tampered":
-                raise HookConflict(DSH_PATCH_EDITED_DETAIL if is_managed_obs else DSH_PATCH_UNOWNED_DETAIL)
-            if not is_managed_obs and o_state == "exact":
-                raise HookConflict(DSH_PATCH_UNOWNED_DETAIL)
+            preflight_observer_patch(prof_patch, obs_plugin_dir, obs_route_file, managed=is_managed_obs)
 
         compat_paths = {path.resolve() for _, path in scan.compatible_profiles}
         incompat_paths = {(dsh_home / 'profiles' / name / DSH_PATCH_FILENAME).resolve()

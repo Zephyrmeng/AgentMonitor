@@ -13,7 +13,11 @@ from desktop_runtime.control_gate import ApprovalGate
 from shared.protocol import Reducer
 
 
-def test_idle_projection_settles_only_an_explicitly_cleared_question(tmp_path):
+@pytest.mark.parametrize("idle_frame", [
+    {"status": "idle"},
+    {"rows": {"turnBoundary": {"val": {"openTurnStartSeq": None, "lastTurnEnd": {"reason": {"kind": "other-pause"}}}}}},
+])
+def test_idle_projection_settles_only_an_explicitly_cleared_question(tmp_path, idle_frame):
     sessions = tmp_path / "storages/session_projcache/sessions"
     sessions.mkdir(parents=True)
     path = sessions / "session.json"
@@ -28,9 +32,12 @@ def test_idle_projection_settles_only_an_explicitly_cleared_question(tmp_path):
     pending, = reducer.build_snapshot("2026-12-09T00:00:00Z")["pending_items"]
     path.write_text(json.dumps({"seq": 2, "status": "running"}))
     assert poller.poll(now=101.5) == []
-    path.write_text(json.dumps({"seq": 2, "status": "idle"}))
+    path.write_text(json.dumps({"seq": 2, **idle_frame}))
     assert poller.poll(now=102) == []
-    path.write_text(json.dumps({"seq": 3, "status": "idle", "rows": {"userQuestions": {"active": []}}}))
+    rows = idle_frame.get("rows", {})
+    path.write_text(json.dumps({"seq": 3, **idle_frame, "rows": {**rows, "userQuestions": {"active": [{"id": "q"}]}}}))
+    assert poller.poll(now=102.5) == []
+    path.write_text(json.dumps({"seq": 4, **idle_frame, "rows": {**rows, "userQuestions": {"active": []}}}))
     events = poller.poll(now=103)
     assert [e["event_type"] for e in events] == ["reply.received", "run.idle"]
     for field in ("turn_id", "request_id"):
@@ -42,7 +49,7 @@ def test_idle_projection_settles_only_an_explicitly_cleared_question(tmp_path):
     assert snapshot["runs"][0]["work_state"] == "idle"
 
 
-@pytest.mark.parametrize("invalid_time", ["unparseable", "", None, 123])
+@pytest.mark.parametrize("invalid_time", ["unparseable", "", None, 123, "2099-01-01T00:00:00Z"])
 def test_invalid_raw_terminal_time_preserves_run_approvals(tmp_path, invalid_time, monkeypatch):
     gate = ApprovalGate(tmp_path, enabled=True, clock=lambda: 2000.0)
     run = alias("run", "deepseek_harness", "session")

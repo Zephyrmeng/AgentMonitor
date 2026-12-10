@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from shared.protocol import (
     DISPLAY_FIELDS,
     TELEMETRY_FIELDS,
-    TELEMETRY_ONLY_SOURCES,
     has_usage_extensions_event,
     strip_display_fields_event,
     strip_telemetry_fields_event,
@@ -231,7 +230,6 @@ def _has_usage_extensions(batch):
 def _has_telemetry_extensions(batch):
     return any(
         any(k in event["payload"] for k in (*TELEMETRY_FIELDS, "usage_summary"))
-        or event["payload"].get("source") in TELEMETRY_ONLY_SOURCES
         for event in batch
     )
 
@@ -310,31 +308,16 @@ class Sender:
         if _has_usage_extensions(candidate):
             candidate = [strip_usage_extensions_event(event) for event in candidate]
             yield candidate
+        # When a heartbeat shares a batch with run events, try dropping just its
+        # usage summary. Preserve supported run metadata such as failure_reason.
+        if (any("usage_summary" in ev["payload"] for ev in candidate)
+                and any("run_id" in ev["payload"] for ev in candidate)):
+            yield [strip_telemetry_fields_event(ev, compat_source=False) if "usage_summary" in ev["payload"] else ev
+                   for ev in candidate]
+            return  # A further rejection needs FIFO isolation.
         if _has_telemetry_extensions(candidate):
-            unknown_sources = {ev["payload"]["source"] for ev in candidate
-                               if "source" in ev["payload"] and ev["payload"].get("run_id") not in self.relay_sources.bound}
-            if len(unknown_sources) > 1:
-                return  # Isolate a FIFO prefix before negotiating unrelated sources.
-            if self.relay_sources.missing_native_acks and unknown_sources & TELEMETRY_ONLY_SOURCES:
-                # Older outboxes only remembered downgraded ACKs. A metadata
-                # rejection alone cannot establish that this source is unsupported.
-                bare = [strip_display_fields_event(strip_telemetry_fields_event(ev, compat_source=False))
-                        for ev in candidate]
-                if bare != candidate:
-                    yield bare
-            self.relay_sources.reject()
-            projected = self.relay_sources.downgrade(candidate)
-            self.relay_sources.reserve(projected)
-            # A new unsupported source need not strip a published run's
-            # failure reason or another event's quota from the same batch.
-            if self.relay_sources.bound:
-                selective = [old if old["payload"].get("source") == new["payload"].get("source") else new
-                             for old, new in zip(candidate, projected)]
-                if selective != candidate and selective != projected:
-                    yield selective
-            if projected != candidate:
-                candidate = projected
-                yield candidate
+            candidate = [strip_telemetry_fields_event(event, compat_source=False) for event in candidate]
+            yield candidate
         if any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
             candidate = [strip_display_fields_event(event) for event in candidate]
             yield candidate

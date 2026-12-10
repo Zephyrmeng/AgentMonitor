@@ -535,16 +535,18 @@ def test_desktop_core_rejects_symlink_root_before_writes(tmp_path):
 
 
 @pytest.mark.parametrize("raw_source", ["deepseek_harness", "dsh", "deepseek", "deepseek-harness"])
-def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path, raw_source):
+@pytest.mark.parametrize("future", [False, True])
+def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path, raw_source, future):
     from types import SimpleNamespace
     from collector.outbox import Outbox
     from collector.redactor import alias
     from desktop_runtime._core_control_ops import core_observe_local_resolution
     from desktop_runtime._hook_ipc_fallback import ingest_raw_hook_record
 
-    gate = ApprovalGate(tmp_path / "gate", enabled=True, clock=lambda: 2000.0)
+    now = time.time()
+    gate = ApprovalGate(tmp_path / "gate", enabled=True, clock=lambda: now)
     run_id = alias("run", "deepseek_harness", "dsh-sess-1")
-    newer = {**_action("act-turn2", created_at="2026-12-09T03:00:05Z", expires_at="2026-12-09T03:01:05Z"),
+    newer = {**_action("act-turn2", created_at=utc_now_iso(now - 5), expires_at=utc_now_iso(now + 55)),
              "run_id": run_id, "source": "deepseek_harness"}
     assert gate.admit_and_register(newer, has_online_client=True, bind=True)["admitted"]
     mapping_path = tmp_path / "mapping.json"
@@ -555,16 +557,25 @@ def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path, r
     state = SimpleNamespace(collection_enabled=True, active_profile_id=profile_id, mapping_path=mapping_path, profiles_root=profiles_root)
     core = SimpleNamespace(monitoring=True, control_gate=gate, _board_mirror=None,
                            controller=SimpleNamespace(state=state, state_path=state_path))
-    late_record = {"hook_event_name": "Stop", "session_id": "dsh-sess-1", "observed_at": "2026-12-09T03:00:01Z"}
+    late_record = {"hook_event_name": "Stop", "session_id": "dsh-sess-1", "observed_at": utc_now_iso(now - 10)}
+    if future:
+        late_record["observed_at"] = "2099-01-01T00:00:00Z"
     assert ingest_raw_hook_record(core, {"source": raw_source, "record": late_record})["accepted"] >= 1
     with Outbox(profiles_root / profile_id / "outbox.sqlite") as q:
         persisted = [json.loads(body) for (body,) in q.db.execute("SELECT body FROM queue ORDER BY position").fetchall()]
-    assert persisted and persisted[-1]["observed_at"].startswith("2026-12-09T03:00:01")
+    assert len(gate.project_state_for_device("control")["pending_actions"]) == 1
+    if future:
+        from collector.hook_cli import RECEIPT_TIME_PRODUCER
+        assert persisted[-1]["producer_id"] == RECEIPT_TIME_PRODUCER
+        from shared.protocol.control import parse_utc_timestamp
+        assert now - 1 <= parse_utc_timestamp(persisted[-1]["observed_at"]).timestamp() <= time.time()
+    else:
+        assert persisted[-1]["observed_at"] == late_record["observed_at"]
     # Even after flushing/evicting the in-memory cache completely, replay still preserves newer approval.
     setattr(core, "_raw_hook_settled_at", {})
     assert core_observe_local_resolution(core, persisted) == []
     assert len(gate.project_state_for_device("control")["pending_actions"]) == 1
-    fresh_stop = {"event_id": "ev-fresh-stop", "event_type": "turn.ended", "observed_at": "2026-12-09T03:00:08Z",
+    fresh_stop = {"event_id": "ev-fresh-stop", "event_type": "turn.ended", "observed_at": utc_now_iso(now),
                   "payload": {"source": "deepseek_harness", "run_id": run_id}}
     assert core_observe_local_resolution(core, [fresh_stop]) == ["act-turn2"]
 

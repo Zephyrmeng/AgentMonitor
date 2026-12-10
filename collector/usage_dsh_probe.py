@@ -163,18 +163,16 @@ def probe_deepseek_harness_local_usage(
     )
     old_day, previous, latest, counts, updated_at = _load_baseline_state(baseline_path)
     orig_snapshot = (old_day, previous.copy(), latest.copy(), counts.copy(), updated_at)
+    # The instant before midnight selects yesterday even across a DST change.
+    zone = local_tz or (now_dt.tzinfo if now is not None and not isinstance(now, (int, float)) else None)
+    prior_start = resolve_local_day_bounds(now=day_start_ts - 1, local_tz=zone)[2]
     if old_day != day_key:
         updated_at = None
-        # Only the immediately preceding natural day's observations are anchors.
-        # The instant before midnight also selects the right side of a DST change.
-        zone = local_tz or (now_dt.tzinfo if now is not None and not isinstance(now, (int, float)) else None)
-        prior_bounds = resolve_local_day_bounds(now=day_start_ts - 1, local_tz=zone)
-        prior_key = format_utc(datetime.fromtimestamp(prior_bounds[2], tz=timezone.utc))
+        prior_key = format_utc(datetime.fromtimestamp(prior_start, tz=timezone.utc))
         previous, latest, counts = latest if old_day == prior_key else {}, {}, {}
 
     use_mtime_prune = now is None
     candidates = []
-    missing_boundaries = previous.keys() - latest.keys()
     try:
         with os.scandir(sessions_dir) as it:
             for entry in it:
@@ -192,7 +190,7 @@ def probe_deepseek_harness_local_usage(
                 if not stat.S_ISREG(st.st_mode):
                     continue
                 sid_hash = hashlib.sha256(f"dsh:{sid}".encode("utf-8")).hexdigest()[:24]
-                boundary = st.st_mtime < day_start_ts and sid_hash in missing_boundaries
+                boundary = prior_start <= st.st_mtime < day_start_ts and sid_hash not in latest
                 if use_mtime_prune and st.st_mtime < day_start_ts - 60 and not boundary:
                     continue
                 candidates.append((boundary, st.st_mtime, sid, sid_hash, Path(entry.path)))

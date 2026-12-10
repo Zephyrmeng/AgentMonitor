@@ -78,11 +78,10 @@ def test_protocol_schema_and_legacy_422_fallback():
     assert "api.deepseek.com" in ALLOWED_ONLINE_QUOTA_HOSTS
 
     posted: list[list[dict]] = []
-    statuses = iter([422, 200])
 
     def legacy_relay(body: dict) -> int:
         posted.append(body["events"])
-        return next(statuses)
+        return 422 if body["events"][0]["payload"]["source"] == "deepseek_harness" else 200
 
     with Outbox(":memory:") as q:
         redactor = Redactor()
@@ -103,9 +102,10 @@ def test_protocol_schema_and_legacy_422_fallback():
 
         sender = Sender(q, legacy_relay)
         sender.next_heartbeat = float("inf")
-        assert sender.tick() is True and len(posted) == 2
+        assert sender.tick() is True and len(posted) == 3
         assert posted[0][0]["payload"]["source"] == "deepseek_harness"
-        assert posted[1][0]["payload"]["source"] == "codex_cli"
+        assert posted[1][0]["payload"]["source"] == "deepseek_harness" and "project_name" not in posted[1][0]["payload"]
+        assert posted[2][0]["payload"]["source"] == "codex_cli"
 
 
 def test_dsh_projcache_reader_redaction_and_symlink_guard(tmp_path: Path):
