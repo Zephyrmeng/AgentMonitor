@@ -46,6 +46,7 @@ include = ["shared*", "relay*", "collector*", "platform_adapters*", "desktop_run
 
 [tool.setuptools.package-data]
 "shared.protocol" = ["schema.json"]
+"collector" = ["dsh_plugin/*.mjs"]
 "collector.install_plan" = ["*.json", "*.template", "*.md"]
 
 [tool.pytest.ini_options]

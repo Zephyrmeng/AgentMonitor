@@ -128,7 +128,9 @@ jobs:
           printf '{"hook_event_name":"SessionStart","session_id":"smoke-1","cwd":"/tmp/demo"}\n' | \
             /tmp/wheel-smoke/bin/python -IB -m collector.hook_cli claude_code /tmp/smoke-outbox.sqlite /tmp/smoke-mapping.json
           /tmp/wheel-smoke/bin/python - <<'PY'
+          from importlib.resources import files
           from collector.outbox import Outbox
+          assert files('collector').joinpath('dsh_plugin', 'index.mjs').read_bytes()
           with Outbox('/tmp/smoke-outbox.sqlite') as q:
               ev = q.peek()
               assert ev is not None and ev['payload']['source'] == 'claude_code', ev
