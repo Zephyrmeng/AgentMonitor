@@ -16,19 +16,9 @@ from platform_adapters import network
 from shared.protocol.reducer import Reducer
 
 from ._core_remote import remote_origin
+from ._status_board_quota import ALL_QUOTA_BRANDS, project_quota_items
+from ._quota_settings import load_quota_settings
 
-ALL_QUOTA_BRANDS: tuple[tuple[str, str, str], ...] = (
-    ("antigravity", "antigravity", "Antigravity"),
-    ("codex", "codex_cli", "Codex"),
-    ("claude", "claude_code", "Claude Code"),
-    ("workbuddy", "workbuddy", "WorkBuddy"),
-    ("codebuddy", "codebuddy", "CodeBuddy CLI"),
-    ("kimi_code", "kimi_code", "Kimi Code"),
-    ("zcode", "zcode", "ZCode"),
-    ("qwen_code", "qwen_code", "Qwen Code"),
-    ("qoder", "qoder", "Qoder"),
-    ("deepseek_harness", "deepseek_harness", "DeepSeek"),
-)
 _SOURCE_LABELS = {
     "antigravity": "Antigravity", "codex": "Codex", "codex_cli": "Codex CLI",
     "codex_desktop": "Codex Desktop", "claude": "Claude Code", "claude_code": "Claude Code",
@@ -41,8 +31,6 @@ _STATE_LABELS = {
     "turn_ended": "本轮已结束", "completed": "运行结束", "cancelled": "运行已取消",
 }
 _ATTN_RANK = {"approval_requested": 0, "awaiting_reply": 1, "failed": 2}
-_CYCLE_LABELS = {"daily": "日度", "weekly": "7d", "monthly": "月度", "custom": "周期"}
-_STATE_BADGES = {"stale": "缓存", "auth_expired": "登录过期", "probe_error": "查询失败"}
 _ACTIVITY_ZH = {
     "thinking": "正在思考规划", "reading": "正在读取文件", "searching": "正在检索代码",
     "editing": "正在编辑代码", "executing": "正在执行命令", "testing": "正在运行测试",
@@ -76,23 +64,18 @@ def _is_active_failed_run(run: dict, now_utc: datetime, dismissed: dict[str, str
     obs_dt = _parse_utc(obs_raw)
     if obs_dt is not None and (now_utc - obs_dt).total_seconds() > FAILED_RETENTION_SECONDS:
         return False
-    rid = str(run.get("run_id") or "")
-    wm_raw = dismissed.get(rid)
-    if isinstance(wm_raw, str) and wm_raw:
-        wm_dt = _parse_utc(wm_raw)
-        if obs_dt is not None and wm_dt is not None:
-            return obs_dt > wm_dt
-        if wm_raw >= obs_raw:
-            return False
-    return True
+    return not _is_read_failure(run, dismissed)
 
 
-def _fmt_tokens(count: int) -> str:
-    if count >= 1_000_000:
-        return f"{count / 1_000_000:.1f}M"
-    if count >= 1_000:
-        return f"{count / 1_000:.1f}k"
-    return str(count)
+def _is_read_failure(run: dict, dismissed: dict[str, str]) -> bool:
+    obs_raw = str(run.get("state_observed_at") or "").strip()
+    watermark = dismissed.get(str(run.get("run_id") or ""))
+    if not watermark:
+        return False
+    obs_dt, wm_dt = _parse_utc(obs_raw), _parse_utc(watermark)
+    if obs_dt is not None and wm_dt is not None:
+        return obs_dt <= wm_dt
+    return obs_raw <= watermark
 
 
 def _clean_text(value: object, max_len: int = 80) -> str:
@@ -156,19 +139,31 @@ def _run_summary(run: dict, work_state: str) -> str:
 class BoardMirror:
     """Lightweight in-memory mirror so LAN, stopped-LAN, and Remote modes all project at O(1) cost."""
 
-    def __init__(self) -> None:
+    def __init__(self, profile_id: str | None = None) -> None:
+        self.profile_id = profile_id
         self._lock = threading.RLock()
+        self.observer = self.observe_batch
         self._reducer = Reducer()
         self._dirty = False
         self._snapshot: dict | None = None
-        self._disk_sig: tuple[int, int] | None = None
+        self._disk_sig = None
         self._disk_snapshot: dict | None = None
         self._quota_file_sig: tuple[int, int] | None = None
         self._quota_file_cache: dict[str, dict] = {}
         self._iface_cache: tuple[str, str] = ("", "")
 
-    def observe_batch(self, batch: object) -> None:
-        if not isinstance(batch, (list, tuple)):
+    def bind_sender(self):
+        """Fence old delivery and passive callbacks, retaining this profile's reducer on restart."""
+        def observe(batch):
+            with self._lock:
+                if self.observer is observe:
+                    self.observe_batch(batch, profile_id=self.profile_id)
+        with self._lock:
+            self.observer = observe
+        return observe
+
+    def observe_batch(self, batch: object, *, profile_id: str | None = None) -> None:
+        if (profile_id is not None and profile_id != self.profile_id) or not isinstance(batch, (list, tuple)):
             return
         with self._lock:
             for event in batch:
@@ -180,10 +175,9 @@ class BoardMirror:
                         continue
 
     def resolve_snapshot(self, core) -> dict | None:
-        mode = getattr(getattr(core, "selected", None), "mode", "lan")
-        lan_app = getattr(getattr(core, "lan", None), "app", None)
-        live_relay = getattr(getattr(lan_app, "state", None), "relay", None)
-        live_snap = getattr(live_relay, "_snapshot", None) if live_relay is not None else None
+        selected = getattr(core, "selected", None)
+        if self.profile_id is not None and self.profile_id != getattr(selected, "profile_id", None):
+            return None
         with self._lock:
             if self._dirty or (self._snapshot is None and (self._reducer._runs or self._reducer._usage_summary)):
                 try:
@@ -192,8 +186,15 @@ class BoardMirror:
                 except Exception:
                     pass
             mem_snap = self._snapshot
+            if getattr(selected, "mode", None) != "lan":
+                return mem_snap
+            if not getattr(core, "lan_running", False):
+                return self._load_readonly_relay_snapshot(getattr(core, "relay_path", None)) or mem_snap
+            lan_app = getattr(getattr(core, "lan", None), "app", None)
+            live_relay = getattr(getattr(lan_app, "state", None), "relay", None)
+            live_snap = getattr(live_relay, "_snapshot", None)
             if isinstance(mem_snap, dict) and (
-                mode == "remote" or not isinstance(live_snap, dict)
+                not isinstance(live_snap, dict)
                 or mem_snap.get("cursor_seq", 0) >= live_snap.get("cursor_seq", 0)
             ):
                 return mem_snap
@@ -206,29 +207,49 @@ class BoardMirror:
             return None
         try:
             st = Path(relay_path).stat()
-            sig = (st.st_mtime_ns, st.st_size)
+            try:
+                wal = Path(str(relay_path) + "-wal").stat()
+                wal_sig = (wal.st_mtime_ns, wal.st_size)
+            except FileNotFoundError:
+                wal_sig = None
+            sig = (st.st_mtime_ns, st.st_size, wal_sig, (self._snapshot or {}).get("cursor_seq"))
         except OSError:
             return self._disk_snapshot
         if sig == self._disk_sig:
             return self._disk_snapshot
-        self._disk_sig = sig
         reducer = Reducer()
         try:
             uri = Path(relay_path).as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
-                rows = db.execute("SELECT event_json FROM events ORDER BY cursor_seq ASC").fetchall()
-            for (raw_json,) in rows:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(events)")}
+                receipt = "received_at" if "received_at" in columns else "NULL"
+                rows = db.execute(f"SELECT event_json, {receipt} FROM events ORDER BY cursor_seq").fetchall()
+            for raw_json, received_at in rows:
                 ev = json.loads(raw_json)
                 if isinstance(ev, dict):
-                    reducer.apply_event(ev, is_replay=True)
-            self._disk_snapshot = reducer.build_snapshot(datetime.now(timezone.utc)) if rows else None
+                    reducer.apply_event(ev, is_replay=True, received_at=received_at)
+            # Start with committed history, then apply LAN observations still
+            # awaiting delivery. The reducer deduplicates shared event IDs.
+            if rows:
+                for entry in self._reducer.timeline:
+                    reducer.apply_event(entry["event"], is_replay=True)
+                self._disk_snapshot = reducer.build_snapshot(datetime.now(timezone.utc))
+            else:
+                self._disk_snapshot = None
+            self._disk_sig = sig
         except Exception:
             pass
         return self._disk_snapshot
 
-    def resolve_usage_summary(self, core, snapshot: dict | None) -> dict | None:
+    def resolve_usage_summary(self, core, snapshot: dict | None) -> tuple[dict | None, bool]:
         snap_usage = snapshot.get("usage_summary") if isinstance(snapshot, dict) else None
-        sender_wrap = getattr(getattr(core, "controller", None), "_sender", None)
+        controller = getattr(core, "controller", None)
+        selected = getattr(core, "selected", None)
+        if self.profile_id is not None and self.profile_id != getattr(selected, "profile_id", None):
+            return None, True
+        sender_wrap = getattr(controller, "_sender", None)
+        if self.profile_id is not None and getattr(getattr(controller, "state", None), "active_profile_id", None) != self.profile_id:
+            sender_wrap = None
         telemetry = getattr(getattr(sender_wrap, "sender", None), "telemetry", None)
         mem_usage = None
         if telemetry is not None:
@@ -240,11 +261,15 @@ class BoardMirror:
                 cond = getattr(oq, "_cond", None)
                 if cond is not None:
                     with cond:
-                        overlays = {
-                            s: deepcopy(v)
-                            for s in oq.sources
-                            if isinstance((v := oq._cached_overlays.get(s) or oq._persisted_quotas.get(s)), dict)
-                        }
+                        for source in oq.sources:
+                            live = oq._cached_overlays.get(source)
+                            if isinstance(live, dict):
+                                overlays[source] = deepcopy(live)
+                            elif isinstance(saved := oq._persisted_quotas.get(source), dict):
+                                restored = deepcopy(saved)
+                                if restored.get("quota_state", "fresh") == "fresh":
+                                    restored["quota_state"] = "stale"
+                                overlays[source] = restored
             if local_copy is not None or overlays:
                 mem_usage = (
                     merge_local_and_online_usage(local_copy, overlays)
@@ -253,8 +278,10 @@ class BoardMirror:
                 )
         chosen = mem_usage or snap_usage
         if isinstance(chosen, dict):
-            return chosen
-        return self._load_cached_quota_overlay_only(getattr(core, "data_dir", None))
+            return chosen, not getattr(core, "monitoring", False) or (not mem_usage and snapshot is self._disk_snapshot)
+        if getattr(selected, "mode", None) != "lan":
+            return None, True
+        return self._load_cached_quota_overlay_only(getattr(core, "data_dir", None)), True
 
     def _load_cached_quota_overlay_only(self, data_dir: Path | None) -> dict | None:
         if data_dir is None:
@@ -311,119 +338,24 @@ class BoardMirror:
         return matched
 
 
-def _extract_source_entry(sources_obj: object, brand_id: str, proto_key: str) -> dict:
-    if isinstance(sources_obj, dict):
-        cand = sources_obj.get(proto_key) or sources_obj.get(brand_id)
-        return cand if isinstance(cand, dict) else {}
-    if isinstance(sources_obj, list):
-        for item in sources_obj:
-            if isinstance(item, dict) and item.get("source") in (proto_key, brand_id):
-                return item
-    return {}
-
-
-def project_quota_items(usage_summary: dict | None) -> list[dict]:
-    sources_raw = usage_summary.get("sources") if isinstance(usage_summary, dict) else None
-    ranked: list[tuple[tuple, dict]] = []
-    for order_idx, (brand_id, proto_key, short_name) in enumerate(ALL_QUOTA_BRANDS):
-        entry = _extract_source_entry(sources_raw, brand_id, proto_key)
-        quota_state = str(entry.get("quota_state") or "fresh")
-        state_badge = _STATE_BADGES.get(quota_state, "")
-        pools: list[tuple[str, float]] = []
-        buckets = entry.get("buckets")
-        if isinstance(buckets, list) and buckets:
-            for b in buckets:
-                used_val = b.get("used_pct") if isinstance(b, dict) else None
-                if isinstance(used_val, (int, float)) and not isinstance(used_val, bool):
-                    rem = round(max(0.0, min(100.0, 100.0 - float(used_val))), 1)
-                    lbl = _clean_text(b.get("bucket_label") or b.get("bucket_id"), 24)
-                    pools.append((lbl, rem))
-        else:
-            for key, lbl in (
-                ("window_5h_used_pct", "5h"),
-                ("window_7d_used_pct", "7d"),
-                ("cycle_used_pct", _CYCLE_LABELS.get(str(entry.get("cycle_window_kind") or ""), "周期")),
-            ):
-                val = entry.get(key)
-                if isinstance(val, (int, float)) and not isinstance(val, bool):
-                    pools.append((lbl, round(max(0.0, min(100.0, 100.0 - float(val))), 1)))
-            cred_rem, cred_tot = entry.get("credits_remaining"), entry.get("credits_total")
-            if (
-                not pools
-                and isinstance(cred_rem, (int, float)) and not isinstance(cred_rem, bool)
-                and isinstance(cred_tot, (int, float)) and not isinstance(cred_tot, bool)
-                and float(cred_tot) > 0
-            ):
-                pools.append(("额度", round(max(0.0, min(100.0, float(cred_rem) / float(cred_tot) * 100.0)), 1)))
-
-        min_pool_label = ""
-        min_remaining_pct: float | None = None
-        if pools:
-            min_pool_label, min_remaining_pct = min(pools, key=lambda pair: pair[1])
-
-        today_tokens = entry.get("today_total_tokens")
-        today_int = today_tokens if isinstance(today_tokens, int) and not isinstance(today_tokens, bool) else 0
-        cred_rem = entry.get("credits_remaining")
-        has_balance = isinstance(cred_rem, (int, float)) and not isinstance(cred_rem, bool)
-
-        if min_remaining_pct is not None:
-            pct_num = int(round(min_remaining_pct))
-            display_value = f"{min_pool_label} 剩 {pct_num}%" if min_pool_label else f"剩 {pct_num}%"
-        elif has_balance:
-            unit = str(entry.get("credits_unit") or "").strip()
-            sym = {"CNY": "¥", "RMB": "¥", "USD": "$"}.get(unit.upper(), "")
-            val_txt = f"{cred_rem:.2f}" if isinstance(cred_rem, float) else str(cred_rem)
-            display_value = f"余额 {sym}{val_txt}" if sym else f"余额 {val_txt} {unit}".strip()
-        elif today_int > 0:
-            display_value = f"今日 {_fmt_tokens(today_int)}"
-        elif state_badge:
-            display_value = state_badge
-        else:
-            display_value = "暂无记录"
-
-        is_alert = (
-            (min_remaining_pct is not None and min_remaining_pct <= 20.0)
-            or quota_state in ("auth_expired", "probe_error")
-        )
-        if min_remaining_pct is not None:
-            tier, metric_sort = 0, min_remaining_pct
-        elif has_balance or state_badge:
-            tier, metric_sort = 1, 0.0
-        elif today_int > 0:
-            tier, metric_sort = 2, float(-today_int)
-        else:
-            tier, metric_sort = 3, 0.0
-
-        item = {
-            "brand_id": brand_id,
-            "source": proto_key,
-            "label": short_name,
-            "min_remaining_pct": min_remaining_pct,
-            "min_pool_label": min_pool_label,
-            "display_value": display_value,
-            "quota_state": quota_state,
-            "state_badge": state_badge,
-            "today_total_tokens": today_int,
-            "is_low": bool(min_remaining_pct is not None and min_remaining_pct <= 20.0),
-            "is_alert": is_alert,
-        }
-        ranked.append(((0 if is_alert else 1, tier, metric_sort, order_idx), item))
-
-    ranked.sort(key=lambda pair: pair[0])
-    return [item for _, item in ranked]
+def dismissal_settings_key(core) -> str:
+    selected = getattr(core, "selected", None)
+    if getattr(selected, "mode", None) == "remote" and getattr(selected, "profile_id", None):
+        return f"dismissed_failed_runs_{selected.profile_id}"
+    return "dismissed_failed_runs"
 
 
 def build_board_summary(core, mirror: BoardMirror, *, now: datetime | None = None) -> dict:
     now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
     settings = getattr(core, "settings", None)
-    raw_dismissed = settings.get("dismissed_failed_runs") if isinstance(settings, dict) else None
+    raw_dismissed = settings.get(dismissal_settings_key(core)) if isinstance(settings, dict) else None
     dismissed = {
         str(key): value for key, value in raw_dismissed.items()
         if isinstance(key, str) and isinstance(value, str)
     } if isinstance(raw_dismissed, dict) else {}
     snapshot = mirror.resolve_snapshot(core)
 
-    usage = mirror.resolve_usage_summary(core, snapshot)
+    usage, cached = mirror.resolve_usage_summary(core, snapshot)
     listen_endpoint = mirror.resolve_listen_endpoint(core)
 
     runs = snapshot.get("runs", []) if isinstance(snapshot, dict) else []
@@ -440,16 +372,20 @@ def build_board_summary(core, mirror: BoardMirror, *, now: datetime | None = Non
             if isinstance(t, dict) and t.get("task_id") and t.get("task_title"):
                 task_titles[(pid, str(t["task_id"]))] = _clean_text(t["task_title"], 72)
 
-    pending_runs = [r for r in runs if isinstance(r, dict) and r.get("work_state") in ("approval_requested", "awaiting_reply")]
-    failed_runs = [
-        r for r in runs
-        if isinstance(r, dict) and r.get("work_state") == "failed"
-        and _is_active_failed_run(r, now_utc, dismissed)
-    ]
+    by_run = {r["run_id"]: r for r in runs if isinstance(r, dict) and r.get("run_id")}
+    pending = {}
+    for item in (snapshot or {}).get("pending_items", []):
+        if not isinstance(item, dict):
+            continue
+        key = tuple(item.get(k) for k in ("run_id", "session_id", "turn_id", "request_id", "work_state"))
+        pending[key] = {**by_run.get(item.get("run_id"), {}), **item, "state_observed_at": item.get("waiting_since")}
+    failures = [r for r in runs if isinstance(r, dict) and r.get("work_state") == "failed"]
+    read_failed_count = sum(_is_read_failure(r, dismissed) for r in failures)
+    failed_runs = [r for r in failures if _is_active_failed_run(r, now_utc, dismissed)]
     running_runs = [r for r in runs if isinstance(r, dict) and r.get("work_state") == "running"]
 
     ordered_pending = sorted(
-        pending_runs,
+        pending.values(),
         key=lambda r: (_ATTN_RANK.get(str(r.get("work_state")), 9), str(r.get("state_observed_at") or "")),
     )
     ordered_failed = sorted(
@@ -465,6 +401,7 @@ def build_board_summary(core, mirror: BoardMirror, *, now: datetime | None = Non
         agent_name = _SOURCE_LABELS.get(src, src or "本地 Agent")
         return {
             "run_id": str(run.get("run_id") or ""),
+            "request_id": run.get("request_id"),
             "source": src,
             "agent_name": agent_name,
             "title": _run_title(run, task_titles, agent_name),
@@ -483,10 +420,12 @@ def build_board_summary(core, mirror: BoardMirror, *, now: datetime | None = Non
 
     return {
         "listen_endpoint": listen_endpoint,
-        "pending_count": len(pending_runs),
+        "pending_count": len(pending),
+        "read_failed_count": read_failed_count,
         "failed_count": len(failed_runs),
         "running_count": len(running_runs),
         "attention_items": [_serialize_run(r) for r in attn_candidates[:5]],
         "running_items": [_serialize_run(r) for r in ordered_running[:5]],
-        "quota_items": project_quota_items(usage),
+        "quota_items": project_quota_items(usage, now=now_utc, cached=cached,
+                                           freshness_s=load_quota_settings(settings or {}).online_quota_interval_s),
     }

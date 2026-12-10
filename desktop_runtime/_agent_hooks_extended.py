@@ -35,7 +35,7 @@ _CODEX_SHORT_TIMEOUT_EVENTS = frozenset({"SessionEnd", "Interrupt"})
 PERMISSION_CONTROL_TIMEOUT = 120
 PERMISSION_CONTROL_WAIT_SEC = 115
 
-_ENCODED_COMMAND = re.compile(r"(-EncodedCommand\s+)([A-Za-z0-9+/=]+)$")
+_ENCODED_COMMAND = re.compile(r"(-EncodedCommand\s+)([A-Za-z0-9+/=]+)\s*$", re.IGNORECASE)
 
 
 def _insert_before_anchor(command: str, inserted: str, anchor: str) -> str:
@@ -101,6 +101,11 @@ def _read_regular_small(path: Path, *, limit: int = _MAX_POLICY_BYTES) -> bytes 
 def is_agent_monitor_command(command: object) -> bool:
     if not isinstance(command, str) or not command.strip():
         return False
+    if match := _ENCODED_COMMAND.search(command):
+        try:
+            command = base64.b64decode(match[2], validate=True).decode("utf-16-le")
+        except (ValueError, UnicodeDecodeError):
+            return False
     norm = command.replace("\\", "/")
     return any(marker in norm for marker in _AM_MARKERS)
 

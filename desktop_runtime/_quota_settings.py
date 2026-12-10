@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-from collector.telemetry_loop import TelemetryLoop
+from collector.telemetry_loop import TelemetryLoop, enqueue_passive_prefix
 from collector.usage_probe_common import find_cli_binary
 
 from ._agent_hooks import HookConflict, config_dir
@@ -114,6 +114,10 @@ def load_kimi_quota_key(secret_store) -> str | None:
         raw = secret_store.load(KIMI_QUOTA_SECRET_SLOT)
     except Exception:
         return None
+    return _valid_kimi_key(raw)
+
+
+def _valid_kimi_key(raw):
     if isinstance(raw, str):
         stripped = raw.strip()
         if stripped and len(stripped) <= _MAX_KIMI_KEY_LEN and all(33 <= ord(c) <= 126 for c in stripped):
@@ -185,22 +189,15 @@ def _make_dsh_passive_callbacks(sender, resolved_data_dir: Path, board_observer=
                     sids.add(val.strip())
         return sids
 
-    def on_passive_events(events: list[dict]) -> None:
-        if not events:
-            return
+    def on_passive_events(events: list[dict]) -> int:
         outbox = getattr(sender, "outbox", None)
-        accepted: list[dict] = []
-        if outbox is not None and hasattr(outbox, "enqueue"):
-            for ev in events:
-                if outbox.enqueue(ev):
-                    accepted.append(ev)
-        else:
-            accepted = list(events)
+        accepted = enqueue_passive_prefix(outbox, events)
         if accepted and callable(board_observer):
             try:
-                board_observer(accepted)
+                board_observer(events[:accepted])
             except Exception:
                 pass
+        return accepted
 
     return is_enabled, active_hook_sessions, on_passive_events
 
@@ -360,16 +357,21 @@ def configure_sender_telemetry(
 
 
 def build_public_quota_settings(core) -> dict:
-    storage_kind = (
-        core.secret_store.storage_kind()
-        if hasattr(core.secret_store, "storage_kind")
-        else "protected_file"
-    )
+    store = core.secret_store
+    if hasattr(store, "load_with_storage_kind"):
+        try:
+            value, storage_kind = store.load_with_storage_kind(KIMI_QUOTA_SECRET_SLOT)
+        except (OSError, RuntimeError, ValueError):
+            value, storage_kind = None, "unavailable"
+        has_key = _valid_kimi_key(value) is not None
+    else:
+        has_key = has_kimi_quota_key(store)
+        storage_kind = "unknown" if has_key else "none"
     return {
         **load_quota_settings(core.settings).to_public_dict(),
         "agy_cli_installed": probe_cli_installed("agy", home_dir=core.home, env=core.env),
         "codex_cli_installed": probe_cli_installed("codex", home_dir=core.home, env=core.env),
-        "has_kimi_quota_key": has_kimi_quota_key(core.secret_store),
+        "has_kimi_quota_key": has_key,
         "kimi_key_storage": storage_kind,
     }
 

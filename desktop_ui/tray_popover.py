@@ -64,14 +64,22 @@ def _invalidate_nested_layouts(layout: QLayout | None) -> None:
     layout.invalidate()
 
 
-def format_tray_tooltip(monitoring: bool, pending_count: int, failed_count: int, running_count: int) -> str:
-    if not monitoring:
-        return "AgentMonitor · 已停止监控"
+def _attention_parts(pending, failed, read_failed):
     parts = []
-    if pending_count > 0:
-        parts.append(f"{pending_count} 待处理")
-    if failed_count > 0:
-        parts.append(f"{failed_count} 失败")
+    if pending:
+        parts.append(f"{pending} 待处理")
+    if failed:
+        parts.append(f"{failed} 失败")
+    if read_failed:
+        parts.append(f"{read_failed} 项失败（已读）")
+    return parts
+
+
+def format_tray_tooltip(monitoring: bool, pending_count: int, failed_count: int, running_count: int,
+                        read_failed_count: int = 0) -> str:
+    parts = _attention_parts(pending_count, failed_count, read_failed_count)
+    if not monitoring:
+        return "AgentMonitor · 已停止监控" + (f"（{' · '.join(parts)}）" if parts else "")
     if not parts and running_count > 0:
         parts.append(f"{running_count} 运行中")
     suffix = f"（{' · '.join(parts)}）" if parts else "（全部正常）"
@@ -290,9 +298,9 @@ class TrayQuickPopover(QFrame):
             set_pill(self.state_pill, f"● 运行中 · {running}", "running")
         else:
             set_pill(self.state_pill, "● 监控中", "running")
-        if pending + failed > 0:
-            parts = ([f"{pending} 待处理"] if pending else []) + ([f"{failed} 失败"] if failed else [])
-            set_pill(self.attn_pill, " · ".join(parts), "bad" if failed > 0 else "warn")
+        parts = _attention_parts(pending, failed, int(board.get("read_failed_count") or 0))
+        if parts:
+            set_pill(self.attn_pill, " · ".join(parts), "bad" if failed else "warn" if pending else "neutral")
         else:
             set_pill(self.attn_pill, "全部正常", "good" if monitoring else "neutral")
 
@@ -321,7 +329,13 @@ class TrayQuickPopover(QFrame):
             if isinstance(q, dict) and q.get("display_value") and q.get("display_value") != "暂无记录"
         ]
         if quotas:
-            brief = "  ·  ".join(f"{q.get('label')}: {q.get('display_value')}" for q in quotas[:2])
+            lines = []
+            for quota in quotas[:2]:
+                value, badge = quota["display_value"], quota.get("state_badge")
+                if badge and badge not in value:
+                    value = f"{badge} · {value}"
+                lines.append(f"{quota['label']}: {value}")
+            brief = "  ·  ".join(lines)
             self.quota_summary_lbl.setText(brief)
         else:
             self.quota_summary_lbl.setText("点击前往设置配置配额同步 →")

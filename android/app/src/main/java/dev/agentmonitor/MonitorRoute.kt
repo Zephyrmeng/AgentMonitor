@@ -47,8 +47,8 @@ internal sealed class MonitorRoute(val action: String) {
         Overview, ResumeMonitoring -> RouteDestination(Tab.OVERVIEW)
         Attention -> RouteDestination(Tab.ATTENTION)
         StatusSmart -> {
-            val summary = liveSnapshot?.summary
-            val needsAttention = summary != null && (summary.pendingAttentionCount > 0 || summary.failedCount > 0)
+            val counts = liveSnapshot?.let(::effectiveSnapshotCounts)
+            val needsAttention = counts != null && (counts.pending > 0 || counts.failed > 0)
             RouteDestination(if (needsAttention) Tab.ATTENTION else Tab.OVERVIEW)
         }
         is RunDetail -> {

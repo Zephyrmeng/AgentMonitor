@@ -420,3 +420,83 @@ def test_windows_v101_plugin_free_passive_migration_all_residual_variants(tmp_pa
     _write(mgr_d.manifest, json.dumps({"agents": {"deepseek_harness": _make_v101_rec(dsh_d / DSH_PATCH_FILENAME, dsh_d / DSH_HOOKS_FILENAME)}}).encode("utf-8"))
     rep_d = mgr_d.repair("dsh")
     assert rep_d["status"] == "not_installed" and "deepseek_harness" not in _read_json(mgr_d.manifest)["agents"]
+
+
+@pytest.mark.parametrize("conflict", ["mixed_hooks", "foreign_patch"])
+def test_corrupt_dsh_record_bridge_repair_preflights_user_files(tmp_path, dsh_env, conflict):
+    home, helper, state = dsh_env
+    dsh_home = home / ".dsh"
+    _install_fake_bridge(dsh_home)
+    mgr = AgentManager(tmp_path / "data", helper, state, home_dir=home, platform="test",
+                       env={"DSH_HOME": str(dsh_home), "PATH": ""})
+    assert mgr.enable("dsh")["dsh_mode"] == "profile_hooks"
+    journal = _read_json(mgr.manifest)
+    journal["agents"]["deepseek_harness"].pop("digest")
+    _write(mgr.manifest, json.dumps(journal).encode())
+    hooks_path = dsh_home / DSH_HOOKS_FILENAME
+    mixed = _read_json(hooks_path)
+    if conflict == "mixed_hooks":
+        mixed["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "user-handler"}]})
+        _write(hooks_path, json.dumps(mixed).encode())
+        detail = DSH_HOOKS_UNOWNED_DETAIL
+    else:
+        patch = dsh_home / "profiles/web" / DSH_PATCH_FILENAME
+        _write(patch, format_dsh_cordis_block(hooks_path.with_name("foreign.json")).encode())
+        detail = DSH_PATCH_EDITED_DETAIL
+    root = dsh_home / DSH_PATCH_FILENAME
+    _write(root, format_dsh_cordis_block(hooks_path).encode())
+    before = {p: p.read_bytes() for p in dsh_home.rglob("*") if p.is_file()}
+    manifest = mgr.manifest.read_bytes()
+
+    result = mgr.repair("dsh")
+    assert result["status"] == "error" and result["detail"] == detail
+    assert {p: p.read_bytes() for p in dsh_home.rglob("*") if p.is_file()} == before
+    assert mgr.manifest.read_bytes() == manifest
+
+
+@pytest.mark.parametrize("block", ["foreign_plugin", "foreign_route", "duplicated", "unrecognizable", "flow", "separate_items", "owned"])
+def test_corrupt_manifest_preflights_every_observer_before_repair(tmp_path, dsh_env, block):
+    from desktop_runtime._agent_dsh_discovery import format_dsh_observer_cordis_block
+    from desktop_runtime._route_config import route_config_path
+
+    home, helper, state = dsh_env
+    dsh_home = home / ".dsh"
+    _install_fake_bridge(dsh_home)
+    mgr = AgentManager(tmp_path / "data", helper, state, home_dir=home, platform="test",
+                       env={"DSH_HOME": str(dsh_home), "PATH": ""})
+    assert mgr.enable("dsh")["dsh_mode"] == "profile_hooks"
+    root = dsh_home / DSH_PATCH_FILENAME
+    _write(root, format_dsh_cordis_block(dsh_home / DSH_HOOKS_FILENAME).encode())
+    for profile in ("first", "last"):
+        folder = dsh_home / "profiles" / profile
+        _write(folder / "cordis.yml", b"plugins: []\n")
+        _write(folder / "package.json", b'{"name":"@deepseek-ai/dsh-profile-test"}')
+    plugin = mgr.data_dir / "managed-plugins" / "dsh-observer"
+    route = route_config_path(mgr.data_dir)
+    patch = folder / DSH_PATCH_FILENAME
+    text = format_dsh_observer_cordis_block(tmp_path / "another-plugin" if block == "foreign_plugin" else plugin,
+                                            tmp_path / "another-route" if block == "foreign_route" else route)
+    if block == "duplicated":
+        text += text
+    elif block == "unrecognizable":
+        text = text.replace("routePath:", "unknown:")
+    elif block == "flow":
+        text = "- insert:\n    - {'id': 'agent-monitor-observer', name: foreign, config: {routePath: elsewhere}}\n"
+    elif block == "separate_items":
+        text = text.replace("      name:", "    - name:")
+    _write(patch, text.encode())
+    for backup in mgr.data_dir.glob("managed-hooks.json.*.bak"):
+        backup.unlink()
+    _write(mgr.manifest, b"{truncated")
+
+    before = {p: p.read_bytes() for p in dsh_home.rglob("*") if p.is_file()}
+    result = mgr.repair("dsh")
+    if block == "owned":
+        assert result["dsh_mode"] == "dsh_observer"
+        assert not root.exists() and (plugin / "index.mjs").is_file()
+        assert patch.read_text() == text and (patch.parent.parent / "first" / DSH_PATCH_FILENAME).is_file()
+    else:
+        assert result["status"] == "error"
+        assert result["detail"] == (DSH_PATCH_DUPLICATED_DETAIL if block == "duplicated" else DSH_PATCH_UNOWNED_DETAIL)
+        assert {p: p.read_bytes() for p in dsh_home.rglob("*") if p.is_file()} == before
+        assert not plugin.exists() and mgr.manifest.read_bytes() == b"{truncated"

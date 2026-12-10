@@ -76,7 +76,7 @@ ACTION_ERRORS = {
     Endpoint.DOCTOR: "无法运行端到端健康体检",
     Endpoint.DOCTOR_PROBE: "无法完成端到端信号自测",
     Endpoint.DIAGNOSTICS_SUMMARY: "无法生成脱敏诊断摘要",
-    Endpoint.DISMISS_FAILED: "未能清除失败记录",
+    Endpoint.DISMISS_FAILED: "未能将失败提醒标为已读",
     Endpoint.CONTROL_TOGGLE: "无法切换手机交互控制开关",
     Endpoint.DEVICE_SCOPE: "无法更新手机控制权限",
 }

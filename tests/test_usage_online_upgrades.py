@@ -213,14 +213,14 @@ def test_kimi_stale_while_idle_persistence_restart_window_reset_and_hot_key_relo
     assert src_stale["quota_state"] == "stale"
     assert src_stale["window_5h_used_pct"] == 36 and src_stale["window_7d_used_pct"] == 20
 
-    # Phase 3: 2 hours later (NOW + 2h, AFTER 5h reset_at!), still idle -> 5h window auto-resets to 0% used (100% left)!
+    # Phase 3: 2 hours later (NOW + 2h, AFTER 5h reset_at!), still idle -> keep the original expired observation.
     t_after_reset = NOW_TS + 7200.0
     coord2.clock = lambda: t_after_reset
     loop2.clock = lambda: t_after_reset
     hb_reset = loop2.heartbeat_payload(500.0)
     src_reset = hb_reset["usage_summary"]["sources"][0]
     assert src_reset["quota_state"] == "stale"
-    assert src_reset["window_5h_used_pct"] == 0.0 and src_reset["window_5h_reset_at"] is None
+    assert src_reset["window_5h_used_pct"] == 36 and src_reset["window_5h_reset_at"] == reset_5h
     assert src_reset["window_7d_used_pct"] == 20
 
     # Phase 4: User saves long-lived SecretStore key via configure_online_quota -> immediate refresh back to fresh!
@@ -298,12 +298,13 @@ def test_codex_app_server_online_probe_live_subprocess_timeout_and_silent_fallba
     assert res_ok["window_5h_used_pct"] == 12.5 and res_ok["window_7d_used_pct"] == 40
     assert res_ok["plan_label"] == "Plus" and res_ok["credits_remaining"] == 55.5
 
-    # Expired 5h window auto-zeroes
+    # Expired 5h window keeps its observed value
     parsed_exp = parse_codex_app_server_rate_limits({
         "rateLimits": {"primary": {"usedPercent": 88, "windowDurationMins": 300, "resetsAt": "2026-12-07T07:00:00Z"}}
     }, now=NOW_DT)
     assert parsed_exp is not None
-    assert parsed_exp["window_5h_used_pct"] == 0.0 and parsed_exp["quota_state"] == "window_reset"
+    assert parsed_exp["window_5h_used_pct"] == 88 and parsed_exp["quota_state"] == "window_reset"
+    assert parsed_exp["window_5h_reset_at"] == "2026-12-07T07:00:00Z"
 
     # 2. Hung subprocess is terminated within timeout and returns None (zero error shell!)
     old_mode = os.environ.get("FAKE_CODEX_MODE")

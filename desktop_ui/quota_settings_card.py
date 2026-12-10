@@ -47,6 +47,13 @@ PRESET_INTERVALS: tuple[tuple[str, int], ...] = (
 )
 
 
+_KEY_LOCATIONS = {
+    "keychain": "系统钥匙串",
+    "protected_file": "本机受保护文件",
+    "dpapi_file": "本机 DPAPI 加密文件",
+}
+
+
 class QuotaSettingsSection:
     """Encapsulates read-only quota sync controls with optimistic toggles (A5), agy guide, and Kimi key."""
 
@@ -57,7 +64,7 @@ class QuotaSettingsSection:
         self._ready = True
         self._agy_installed = False
         self._has_kimi_key = False
-        self._kimi_storage = "protected_file"
+        self._kimi_storage = "none"
         self._snapshot = {
             "claude_statusline_bridge_enabled": False,
             "online_quota_enabled": False,
@@ -178,7 +185,7 @@ class QuotaSettingsSection:
         kimi_head.addWidget(self.kimi_key_badge)
         kimi_box.addLayout(kimi_head)
         self.kimi_desc_label = label(
-            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅保存至本机受保护文件（仅当前用户可读），不修改 ~/.kimi-code。",
+            "长效 Key 用于读取 Kimi Code 配额。",
             style="caption",
         )
         kimi_box.addWidget(self.kimi_desc_label)
@@ -256,8 +263,8 @@ class QuotaSettingsSection:
             self._agy_installed = settings.get("agy_cli_installed") is True
         if "has_kimi_quota_key" in settings:
             self._has_kimi_key = settings.get("has_kimi_quota_key") is True
-        if settings.get("kimi_key_storage") in ("keychain", "protected_file"):
-            self._kimi_storage = settings["kimi_key_storage"]
+        if "has_kimi_quota_key" in settings or "kimi_key_storage" in settings:
+            self._kimi_storage = settings.get("kimi_key_storage", "unknown")
         self._snapshot = {
             "claude_statusline_bridge_enabled": bridge,
             "online_quota_enabled": online,
@@ -273,15 +280,15 @@ class QuotaSettingsSection:
                     sw.setChecked(src_id in sources)
         self.agy_ready_label.setVisible(self._agy_installed)
         self.agy_guide_wrap.setVisible(not self._agy_installed)
-        in_kc = self._kimi_storage == "keychain"
-        self.kimi_desc_label.setText(
-            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅存入系统钥匙串（Keychain），不修改 ~/.kimi-code。"
-            if in_kc else
-            "解决 Kimi Code 15 分钟 OAuth 凭证闲置过期问题；密钥仅保存至本机受保护文件（仅当前用户可读），不修改 ~/.kimi-code。"
-        )
-        self.kimi_key_badge.setText(
-            ("✓ 已存入系统钥匙串" if in_kc else "✓ 已存本机受保护文件") if self._has_kimi_key else "可选"
-        )
+        location = _KEY_LOCATIONS.get(self._kimi_storage)
+        if self._has_kimi_key and location:
+            badge = ("✓ 已存入" if self._kimi_storage == "keychain" else "✓ 已存") + location
+        elif self._kimi_storage == "unavailable":
+            badge = "无法核实存储状态"
+        else:
+            badge = "已保存" if self._has_kimi_key else "未保存"
+        self.kimi_desc_label.setText("长效 Key 用于读取 Kimi Code 配额。" + (f"保存位置为{location}。" if self._has_kimi_key and location else ""))
+        self.kimi_key_badge.setText(badge)
         self.kimi_key_input.setPlaceholderText(
             "已安全保存长效 Key（输入新 Key 可覆盖）" if self._has_kimi_key
             else "粘贴 Kimi Code Console 长效 Key（sk-kimi-...）"
@@ -380,8 +387,8 @@ class QuotaSettingsSection:
             else:
                 self._has_kimi_key = True
                 self._apply_enabled()
-            where = "系统钥匙串" if self._kimi_storage == "keychain" else "本机受保护文件（仅当前用户可读）"
-            self._set_feedback(f"Kimi 长效配额 Key 已保存至{where}。", tone="good")
+            where = _KEY_LOCATIONS.get(data.get("kimi_key_storage")) if isinstance(data, dict) else None
+            self._set_feedback(f"Kimi 长效配额 Key 已保存至{where}。" if where else "Kimi 长效配额 Key 已保存。", tone="good")
 
         def _failed(*_):
             self.save_kimi_key_btn.set_status("idle")
@@ -401,8 +408,7 @@ class QuotaSettingsSection:
             else:
                 self._has_kimi_key = False
                 self._apply_enabled()
-            where = "系统钥匙串" if self._kimi_storage == "keychain" else "本机受保护文件"
-            self._set_feedback(f"已从{where}清除 Kimi 长效配额 Key。", tone="info")
+            self._set_feedback("已清除 Kimi 长效配额 Key。", tone="info")
 
         def _failed(*_):
             self._set_feedback("未能清除 Kimi 长效配额 Key，请重试。", tone="error")

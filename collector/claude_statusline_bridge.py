@@ -72,8 +72,7 @@ def parse_timestamp(value) -> datetime | None:
 def format_utc(dt: datetime | None) -> str | None:
     if dt is None:
         return None
-    utc = dt.astimezone(timezone.utc).replace(microsecond=0)
-    return utc.strftime("%Y-%m-%dT%H:%M:%SZ") if 1 <= utc.year <= 9999 else None
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def normalize_pct(value) -> int | float | None:
@@ -261,11 +260,7 @@ def _normalize_window_with_expiry(
         if pct is not None:
             break
     reset_dt = parse_timestamp(slot.get("resets_at", slot.get("reset_at")))
-    if pct is None and reset_dt is None:
-        return None, None, False
-    if reset_dt is not None and reset_dt <= now_dt:
-        return 0.0, None, True
-    return pct, format_utc(reset_dt), False
+    return pct, format_utc(reset_dt), reset_dt is not None and reset_dt <= now_dt
 
 
 def read_claude_rate_limits_cache(
@@ -274,7 +269,7 @@ def read_claude_rate_limits_cache(
     cache_path: str | Path | None = None,
     now=None,
 ) -> dict | None:
-    """Read optional local Claude statusLine rate_limits cache and zero out expired windows."""
+    """Read optional local Claude statusLine rate_limits cache and flag elapsed reset predictions."""
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
     if now_dt is None:
         return None

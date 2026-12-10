@@ -6,19 +6,25 @@ import subprocess
 import time
 
 
-def is_pid_alive(pid: int) -> bool:
+def probe_pid_liveness(pid: int) -> bool | None:
     if type(pid) is not int or not 0 < pid <= 0x7FFFFFFF:
         return False
     if os.name == "nt":
-        from ._windows import process_is_alive
-        return process_is_alive(pid)
+        from ._windows import probe_pid_liveness as windows_probe
+        return windows_probe(pid)
     try:
         os.kill(pid, 0)
         return True
     except PermissionError:
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except OSError:
+        return None
+
+
+def is_pid_alive(pid: int) -> bool:
+    return probe_pid_liveness(pid) is True
 
 
 def _process_table(timeout):

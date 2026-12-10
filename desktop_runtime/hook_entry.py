@@ -64,9 +64,9 @@ def _resolve_state_from_args(state_arg: Path | None, route_arg: Path | None) -> 
 
 
 def _deliver_via_ipc(state_path: Path, route_path: Path | None, record: dict,
-                     source: str, data_dir: Path | None) -> None:
+                     source: str, data_dir: Path | None, observed_state) -> None:
     try:
-        ok = deliver_hook_via_ipc(record, source, state_path, route_path=route_path)
+        ok = deliver_hook_via_ipc(record, source, state_path, route_path=route_path, observed_state=observed_state)
     except Exception:
         ok = False
     if not ok:
@@ -85,6 +85,7 @@ def _deliver_via_ipc(state_path: Path, route_path: Path | None, record: dict,
 def _observe_direct(state_path: Path, route_path: Path | None, record: dict,
                     source: str, data_dir: Path | None) -> Redactor | None:
     """Write the observation straight to the active Outbox; return the Redactor used."""
+    state = None
     try:
         with routing_lock(state_path, timeout=_LOCK_TIMEOUT_SECONDS):
             state = read_runtime_state(state_path)
@@ -103,7 +104,7 @@ def _observe_direct(state_path: Path, route_path: Path | None, record: dict,
                 observe_record(record, source, redactor, queue)
             return redactor
     except (PermissionError, OSError, sqlite3.OperationalError, RuntimeError):
-        _deliver_via_ipc(state_path, route_path, record, source, data_dir)
+        _deliver_via_ipc(state_path, route_path, record, source, data_dir, state)
         return None
 
 
@@ -128,6 +129,7 @@ def run_hook_helper(argv):
     data_dir: Path | None = None
     source_name = "unknown"
     output: dict = {}
+    delivery_receipts = []
     try:
         parser = _Arguments(add_help=False, allow_abbrev=False)
         parser.add_argument("--source", choices=_SOURCES, required=True)
@@ -165,11 +167,16 @@ def run_hook_helper(argv):
                 wait_sec = _DEFAULT_CONTROL_WAIT_SECONDS
             output = run_permission_hook_bridge(
                 record, args.source, state_path=state_path, route_path=route_path,
-                max_wait_seconds=wait_sec, redactor=redactor)
+                max_wait_seconds=wait_sec, redactor=redactor, delivery_receipts=delivery_receipts)
     except (Exception, KeyboardInterrupt):
         pass  # Hooks must never block agent operations or print local input.
     finally:
-        print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
+        print(json.dumps(output, ensure_ascii=False, separators=(",", ":")), flush=True)
+        for confirm in delivery_receipts:
+            try:
+                confirm()
+            except Exception:
+                pass
     return 0
 
 

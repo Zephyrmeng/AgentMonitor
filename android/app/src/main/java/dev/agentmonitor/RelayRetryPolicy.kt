@@ -11,9 +11,29 @@ import java.time.Month
 import java.time.ZoneOffset
 import java.time.format.TextStyle
 import java.util.Locale
+import okhttp3.Interceptor
+import okhttp3.Response
 
 internal class HttpStatusException(val code: Int, val retryAfterSeconds: Long?) : IOException("HTTP $code") {
+    val requiresServerBackoff: Boolean get() = code == 429 || retryAfterSeconds != null
     val isRetryable: Boolean get() = code in 500..599 || code == 408 || code == 429
+}
+
+internal const val RAW_RETRY_AFTER_HEADER = "X-AgentMonitor-Raw-Retry-After"
+
+internal fun protectRetryAfter(chain: Interceptor.Chain): Response {
+    val response = chain.proceed(chain.request())
+        .newBuilder().removeHeader(RAW_RETRY_AFTER_HEADER).build()
+    if (response.code != 408 && response.code != 503) return response
+    val raw = response.header("Retry-After") ?: return response
+
+    // OkHttp 4.12 parses retry delays before the application receives the response.
+    // Preserve the wire value for the application, including non-ASCII digits.
+    val headers = response.headers.newBuilder()
+        .addUnsafeNonAscii(RAW_RETRY_AFTER_HEADER, raw)
+        .set("Retry-After", Int.MAX_VALUE.toString())
+        .build()
+    return response.newBuilder().headers(headers).build()
 }
 
 private object HttpDate {

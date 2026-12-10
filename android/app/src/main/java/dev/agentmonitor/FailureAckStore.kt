@@ -67,33 +67,25 @@ internal fun isFailureAcknowledged(
     return if (runAt != null && ackAt != null) !runAt.isAfter(ackAt) else run.stateObservedAt == ack.stateObservedAt
 }
 
-/**
- * Pure read-only client projection: suppresses user-acknowledged failures from active alert surfaces
- * without mutating the authoritative cached snapshot or faking a green TURN_ENDED state, while
- * decrementing summary.failedCount by the exact acknowledged count so AttentionQueue.unresolvedCount stays accurate.
- */
+/** Apply local read state while preserving the relay's task outcomes and summary. */
 internal fun applyFailureAcksToSnapshot(
     snapshot: MonitorSnapshot,
     acks: Map<String, FailureAckRecord>,
 ): MonitorSnapshot {
     if (acks.isEmpty() || snapshot.runs.isEmpty()) return snapshot
-    var acknowledgedCount = 0
-    val projectedRuns = snapshot.runs.map { run ->
-        if (isFailureAcknowledged(run, acks)) {
-            acknowledgedCount++
+    var changed = false
+    val runs = snapshot.runs.map { run ->
+        if (run.isUnreadFailed && isFailureAcknowledged(run, acks)) {
+            changed = true
             run.copy(failureAcknowledged = true)
-        } else {
-            run
-        }
+        } else run
     }
-    if (acknowledgedCount == 0) return snapshot
-    return snapshot.copy(
-        summary = snapshot.summary.copy(
-            failedCount = (snapshot.summary.failedCount - acknowledgedCount).coerceAtLeast(0),
-        ),
-        runs = projectedRuns,
-    )
+    return if (changed) snapshot.copy(runs = runs) else snapshot
 }
+
+// Keep any upstream failures without run details in the attention count.
+internal val MonitorSnapshot.reportedUnreadFailureCount: Int
+    get() = (summary.failedCount - runs.count { it.isAcknowledgedFailed }).coerceAtLeast(0)
 
 /**
  * Decision 3A helper: returns the sole unread failed runId when there are zero pending items,

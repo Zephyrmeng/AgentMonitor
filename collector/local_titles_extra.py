@@ -11,6 +11,7 @@ import stat
 import time
 
 from collector.redactor import extract_prompt_title, sanitize_display_text
+from platform_adapters import process
 
 _SQLITE_TIMEOUT = 0.08
 _LOOKUP_BUDGET_SECONDS = 0.18
@@ -413,15 +414,7 @@ def is_kimi_session_lock_alive(
     pid = holder.get("pid")
     if type(pid) is not int or pid <= 0:
         return None
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return None
+    return process.probe_pid_liveness(pid)
 
 
 def lookup_zcode_title(session_id: str, *, zcode_dir: str | Path | None = None) -> str | None:

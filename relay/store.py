@@ -92,8 +92,8 @@ class EventStore:
         def rebuild():
             reducer = Reducer(snapshot_version=max(version_floor, self.last_version()),
                               stale_after_seconds=stale_seconds, authority_id=self.authority_id)
-            for cursor, event, _ in self.arrivals():
-                if reducer.apply_event(event, is_replay=True).cursor_seq != cursor:
+            for cursor, event, received_at in self.arrivals():
+                if reducer.apply_event(event, is_replay=True, received_at=received_at).cursor_seq != cursor:
                     raise RuntimeError("Invalid durable arrival order")
             return reducer
 

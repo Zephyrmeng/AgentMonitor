@@ -101,7 +101,7 @@ def test_default_display_name_uses_sanitized_hostname_and_fallbacks(tmp_path):
 
 def test_secret_store_reports_honest_storage_kind(tmp_path, monkeypatch):
     file_store = SecretStore(tmp_path / "file_sec", use_keychain=False)
-    assert file_store.storage_kind() == "protected_file"
+    assert file_store.storage_kind() == ("dpapi_file" if os.name == "nt" else "protected_file")
 
     kc_store = SecretStore(tmp_path / "kc_sec", use_keychain=False)
     monkeypatch.setattr(kc_store, "_keychain", True)
@@ -111,7 +111,7 @@ def test_secret_store_reports_honest_storage_kind(tmp_path, monkeypatch):
     DesktopCore, _ = _require_desktop_core()
     core = DesktopCore(tmp_path / "data", secret_store=file_store, advertise=False)
     core._initialize()
-    assert core.public_settings()["kimi_key_storage"] == "protected_file"
+    assert core.public_settings()["kimi_key_storage"] == "none"
 
 
 def _require_qt():
@@ -322,7 +322,7 @@ def test_toast_deduplication_no_vertical_squashing_and_single_settings_feedback(
     settings_page.quota.kimi_key_input.setText("sk-kimi-valid-key-12345")
     settings_page.quota._on_save_kimi_key()
     assert toast_calls == []
-    assert "本机受保护文件" in settings_page.quota.feedback.text()
+    assert settings_page.quota.feedback.text() == "Kimi 长效配额 Key 已保存。"
 
 
 def test_soft_glass_switch_full_row_hit_area():

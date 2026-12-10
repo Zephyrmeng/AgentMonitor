@@ -142,6 +142,7 @@ internal class LanPinningClient(
                     }
                 })
             }
+            .addNetworkInterceptor(::protectRetryAfter)
             .addInterceptor { chain ->
                 val url = chain.request().url
                 if (!url.isHttps || url.host != endpoint.host || url.port != endpoint.port) {

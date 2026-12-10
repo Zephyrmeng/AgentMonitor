@@ -78,11 +78,10 @@ def test_protocol_schema_and_legacy_422_fallback():
     assert "api.deepseek.com" in ALLOWED_ONLINE_QUOTA_HOSTS
 
     posted: list[list[dict]] = []
-    statuses = iter([422, 200])
 
     def legacy_relay(body: dict) -> int:
         posted.append(body["events"])
-        return next(statuses)
+        return 422 if body["events"][0]["payload"]["source"] == "deepseek_harness" else 200
 
     with Outbox(":memory:") as q:
         redactor = Redactor()
@@ -103,9 +102,10 @@ def test_protocol_schema_and_legacy_422_fallback():
 
         sender = Sender(q, legacy_relay)
         sender.next_heartbeat = float("inf")
-        assert sender.tick() is True and len(posted) == 2
+        assert sender.tick() is True and len(posted) == 3
         assert posted[0][0]["payload"]["source"] == "deepseek_harness"
-        assert posted[1][0]["payload"]["source"] == "codex_cli"
+        assert posted[1][0]["payload"]["source"] == "deepseek_harness" and "project_name" not in posted[1][0]["payload"]
+        assert posted[2][0]["payload"]["source"] == "codex_cli"
 
 
 def test_dsh_projcache_reader_redaction_and_symlink_guard(tmp_path: Path):
@@ -490,3 +490,52 @@ def test_dsh_online_balance_probe_security_and_clock_error_safety(tmp_path: Path
     overlays = bad_coord.poll_overlays(10.0)
     assert overlays["deepseek_harness"]["quota_state"] == "probe_error"
     assert bad_coord.wait_for_refresh(0.1) is True
+
+
+def test_dsh_resumes_after_counter_rollback_and_discards_multiday_gap(tmp_path):
+    home, state = tmp_path / "dsh", tmp_path / "state"
+    start = datetime(2026, 12, 1, 18, tzinfo=TZ_CN)
+    def sample(day, total):
+        instant = start + timedelta(days=day)
+        _write_projcache(home, "session-1", created_ms=int(start.timestamp()*1000),
+                         last_prompt_ms=int(instant.timestamp()*1000), totals=(total, 0, 0, 0),
+                         mtime=instant.timestamp())
+        item = probe_deepseek_harness_local_usage(dsh_dir=home, state_dir=state, now=instant)
+        return item["today_total_tokens"] if item is not None else None
+    assert sample(0, 900) == 900
+    assert sample(1, 920) == 20
+    assert sample(1, 3) == 20
+    assert sample(1, 8) == sample(1, 8) == 25
+    assert sample(3, 2000) is None
+    assert sample(3, 2004) == 4
+
+
+def test_dsh_archived_session_keeps_confirmed_tokens_for_current_day(tmp_path):
+    instant = datetime(2026, 11, 28, 11, tzinfo=TZ_CN)
+    stamp = int(instant.timestamp() * 1000)
+    home = tmp_path / "dsh"
+    path = _write_projcache(home, "archived", created_ms=stamp, last_prompt_ms=stamp, totals=(70, 0, 0, 9))
+    args = dict(dsh_dir=home, state_dir=tmp_path / "state", now=instant)
+    initial = probe_deepseek_harness_local_usage(**args)
+    assert initial["today_total_tokens"] == 79
+    path.unlink()
+    assert probe_deepseek_harness_local_usage(**args) == initial
+    assert probe_deepseek_harness_local_usage(**{**args, "now": instant + timedelta(days=1)}) is None
+
+
+def test_dsh_v1_day_baseline_survives_upgrade_and_repeated_reads(tmp_path):
+    import hashlib
+
+    now = datetime(2026, 12, 6, 12, tzinfo=TZ_CN)
+    sid = "legacy-session"
+    key = hashlib.sha256(f"dsh:{sid}".encode()).hexdigest()[:24]
+    state_dir, home = tmp_path / "state", tmp_path / "dsh"
+    state_dir.mkdir()
+    baseline = {"version": 1, "current_day": "2026-12-05T16:00:00Z", "baselines": {key: [900, 0, 0, 900]},
+                "latest_totals": {key: [920, 0, 0, 920]}}
+    (state_dir / DSH_BASELINE_FILENAME).write_text(json.dumps(baseline))
+    _write_projcache(home, sid, created_ms=int((now-timedelta(days=1)).timestamp()*1000),
+                     last_prompt_ms=int(now.timestamp()*1000), totals=(935, 0, 0, 0))
+    for _ in range(2):
+        item = probe_deepseek_harness_local_usage(dsh_dir=home, state_dir=state_dir, now=now)
+        assert item["today_total_tokens"] == 35

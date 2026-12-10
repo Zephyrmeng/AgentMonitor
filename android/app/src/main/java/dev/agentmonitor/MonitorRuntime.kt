@@ -99,6 +99,7 @@ internal class MonitorRuntime(private val app: Application) {
         SecureCredentialStore(PreferenceStrings(app.getSharedPreferences("encrypted_credentials", Context.MODE_PRIVATE))),
     ).apply {
         migrateLegacy(runCatching { preferences.getStringSet("alert_ids", emptySet()).orEmpty() }.getOrDefault(emptySet()))
+        releaseObsoleteNsdHolds()
     }
     val profiles = profileStore.state
     val lanDiscovery by lazy { LanDiscoveryManager(app) }
@@ -118,6 +119,14 @@ internal class MonitorRuntime(private val app: Application) {
     }
 
     val store: SnapshotStore = SnapshotStore(::persistSnapshot)
+
+    private val cacheBaseline = TimelineCacheBaseline(this, { profiles.value.activeProfileId }, {
+        store.current.value?.snapshot?.authorityId
+    }, timelineValue) {
+        store.current.value?.let { snapshotPersister.enqueue(it, clearAlerts = false, immediate = false) }
+    }
+
+    internal fun invalidateCacheBaseline() = cacheBaseline.invalidate()
 
     init {
         record("进程启动 PID ${Process.myPid()}")
@@ -251,6 +260,7 @@ internal class MonitorRuntime(private val app: Application) {
             persistCurrent(durable = true)
             if (!change()) return false
             if (reload || profiles.value.activeProfileId != old) {
+                invalidateCacheBaseline()
                 store.reset()
                 timelineValue.value = emptyList()
                 readCache()
@@ -330,7 +340,7 @@ internal class MonitorRuntime(private val app: Application) {
     private fun persistCurrent(durable: Boolean, phase: ConnectionPhase? = null) {
         val id = profiles.value.activeProfileId ?: return
         val local = store.current.value
-        if (local != null) profileStore.writeCache(id, local, timelineValue.value, durable, phase)
+        if (local != null && !cacheBaseline.readPending) profileStore.writeCache(id, local, timelineValue.value, durable, phase)
         else if (phase != null) profileStore.update(id, durable = durable) { it.copy(connectionHold = phase) }
     }
 
@@ -419,19 +429,16 @@ internal class MonitorRuntime(private val app: Application) {
 
     @Synchronized fun addReconnect() { reconnectValue.value += 1; record("重连 #${reconnectValue.value}") }
 
+    @Synchronized
     private fun persistSnapshot(local: ReceivedSnapshot, outcome: MergeOutcome, changedAuthority: Boolean) {
+        if (cacheBaseline.deferWriteIfReading()) return
         if (outcome == MergeOutcome.RESET_ACCEPTED) {
             timelineValue.value = emptyList(); snapshotPersister.clearPending()
         }
         snapshotPersister.enqueue(local, clearAlerts = false, immediate = changedAuthority)
     }
 
-    @Synchronized
-    fun mergeTimeline(entries: List<TimelineEntry>) {
-        if (entries.isEmpty()) return
-        timelineValue.value = mergeTimelineEntries(timelineValue.value, entries)
-        store.current.value?.let { snapshotPersister.enqueue(it, clearAlerts = false, immediate = false) }
-    }
+    fun mergeTimeline(entries: List<TimelineEntry>) = cacheBaseline.mergeNetwork(entries)
 
     fun markFirstAlert(eventId: String): Boolean =
         profileStore.markFirstAlert(store.current.value?.snapshot?.authorityId, eventId, profiles.value.activeProfileId)
@@ -452,15 +459,8 @@ internal class MonitorRuntime(private val app: Application) {
         if (store.restoreCache(snapshotRaw, receivedAt, persist = false) != MergeOutcome.ACCEPTED) {
             record("本地快照无法恢复"); return
         }
-        val expectedAuthority = store.current.value?.snapshot?.authorityId
         if (!asyncTimeline) { timelineValue.value = profileStore.readTimelineCache(id); return }
-        scope.launch(Dispatchers.IO) {
-            val cached = profileStore.readTimelineCache(id).takeIf { it.isNotEmpty() } ?: return@launch
-            synchronized(this@MonitorRuntime) {
-                if (profiles.value.activeProfileId == id && store.current.value?.snapshot?.authorityId == expectedAuthority) {
-                    timelineValue.value = mergeTimelineEntries(cached, timelineValue.value)
-                }
-            }
-        }
+        val ticket = cacheBaseline.capture(id)
+        scope.launch(Dispatchers.IO) { cacheBaseline.restore(ticket, profileStore::readTimelineCache) }
     }
 }

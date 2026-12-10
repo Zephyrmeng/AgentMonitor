@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+from collector.hook_cli import INVALID_HOOK_TIME, RECEIPT_TIME_PRODUCER, hook_observed_at
 from collector.redactor import alias
 from shared.protocol.control import validate_scope
 
@@ -14,15 +15,17 @@ from .diagnostics import VERSION
 
 _SETTLED_EVENT_TYPES = frozenset({
     "run.completed", "run.failed", "run.cancelled", "run.running",
-    "turn.completed", "turn.ended", "turn.failed",
+    "turn.completed", "turn.ended", "turn.failed", "stop_failure",
     "tool.finished", "tool.failed",
     "approval.resolved", "question.answered", "reply.received",
 })
-_SESSION_TERMINAL = {"run.completed", "run.failed", "run.cancelled", "turn.completed", "turn.ended", "turn.failed"}
+_SESSION_TERMINAL = {"run.completed", "run.failed", "run.cancelled", "turn.completed", "turn.ended", "turn.failed",
+                     "stop_failure"}
+_RAW_TERMINAL = {"Stop", "StopFailure", "SessionEnd", "Interrupt"}
 _RAW_SETTLEMENT_HOOK_EVENTS = frozenset({
-    "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd",
-    "ApprovalResolved", "PermissionResolved", "ElicitationResult",
-})
+    "PostToolUse", "PostToolUseFailure", "PermissionDenied", "ApprovalResolved", "PermissionResolved",
+    "ElicitationResult",
+}) | _RAW_TERMINAL
 _SOURCE_RUN_ALIASES = {
     "codebuddy": ("codebuddy",), "cbc": ("codebuddy",),
     "claude": ("claude_code",), "claude_code": ("claude_code",),
@@ -160,31 +163,37 @@ def core_observe_local_resolution(core, events, *, settled_at_override: str | No
         payload = event.get("payload")
         payload = payload if isinstance(payload, dict) else {}
         request_id = payload.get("request_id")
+        terminal = event["event_type"] in _SESSION_TERMINAL
         if payload.get("source") == "deepseek_harness":
             # Per-request V1 observations carry hashed IDs. The raw hook and the
             # bound resolve carry the corresponding control-plane request ID.
-            if event["event_type"] not in _SESSION_TERMINAL:
+            if not terminal:
                 continue
-            request_id = None
         ev_id = event.get("event_id")
         eff_settled_at = settled_at_override
         if not eff_settled_at and isinstance(raw_times, dict) and isinstance(ev_id, str):
             eff_settled_at = raw_times.get(ev_id)
         if not eff_settled_at:
-            eff_settled_at = event.get("observed_at")
+            eff_settled_at = hook_observed_at(event)
+        if event.get("producer_id") == RECEIPT_TIME_PRODUCER:
+            eff_settled_at = INVALID_HOOK_TIME
+        if terminal and eff_settled_at == INVALID_HOOK_TIME:
+            # A normalized request key can also be a tool alias. Only the raw hook identifies its explicit request.
+            continue
         try:
             removed.extend(gate.resolve_locally(
                 run_id=payload.get("run_id") or event.get("run_id"),
-                request_id=request_id, reason="local_settled",
-                settled_at=eff_settled_at))
+                request_id=None if terminal else request_id, reason="local_settled",
+                settled_at=eff_settled_at, terminal=terminal, request_is_alias=True))
         except Exception:
             continue
     return _dedupe(removed)
 
 
-def core_observe_raw_hook_settlement(core, source: str, record: dict, events=None) -> list[str]:
+def core_observe_raw_hook_settlement(core, source: str, record: dict, events=None, *, settled_at=None) -> list[str]:
     """Best-effort auto-withdraw for raw hook records that settle locally without producing events."""
-    settled_at = record.get("observed_at") if isinstance(record, dict) and isinstance(record.get("observed_at"), str) else None
+    if settled_at is None:
+        settled_at = hook_observed_at(record)
     event_batch = events if isinstance(events, (list, tuple)) else ()
     if settled_at:
         _remember_raw_settled_at(core, event_batch, settled_at)
@@ -197,30 +206,36 @@ def core_observe_raw_hook_settlement(core, source: str, record: dict, events=Non
     run_ids = [rid for rid in (_event_run_id(event) for event in event_batch) if rid]
     session_id = record.get("session_id")
     if isinstance(session_id, str) and session_id:
-        agent_id = record.get("agent_id")
+        agent_id = record.get("agent_id") or record.get("subagent_id") or record.get("child_session_id")
         for norm_src in _normalized_sources(source):
             try:
                 if isinstance(agent_id, str) and agent_id.strip():
                     run_ids.append(alias("child", norm_src, session_id, agent_id.strip()))
-                run_ids.append(alias("run", norm_src, session_id))
+                else:
+                    run_ids.append(alias("run", norm_src, session_id))
             except Exception:
                 continue
-    request_id = record.get("request_id") or record.get("call_id") or record.get("tool_use_id")
-    dsh_request = ("deepseek_harness" in _normalized_sources(source)
-                   and record["hook_event_name"] not in {"Stop", "StopFailure", "SessionEnd"})
-    if record["hook_event_name"] in {"Stop", "StopFailure", "SessionEnd"}:
-        request_id = None
-    elif dsh_request and not request_id:
+    terminal = record["hook_event_name"] in _RAW_TERMINAL
+    dsh_request = "deepseek_harness" in _normalized_sources(source) and not terminal
+    fields = (("request_id", "elicitation_id", "call_id", "tool_use_id") if dsh_request
+              else ("call_id", "tool_use_id", "request_id", "elicitation_id"))
+    request_id = next((value.strip() for key in fields
+                       if isinstance(value := record.get(key), str) and value.strip()), None)
+    if not terminal and not request_id:
         return _dedupe(removed)
     if not settled_at:
         settled_at = next(
             (ev.get("observed_at") for ev in event_batch if isinstance(ev, dict) and isinstance(ev.get("observed_at"), str)),
             None,
         )
+    if terminal:
+        explicit = record.get("request_id")
+        request_id = (explicit.strip() if settled_at == INVALID_HOOK_TIME and isinstance(explicit, str) else None) or None
     for run_id in dict.fromkeys(run_ids):
         try:
-            removed.extend(gate.resolve_locally(run_id=run_id, request_id=request_id, reason="local_settled",
-                                                from_hook=dsh_request, settled_at=settled_at))
+            removed.extend(gate.resolve_locally(run_id=run_id, request_id=request_id,
+                                                reason="local_settled", from_hook=dsh_request,
+                                                settled_at=settled_at, terminal=terminal))
         except Exception:
             continue
     return _dedupe(removed)

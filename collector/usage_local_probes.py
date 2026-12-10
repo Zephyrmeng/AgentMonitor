@@ -9,10 +9,11 @@ import sqlite3
 import stat
 import time
 
+from collector._usage_assistant_logs import _read_lines, _scan_assistant_project_dirs
 from collector.claude_statusline_bridge import format_utc, parse_timestamp, read_claude_rate_limits_cache
 from collector.usage_probe_common import (
-    MAX_COUNT, MAX_JSONL_READ_BYTES, base_source_summary, nonneg_int,
-    normalize_antigravity_buckets, read_jsonl_tail_raw, resolve_single_dir,
+    MAX_COUNT, base_source_summary, nonneg_int,
+    normalize_antigravity_buckets, resolve_single_dir,
     select_antigravity_primary_bucket, walk_jsonl_files,
 )
 from collector.usage_sqlite_probes import probe_workbuddy_local_usage, probe_zcode_local_usage
@@ -24,11 +25,6 @@ _ANTIGRAVITY_REL_DIRS = (".gemini/antigravity", ".gemini/antigravity-cli", ".gem
 def _day_context(now, local_tz):
     from collector.usage_probe import resolve_local_day_bounds
     return resolve_local_day_bounds(now=now, local_tz=local_tz)
-
-
-def _read_lines(path: Path, base_resolved: Path) -> list[str]:
-    res = read_jsonl_tail_raw(path, base_resolved, MAX_JSONL_READ_BYTES)
-    return res[0] if res is not None else []
 
 
 def probe_antigravity_local_usage(
@@ -91,7 +87,12 @@ def probe_antigravity_local_usage(
             if inode in seen_inodes:
                 continue
             seen_inodes.add(inode)
-            for line in _read_lines(tx_path, base_resolved):
+            lines = _read_lines(tx_path, base_resolved)
+            if lines is None:
+                return None
+            for line in lines:
+                if time.monotonic() >= deadline:
+                    return None
                 if "PLANNER_RESPONSE" not in line:
                     continue
                 try:
@@ -127,119 +128,13 @@ def probe_antigravity_local_usage(
                 if latest_epoch is None or rec_epoch > latest_epoch:
                     latest_epoch = rec_epoch
 
-    if today_tot <= 0:
+    if today_tot <= 0 or time.monotonic() >= deadline:
         return None
     updated = format_utc(datetime.fromtimestamp(latest_epoch, tz=timezone.utc)) if latest_epoch is not None else captured_at
     return base_source_summary(
         "antigravity", source_updated_at=updated,
         today_total=today_tot, today_input=today_in, today_output=today_out, today_cached=today_cached,
     )
-
-
-def _extract_assistant_message_usage(obj: dict) -> tuple[str | None, datetime | None, tuple[int, int, int, int]] | None:
-    msg = obj.get("message") if isinstance(obj.get("message"), dict) else None
-    obj_type = obj.get("type") or (msg.get("role") if msg else None) or obj.get("role")
-    usage = msg.get("usage") if (msg and isinstance(msg.get("usage"), dict)) else (
-        obj["usage"] if obj_type in ("assistant", "model") and isinstance(obj.get("usage"), dict) else None
-    )
-    if usage is None:
-        return None
-    if obj_type not in (None, "assistant", "message", "model") and (msg is None or msg.get("role") not in (None, "assistant")):
-        return None
-
-    raw_in = nonneg_int(usage.get("input_tokens") if "input_tokens" in usage else usage.get("prompt_tokens"))
-    cc = nonneg_int(usage.get("cache_creation_input_tokens") or usage.get("cache_creation_tokens"))
-    has_anthropic_cache = "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage
-    cr = nonneg_int(
-        usage.get("cache_read_input_tokens")
-        if "cache_read_input_tokens" in usage
-        else usage.get("cached_input_tokens", usage.get("cached_tokens"))
-    )
-    out_tok = nonneg_int(usage.get("output_tokens") if "output_tokens" in usage else usage.get("completion_tokens"))
-    raw_tot = nonneg_int(usage.get("total_tokens"))
-    if raw_in is None and cc is None and cr is None and out_tok is None and raw_tot is None:
-        return None
-
-    in_v, cc_v, cr_v, out_v = raw_in or 0, cc or 0, cr or 0, out_tok or 0
-    total_in = (in_v + cc_v + cr_v) if (
-        has_anthropic_cache or cc_v > 0 or in_v < cr_v or (raw_tot is not None and cr_v > 0 and raw_tot >= in_v + cc_v + cr_v + out_v)
-    ) else in_v
-    tot_v = raw_tot if (raw_tot is not None and raw_tot >= total_in + out_v) else (total_in + out_v)
-
-    msg_id = next(
-        (cid.strip() for cid in (msg.get("id") if msg else None, obj.get("messageId"), obj.get("message_id"))
-         if isinstance(cid, str) and cid.strip()),
-        None,
-    )
-    rec_dt = parse_timestamp(
-        obj.get("timestamp") or obj.get("createdAt") or obj.get("created_at") or (msg.get("created_at") if msg else None)
-    )
-    return msg_id, rec_dt, (total_in, cr_v, out_v, tot_v)
-
-
-def _scan_assistant_project_dirs(
-    bases: list[Path], *, day_start_ts: float, day_end_ts: float, use_mtime_prune: bool, deadline: float,
-) -> tuple[int, int, int, int, float | None]:
-    min_mtime = (day_start_ts - 60.0) if use_mtime_prune else None
-    seen_inodes: set[tuple[int, int]] = set()
-    records: dict[str | tuple[tuple[int, int], int], tuple[float, tuple[int, int, int, int]]] = {}
-
-    for base in bases:
-        if time.monotonic() >= deadline:
-            break
-        try:
-            if not base.is_dir() or base.is_symlink():
-                continue
-            base_resolved = base.resolve(strict=True)
-            projects_dir = base / "projects"
-            if projects_dir.is_symlink() or not projects_dir.is_dir():
-                continue
-        except OSError:
-            continue
-
-        for file_mtime, inode, path in walk_jsonl_files(
-            projects_dir, base_resolved=base_resolved, deadline=deadline, min_mtime=min_mtime, max_depth=4,
-        ):
-            if time.monotonic() >= deadline:
-                break
-            if inode in seen_inodes:
-                continue
-            seen_inodes.add(inode)
-            for line_idx, line in enumerate(_read_lines(path, base_resolved)):
-                if "usage" not in line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                parsed = _extract_assistant_message_usage(obj)
-                if parsed is None:
-                    continue
-                msg_id, rec_dt, counts = parsed
-                if rec_dt is not None:
-                    rec_epoch = rec_dt.timestamp()
-                elif use_mtime_prune:
-                    rec_epoch = file_mtime
-                else:
-                    continue
-                key: str | tuple[tuple[int, int], int] = msg_id if msg_id is not None else (inode, line_idx)
-                prev = records.get(key)
-                if prev is None or counts[3] >= prev[1][3]:
-                    records[key] = (rec_epoch, counts)
-
-    today_in = today_cached = today_out = today_tot = 0
-    latest_epoch: float | None = None
-    for rec_epoch, (in_v, cr_v, out_v, tot_v) in records.values():
-        if day_start_ts <= rec_epoch < day_end_ts and tot_v > 0:
-            today_in = min(today_in + in_v, MAX_COUNT)
-            today_cached = min(today_cached + cr_v, MAX_COUNT)
-            today_out = min(today_out + out_v, MAX_COUNT)
-            today_tot = min(today_tot + tot_v, MAX_COUNT)
-            if latest_epoch is None or rec_epoch > latest_epoch:
-                latest_epoch = rec_epoch
-    return today_in, today_cached, today_out, today_tot, latest_epoch
 
 
 def probe_claude_local_usage(
@@ -270,11 +165,10 @@ def probe_claude_local_usage(
         return None
 
     tok_dt = datetime.fromtimestamp(latest_epoch, tz=timezone.utc) if latest_epoch is not None else None
-    cache_dt = parse_timestamp(rl_cache.get("source_updated_at")) if rl_cache else None
-    updated = format_utc(max((d for d in (tok_dt, cache_dt) if d is not None), default=now_dt)) or captured_at
+    updated = format_utc(tok_dt) or captured_at
     if rl_cache is not None:
         return base_source_summary(
-            "claude_code", quota_kind="rolling_windows", quota_state=rl_cache["quota_state"], source_updated_at=updated,
+            "claude_code", quota_kind="rolling_windows", quota_state=rl_cache["quota_state"], source_updated_at=rl_cache["source_updated_at"],
             w5_pct=rl_cache["window_5h_used_pct"], w5_reset=rl_cache["window_5h_reset_at"],
             w7_pct=rl_cache["window_7d_used_pct"], w7_reset=rl_cache["window_7d_reset_at"],
             today_total=today_tot if has_tokens else None, today_input=today_in if has_tokens else None,
@@ -324,7 +218,12 @@ def probe_kimi_local_usage(
         if inode in seen_inodes:
             continue
         seen_inodes.add(inode)
-        for line in _read_lines(path, base_resolved):
+        lines = _read_lines(path, base_resolved)
+        if lines is None:
+            return None
+        for line in lines:
+            if time.monotonic() >= deadline:
+                return None
             if "usage.record" not in line:
                 continue
             try:
@@ -357,7 +256,7 @@ def probe_kimi_local_usage(
             if latest_epoch is None or rec_epoch > latest_epoch:
                 latest_epoch = rec_epoch
 
-    if today_tot <= 0:
+    if today_tot <= 0 or time.monotonic() >= deadline:
         return None
     updated = format_utc(datetime.fromtimestamp(latest_epoch, tz=timezone.utc)) if latest_epoch is not None else captured_at
     return base_source_summary(
@@ -401,7 +300,12 @@ def probe_qwen_local_usage(
         if inode in seen_inodes:
             continue
         seen_inodes.add(inode)
-        for line_idx, line in enumerate(_read_lines(path, base_resolved)):
+        lines = _read_lines(path, base_resolved)
+        if lines is None:
+            return None
+        for line_idx, line in enumerate(lines):
+            if time.monotonic() >= deadline:
+                return None
             if "usageMetadata" not in line and "usage_metadata" not in line:
                 continue
             try:
@@ -453,7 +357,7 @@ def probe_qwen_local_usage(
             today_out = min(today_out + out_v, MAX_COUNT)
             today_tot = min(today_tot + tot_v, MAX_COUNT)
             latest_epoch = max(latest_epoch or rec_epoch, rec_epoch)
-    if today_tot <= 0:
+    if today_tot <= 0 or time.monotonic() >= deadline:
         return None
     updated = format_utc(datetime.fromtimestamp(latest_epoch, tz=timezone.utc)) if latest_epoch is not None else captured_at
     return base_source_summary(
@@ -489,7 +393,7 @@ def probe_qoder_local_usage(
     today_in, today_cached, today_out, today_tot, latest_epoch = _scan_assistant_project_dirs(
         bases, day_start_ts=day_start_ts, day_end_ts=day_end_ts, use_mtime_prune=(now is None), deadline=deadline,
     )
-    if today_tot <= 0:
+    if today_tot <= 0 or time.monotonic() >= deadline:
         return None
     updated = format_utc(datetime.fromtimestamp(latest_epoch, tz=timezone.utc)) if latest_epoch is not None else captured_at
     return base_source_summary(

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime
 import math
+import sqlite3
 import threading
 import time
 
+from ._usage_merge import merge_local_and_online_usage, retained_local_sources
+from .claude_statusline_bridge import format_utc
 from .dsh_projcache_poller import DshProjcachePoller
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
 from .reconciler import CLI_PROCESS_SOURCES, find_reconcilable_sessions, probe_live_cli_sources
@@ -16,13 +20,27 @@ from .usage_online_probes import (
     clamp_online_quota_interval,
     normalize_online_quota_sources,
 )
-from .usage_probe import probe_all_local_usage, probe_codex_usage
+from .usage_probe import LocalUsageRotation, probe_all_local_usage, probe_codex_usage, resolve_local_day_bounds
 
 
 def _validate_positive_finite(value, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"Invalid {name}")
     return float(value)
+
+
+def enqueue_passive_prefix(outbox, events):
+    """Acknowledge the FIFO prefix committed before queue pressure or a SQLite error."""
+    if outbox is None:
+        return 0
+    enqueue = getattr(outbox, "enqueue_passive", None) or outbox.enqueue
+    for index, event in enumerate(events):
+        try:
+            if not enqueue(event):
+                return index
+        except sqlite3.Error:
+            return index
+    return len(events)
 
 
 class TelemetryLoop:
@@ -56,11 +74,17 @@ class TelemetryLoop:
         self.dsh_dir = dsh_dir
         self.state_dir = state_dir
         self.clock = clock
+        self._usage_rotation = LocalUsageRotation()
+        self._custom_usage_probe = usage_probe is not None
+        self._usage_day = None
+        self._published_usage = False
 
         if usage_probe is not None:
             self.usage_probe = usage_probe
         elif enable_default_probes:
             self.usage_probe = lambda: probe_all_local_usage(
+                previous=self._cached_usage, rotation=self._usage_rotation,
+                now=None if self.clock is time.time else self.clock(),
                 codex_dir=self.codex_dir, antigravity_dir=self.antigravity_dir, claude_dir=self.claude_dir,
                 kimi_dir=self.kimi_dir, workbuddy_dir=self.workbuddy_dir, codebuddy_dir=self.codebuddy_dir,
                 zcode_dir=self.zcode_dir,
@@ -178,6 +202,7 @@ class TelemetryLoop:
 
     def invalidate_usage_cache(self) -> None:
         self._cached_usage = None
+        self._usage_rotation.checked.clear()
         self.online_quota.invalidate()
 
     def _is_dsh_passive_enabled(self) -> bool:
@@ -231,14 +256,12 @@ class TelemetryLoop:
         if not self._pending_passive_events:
             return
         if callable(self.on_passive_events):
-            self.on_passive_events(list(self._pending_passive_events))
-            self._pending_passive_events.clear()
-        elif outbox is not None and hasattr(outbox, "enqueue"):
-            while self._pending_passive_events:
-                outbox.enqueue(self._pending_passive_events[0])
-                self._pending_passive_events.pop(0)
+            # Counted sinks acknowledge a FIFO prefix. Legacy observers consume
+            # the whole batch and return None.
+            accepted = self.on_passive_events(list(self._pending_passive_events))
         else:
-            self._pending_passive_events.clear()
+            accepted = enqueue_passive_prefix(outbox, self._pending_passive_events)
+        del self._pending_passive_events[:accepted]
 
     def poll_dsh_passive(self, now_monotonic: float, *, outbox=None) -> list[dict]:
         """Drive Track-A `session_projcache` polling on a 5s throttle without blocking the sender."""
@@ -248,19 +271,16 @@ class TelemetryLoop:
                     if self._dsh_passive_was_enabled:
                         self._dsh_passive_was_enabled = False
                         self._next_dsh_passive_at = None
-                        self._pending_passive_events.clear()
                         self.dsh_passive_poller.reset_baseline()
                     return []
                 if not self._dsh_passive_was_enabled:
                     self._dsh_passive_was_enabled = True
                     self._next_dsh_passive_at = None
-                    self._pending_passive_events.clear()
                     self.dsh_passive_poller.reset_baseline()
                 if self._pending_passive_events:
-                    try:
-                        self._flush_pending_passive(outbox=outbox)
-                    except Exception:
-                        pass
+                    self._flush_pending_passive(outbox=outbox)
+                    if self._pending_passive_events:
+                        return []  # Backpressure: retain at most one poll's output.
                 if self._next_dsh_passive_at is not None:
                     if self._next_dsh_passive_at - now_monotonic > self.dsh_passive_interval_s:
                         self._next_dsh_passive_at = now_monotonic + self.dsh_passive_interval_s
@@ -270,11 +290,9 @@ class TelemetryLoop:
                 now_ts = float(self.clock())
                 hook_sids = self._collect_active_dsh_hook_sessions(outbox=outbox)
                 events = self.dsh_passive_poller.poll(now=now_ts, active_hook_sessions=hook_sids)
-                if not events:
-                    return []
+                if not events or (outbox is None and not callable(self.on_passive_events)):
+                    return events
                 self._pending_passive_events.extend(events)
-                if len(self._pending_passive_events) > 256:
-                    del self._pending_passive_events[:-256]
                 try:
                     self._flush_pending_passive(outbox=outbox)
                 except Exception:
@@ -286,24 +304,36 @@ class TelemetryLoop:
     def heartbeat_payload(self, now_monotonic: float) -> dict:
         """Build a V1 HeartbeatPayload, refreshing local usage and optional low-frequency online quota."""
         has_online = self.online_quota.enabled and bool(self.online_quota.sources)
-        if self.usage_probe is None and not has_online:
+        if self.usage_probe is None and not has_online and not self._published_usage:
             return {"status": "alive"}
+        wall_time = self.clock()
+        now = datetime.fromtimestamp(wall_time).astimezone()
+        day = now.date()
+        rolled = self._usage_day is not None and self._usage_day != day
+        self._usage_day = day
+        if rolled and self._cached_usage is not None:
+            _, captured, start, end = resolve_local_day_bounds(now=wall_time)
+            entries = retained_local_sources(self._cached_usage, now, start, end)
+            self._cached_usage = {"captured_at": captured, "sources": list(entries.values())}
         if self.usage_probe is not None and (self._next_usage_at is None or now_monotonic >= self._next_usage_at):
             self._next_usage_at = now_monotonic + self.usage_interval
             try:
                 probed = self.usage_probe()
                 if isinstance(probed, dict):
                     self._cached_usage = deepcopy(probed)
-                elif probed is None:
-                    self._cached_usage = None
+                elif probed is None and not rolled:
+                    self._cached_usage = {"captured_at": format_utc(now), "sources": []} if self._custom_usage_probe else None
             except Exception:
                 pass  # Never let quota probing fail or delay heartbeat delivery.
         merged = (
             self.online_quota.enrich_usage_summary(self._cached_usage, now_monotonic)
             if has_online
-            else deepcopy(self._cached_usage)
+            else merge_local_and_online_usage(self._cached_usage, {}, now=now)
         )
+        if merged is None and (self._published_usage or self.usage_probe is not None and rolled):
+            merged = {"captured_at": format_utc(now), "sources": []}
         if merged is not None:
+            self._published_usage = True
             return {"status": "alive", "usage_summary": merged}
         return {"status": "alive"}
 

@@ -55,7 +55,7 @@ internal fun effectiveSnapshotCounts(snapshot: MonitorSnapshot): EffectiveSnapsh
     }.distinctBy { it.listKey() }
     return EffectiveSnapshotCounts(
         pending = maxOf(snapshot.summary.pendingAttentionCount, pendingItems.size),
-        failed = maxOf(snapshot.summary.failedCount, snapshot.runs.count { it.isUnreadFailed }),
+        failed = maxOf(snapshot.reportedUnreadFailureCount, snapshot.runs.count { it.isUnreadFailed }),
         running = maxOf(snapshot.summary.runningCount, snapshot.runs.count { it.workState == WorkState.RUNNING }),
         pendingItems = pendingItems,
     )
@@ -130,7 +130,9 @@ internal fun compactActivityChipWord(activity: ActivityKind?): String? = when (a
 }
 
 private fun focusLabel(snapshot: MonitorSnapshot, items: List<PendingItem>): String? {
-    val (pending, running, failed) = snapshot.summary
+    val pending = snapshot.summary.pendingAttentionCount
+    val running = snapshot.summary.runningCount
+    val failed = snapshot.reportedUnreadFailureCount
     if (snapshot.runs.count { it.workState == WorkState.RUNNING } != running ||
         snapshot.runs.count { it.isUnreadFailed } != failed
     ) return null

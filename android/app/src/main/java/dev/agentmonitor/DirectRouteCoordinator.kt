@@ -184,7 +184,7 @@ internal suspend fun raceRedeemPairingOffer(
     val actualProbe = probe ?: { target ->
         probeEndpointIdentity("pairing:${draft.deviceId}", draft.deviceId, draft.spkiFingerprint, target, probeTimeoutMillis)
     }
-    return when (val race = EndpointRacer.raceTargets(targets, graceWindowMs, actualProbe)) {
+    return when (val race = EndpointRacer.raceTargets(targets, graceWindowMs, probe = actualProbe)) {
         is EndpointRaceResult.Winner -> {
             val winnerTarget = race.matched.target
             val primaryRedeem = redeem(winnerTarget)
@@ -279,7 +279,7 @@ internal data class ResolvedDirectTransport(
     val endpoint: HttpUrl,
     val pinned: LanPinningClient,
     val serviceName: String?,
-    val routeKind: String,
+    val candidate: EndpointCandidate,
     val usedNsdGrant: Boolean,
     val network: android.net.Network? = null,
     val resolvedAddress: java.net.InetAddress? = null,
@@ -309,10 +309,36 @@ internal fun MonitorRuntime.recordDiscoveredLanService(profileId: String, servic
     }
 }
 
+internal suspend fun raceApprovedDirectTargets(
+    profile: ConnectionProfile,
+    hasLocalTransport: Boolean,
+    cooldowns: EndpointCooldowns,
+    rediscover: suspend (ConnectionProfile) -> LanService?,
+    probe: suspend (DirectProbeTarget) -> EndpointProbeOutcome,
+): EndpointRaceResult {
+    // A failed granted LAN stream must not delay its replacement behind another NSD lookup.
+    val freshTs = profile.buildDirectProbeTargets(requireNsdForLan = true)
+        .filterNot { cooldowns.isCooling(it.candidate) }
+    val fastFailures = if (hasLocalTransport && cooldowns.hasCoolingLan() && freshTs.isNotEmpty()) {
+        when (val fast = EndpointRacer.raceTargets(freshTs, probe = probe)) {
+            is EndpointRaceResult.Winner -> return fast
+            is EndpointRaceResult.AllFailed -> {
+                if (fast.isTerminalIdentityFailure) return fast
+                fast.outcomes.associateBy { it.candidate }
+            }
+        }
+    } else emptyMap()
+    val targets = approvedDirectTargets(profile, hasLocalTransport, rediscover)
+    return EndpointRacer.raceTargets(targets, cooldowns = cooldowns) { target ->
+        fastFailures[target.candidate] ?: probe(target)
+    }
+}
+
 internal suspend fun resolveDirectAttemptTransport(
     runtime: MonitorRuntime,
     profile: ConnectionProfile,
     hasLocalTransport: Boolean,
+    cooldowns: EndpointCooldowns,
     sdkInt: Int = Build.VERSION.SDK_INT,
 ): ResolvedDirectTransport {
     val deviceId = requireNotNull(profile.deviceId) { "Missing LAN deviceId" }
@@ -342,7 +368,7 @@ internal suspend fun resolveDirectAttemptTransport(
             endpoint = matched.endpoint,
             pinned = pinned,
             serviceName = target.serviceName,
-            routeKind = matched.candidate.kind,
+            candidate = matched.candidate,
             usedNsdGrant = sdkInt >= 37 && target.serviceName != null && matched.candidate.isLan,
             network = target.network,
             resolvedAddress = target.address,
@@ -350,29 +376,11 @@ internal suspend fun resolveDirectAttemptTransport(
     }
 
     runtime.directRoutes.consumePreferredUpgrade(profile.profileId)?.let { preselected ->
-        return buildResolved(preselected)
+        if (!cooldowns.isCooling(preselected.candidate)) return buildResolved(preselected)
     }
 
     if (sdkInt >= 37) {
-        var discovered: LanService? = null
-        var pendingAuthFailure: LanAuthorizationRequired? = null
-        if (hasLocalTransport) {
-            if (!profile.serviceName.isNullOrBlank()) {
-                try {
-                    discovered = runtime.lanDiscovery.rediscover(profile)
-                } catch (auth: LanAuthorizationRequired) {
-                    pendingAuthFailure = auth
-                }
-            } else if (!profile.hasTailscaleCandidate) {
-                pendingAuthFailure = LanAuthorizationRequired()
-            }
-        }
-        if (pendingAuthFailure != null && !profile.hasTailscaleCandidate) {
-            runtime.directRoutes.clearForProfile(profile.profileId)
-            throw pendingAuthFailure
-        }
-        val targets = profile.buildDirectProbeTargets(discovered = discovered, requireNsdForLan = true)
-        val race = EndpointRacer.raceTargets(targets) { target ->
+        val race = raceApprovedDirectTargets(profile, hasLocalTransport, cooldowns, { runtime.lanDiscovery.rediscover(it) }) { target ->
             probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
         }
         return when (race) {
@@ -384,15 +392,14 @@ internal suspend fun resolveDirectAttemptTransport(
             }
             is EndpointRaceResult.AllFailed -> {
                 runtime.directRoutes.clearForProfile(profile.profileId)
-                if (race.isTerminalIdentityFailure) throw LanIdentityException()
-                if (pendingAuthFailure != null && !profile.hasTailscaleCandidate) throw pendingAuthFailure
+                if (race.isTerminalIdentityFailure) throw IOException(LanIdentityException())
                 throw IOException("Approved direct desktop endpoints are not reachable")
             }
         }
     }
 
     val staticTargets = profile.buildDirectProbeTargets(discovered = null, requireNsdForLan = false)
-    val initialRace = EndpointRacer.raceTargets(staticTargets) { target ->
+    val initialRace = EndpointRacer.raceTargets(staticTargets, cooldowns = cooldowns) { target ->
         probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
     }
     if (initialRace is EndpointRaceResult.Winner) {
@@ -403,7 +410,7 @@ internal suspend fun resolveDirectAttemptTransport(
     }
 
     if (hasLocalTransport) {
-        val discovered = runCatching { runtime.lanDiscovery.rediscover(profile) }.getOrNull()
+        val discovered = runtime.lanDiscovery.rediscoverOptional(profile)
         if (discovered != null) {
             val mdnsTarget = DirectProbeTarget(
                 candidate = EndpointCandidate(EndpointCandidate.KIND_LAN, discovered.endpoint.host, discovered.endpoint.port),
@@ -421,36 +428,41 @@ internal suspend fun resolveDirectAttemptTransport(
 
     runtime.directRoutes.clearForProfile(profile.profileId)
     val failed = initialRace as EndpointRaceResult.AllFailed
-    if (failed.isTerminalIdentityFailure) throw LanIdentityException()
+    if (failed.isTerminalIdentityFailure) throw IOException(LanIdentityException())
     if (failed.classification == EndpointFailureClassification.PRIVATE_ADDRESS_MISMATCH) {
         runtime.record("私网地址响应非目标电脑证书，且备用通道暂不可达，按离线重试处理")
     }
     throw IOException("All direct endpoint candidates are unreachable")
 }
 
-internal suspend fun probeLanUpgradeForProfile(
-    runtime: MonitorRuntime,
+// Verify the other route before tearing down a working stream. On API 37 the
+// resolved, approved NSD target is the only LAN address eligible for this probe.
+internal suspend fun probeDirectAlternate(
     profile: ConnectionProfile,
-    sdkInt: Int = Build.VERSION.SDK_INT,
+    selected: EndpointCandidate,
+    hasLocalTransport: Boolean,
+    cooldowns: EndpointCooldowns,
+    sdkInt: Int,
+    rediscover: suspend (ConnectionProfile) -> LanService?,
+    probe: suspend (DirectProbeTarget) -> EndpointProbeOutcome,
 ): EndpointProbeOutcome.Matched? {
-    val deviceId = profile.deviceId ?: return null
-    val fingerprint = profile.spkiFingerprint ?: return null
+    if (selected.isLan) {
+        val ready = profile.buildDirectProbeTargets(requireNsdForLan = true)
+            .filter { it.candidate.isTailscale && !cooldowns.isCooling(it.candidate) }
+        return (EndpointRacer.raceTargets(ready, probe = probe) as? EndpointRaceResult.Winner)?.matched
+    }
+    if (!selected.isTailscale || !hasLocalTransport || !profile.hasLanCandidate) return null
     if (sdkInt >= 37) {
-        if (profile.serviceName.isNullOrBlank()) return null
-        val discovered = runCatching { runtime.lanDiscovery.rediscover(profile) }.getOrNull() ?: return null
-        val targets = profile.lanOnlyProbeTargets(discovered = discovered, requireNsdForLan = true)
-        return EndpointRacer.probeLanUpgrade(targets) { target ->
-            probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
-        }
+        val targets = approvedDirectTargets(profile, true, rediscover)
+        return EndpointRacer.probeLanUpgrade(targets, cooldowns, probe)
     }
-    val staticLanTargets = profile.lanOnlyProbeTargets(discovered = null, requireNsdForLan = false)
-    val staticMatched = EndpointRacer.probeLanUpgrade(staticLanTargets) { target ->
-        probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
-    }
-    if (staticMatched != null) return staticMatched
-    val discovered = runCatching { runtime.lanDiscovery.rediscover(profile) }.getOrNull() ?: return null
-    val mdnsTargets = profile.lanOnlyProbeTargets(discovered = discovered, requireNsdForLan = true)
-    return EndpointRacer.probeLanUpgrade(mdnsTargets) { target ->
-        probeEndpointIdentity(profile.profileId, deviceId, fingerprint, target)
-    }
+    val static = profile.lanOnlyProbeTargets()
+    EndpointRacer.probeLanUpgrade(static, cooldowns, probe)?.let { return it }
+    val service = try {
+        rediscover(profile)
+    } catch (_: IOException) {
+        null
+    } ?: return null
+    val discovered = profile.lanOnlyProbeTargets(service, requireNsdForLan = true)
+    return EndpointRacer.probeLanUpgrade(discovered, cooldowns, probe)
 }

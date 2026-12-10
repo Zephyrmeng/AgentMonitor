@@ -224,7 +224,7 @@ class UiV2ModelTest {
         val f = run("failed", WorkState.FAILED)
         val approval = pending(a, -20, WorkState.APPROVAL_REQUESTED)
         val reply = pending(r, -40, WorkState.AWAITING_REPLY)
-        assertEquals("无待处理与失败", buildAttentionQueue(null).accessibilitySummary())
+        assertEquals("无待处理项或未读失败", buildAttentionQueue(null).accessibilitySummary())
         assertEquals("2 项待处理", queue(listOf(a, r), approval, reply).accessibilitySummary())
         assertEquals("1 项失败", queue(listOf(f)).accessibilitySummary())
         assertEquals("1 项待处理，1 项失败，共 2 项", queue(listOf(a, f), approval).accessibilitySummary())

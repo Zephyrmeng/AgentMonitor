@@ -83,7 +83,11 @@ class SecretStore:
         return can_persist_in_keychain()
 
     def storage_kind(self) -> str:
-        return "keychain" if self._can_persist_in_keychain() else "protected_file"
+        return "keychain" if self._can_persist_in_keychain() else self._file_storage_kind()
+
+    @staticmethod
+    def _file_storage_kind():
+        return "dpapi_file" if os.name == "nt" else "protected_file"
 
     def _read(self, fd, filename, *, decode=True):
         if os.name == "nt":
@@ -111,18 +115,29 @@ class SecretStore:
             os.unlink(filename, dir_fd=fd)
             os.fsync(fd)
 
-    def load(self, name):
+    def load_with_storage_kind(self, name):
         filename = self._name(name)
         with _private_directory(self.directory) as fd, RoutingLock(self.directory / "credentials.lock"):
             try:
-                return self._read(fd, filename).decode("utf-8")
+                return self._read(fd, filename).decode("utf-8"), self._file_storage_kind()
             except FileNotFoundError:
                 if self._keychain:
                     try:
                         self._read(fd, "deleted-" + filename, decode=False)
                     except FileNotFoundError:
-                        return self._keychain_call("get_password", name)[1]
-                return None
+                        available, value = self._keychain_call("get_password", name)
+                        if not available:
+                            return None, "unavailable"
+                        if value is not None:
+                            return value, "keychain"
+                return None, "none"
+
+    def load(self, name):
+        return self.load_with_storage_kind(name)[0]
+
+    def secret_storage_kind(self, name) -> str:
+        """Identify the effective entry under the same lock and precedence as load()."""
+        return self.load_with_storage_kind(name)[1]
 
     def store(self, name, value):
         filename = self._name(name)

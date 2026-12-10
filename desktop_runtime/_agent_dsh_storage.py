@@ -24,6 +24,7 @@ from ._agent_hooks_dsh import (
     DSH_HOOKS_FILENAME,
     DSH_MATCHERS,
     DSH_PATCH_FILENAME,
+    DSH_PATCH_DUPLICATED_DETAIL, DSH_PATCH_EDITED_DETAIL, DSH_PATCH_UNOWNED_DETAIL,
     DshHookError,
     has_dsh_hook_bridge,
     inspect_dsh_cordis_patch,
@@ -45,6 +46,67 @@ DSH_PATCH_PLAN: dict = {
 
 def digest_bytes(data: bytes | None) -> str | None:
     return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def managed_profiles(record: object) -> dict[Path, dict]:
+    patches = record.get("managed_patches") if isinstance(record, dict) else None
+    return {
+        Path(item["patch_path"]).resolve(): item for item in patches
+        if isinstance(item, dict) and isinstance(item.get("patch_path"), str)
+    } if isinstance(patches, list) else {}
+
+
+def remove_owned_dsh_hooks(hooks_path: Path, expected_groups: dict) -> None:
+    """Remove a shared file only when its entire document matches owned groups."""
+    from ._agent_hooks import read_raw_file
+
+    if not expected_groups:
+        return
+    raw = read_raw_file(hooks_path)
+    if raw is None:
+        return
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return
+    if doc == {"hooks": {event: [group] for event, group in expected_groups.items()}}:
+        timestamped_backup(hooks_path)
+        hooks_path.unlink(missing_ok=True)
+
+
+def preflight_profile_patch(patch_path: Path, hooks_path: Path, *, owned: bool) -> None:
+    from ._agent_hooks import read_raw_file
+
+    state, _ = inspect_dsh_cordis_patch(read_raw_file(patch_path), hooks_path)
+    if state == "duplicated":
+        raise DshHookError(DSH_PATCH_DUPLICATED_DETAIL)
+    if state == "tampered":
+        raise DshHookError(DSH_PATCH_EDITED_DETAIL if owned else DSH_PATCH_UNOWNED_DETAIL)
+    if state == "exact" and not owned:
+        raise DshHookError(DSH_PATCH_UNOWNED_DETAIL)
+
+
+def preflight_observer_patch(patch_path, plugin_dir, route_path, *, managed=False, adopt_exact=False):
+    from ._agent_hooks import read_raw_file
+
+    state, _ = inspect_dsh_observer_cordis_patch(read_raw_file(patch_path), plugin_dir, route_path)
+    if state == "duplicated":
+        raise DshHookError(DSH_PATCH_DUPLICATED_DETAIL)
+    if state == "tampered":
+        raise DshHookError(DSH_PATCH_EDITED_DETAIL if managed else DSH_PATCH_UNOWNED_DETAIL)
+    if state == "exact" and not (managed or adopt_exact):
+        raise DshHookError(DSH_PATCH_UNOWNED_DETAIL)
+
+
+def legacy_profile_patches(dsh_home):
+    from ._agent_hooks import plain_file
+
+    profiles_dir = dsh_home / "profiles"
+    if profiles_dir.is_dir() and not profiles_dir.is_symlink():
+        for profile in profiles_dir.iterdir():
+            patch = profile / DSH_PATCH_FILENAME
+            if profile.is_dir() and not profile.is_symlink() and plain_file(patch):
+                yield patch
 
 
 def remove_profile_patch_entry(
@@ -110,44 +172,32 @@ def cleanup_all_dsh_hook_artifacts(
     dsh_home: Path, root_patch: Path, hooks_path: Path, record: dict | None, *,
     allow_tampered: bool = False, data_dir: Path | None = None,
 ) -> None:
-    from ._agent_hooks import plain_file
-
-    clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=record, allow_tampered=allow_tampered)
-    recorded_meta: dict[Path, tuple[bool, bool]] = {}
-    if isinstance(record, dict) and isinstance(record.get("managed_patches"), list):
-        for item in record["managed_patches"]:
-            if isinstance(item, dict) and isinstance(item.get("patch_path"), str):
-                recorded_meta[Path(item["patch_path"]).resolve()] = (
-                    bool(item.get("patch_existed_before", True)),
-                    bool(item.get("patch_empty_seq", False)),
-                )
-    targets = set(recorded_meta.keys())
-    profiles_dir = dsh_home / "profiles"
-    if allow_tampered and profiles_dir.is_dir():
-        for prof in profiles_dir.iterdir():
-            cand = (prof / DSH_PATCH_FILENAME).resolve()
-            if prof.is_dir() and plain_file(cand):
-                targets.add(cand)
-    obs_plugin = Path(record["plugin_dir"]) if isinstance(record, dict) and isinstance(record.get("plugin_dir"), str) else (
-        (Path(data_dir) / "managed-plugins/dsh-observer") if data_dir is not None else None
-    )
-    obs_route = Path(record["route_path"]) if isinstance(record, dict) and isinstance(record.get("route_path"), str) else (
-        route_config_path(data_dir) if data_dir is not None else None
-    )
-    for prof_patch in sorted(targets, key=str):
-        existed, empty_seq = recorded_meta.get(prof_patch, (True, False))
-        remove_profile_patch_entry(
-            prof_patch, hooks_path, existed_before=existed, empty_seq=empty_seq, allow_tampered=allow_tampered,
-        )
-        if obs_plugin is not None and obs_route is not None:
+    mode = record.get("mode") if record is not None else None
+    observer = mode == "dsh_observer"
+    if mode == "passive_projcache":
+        return
+    if not observer:
+        clean_legacy_root_cordis_patch(root_patch, hooks_path, legacy_record=record, allow_tampered=allow_tampered)
+    metadata = managed_profiles(record)
+    targets = {key: Path(item["patch_path"]) for key, item in metadata.items()}
+    if allow_tampered:
+        targets.update((patch.resolve(), patch) for patch in legacy_profile_patches(dsh_home))
+    for key, prof_patch in sorted(targets.items(), key=lambda entry: str(entry[0])):
+        if prof_patch.parent.is_symlink() or prof_patch.parent.parent.is_symlink():
+            continue
+        item = metadata.get(key, {})
+        existed, empty_seq = item.get("patch_existed_before", True), item.get("patch_empty_seq", False)
+        if observer:
             remove_observer_patch_entry(
-                prof_patch, obs_plugin, obs_route, existed_before=existed,
+                prof_patch, Path(record["plugin_dir"]), Path(record["route_path"]), existed_before=existed,
                 empty_seq=empty_seq, allow_tampered=allow_tampered, data_dir=data_dir,
             )
-    if plain_file(hooks_path):
-        if isinstance(record, dict) and record.get("hooks_existed_before"):
-            timestamped_backup(hooks_path)
-        hooks_path.unlink(missing_ok=True)
+        else:
+            remove_profile_patch_entry(
+                prof_patch, hooks_path, existed_before=existed, empty_seq=empty_seq, allow_tampered=allow_tampered,
+            )
+    if record is not None and mode in (None, "profile_hooks"):
+        remove_owned_dsh_hooks(hooks_path, {ev: slot["group"] for ev, slot in record["slots"].items()})
 
 
 def commit_observer_profiles(
@@ -160,17 +210,13 @@ def commit_observer_profiles(
 
     plugin_dir = stage_dsh_observer_plugin(mgr.data_dir)
     r_path = route_config_path(mgr.data_dir)
-    prev_map: dict[str, dict] = {}
-    if isinstance(prev_record, dict) and isinstance(prev_record.get("managed_patches"), list):
-        for it in prev_record["managed_patches"]:
-            if isinstance(it, dict) and isinstance(it.get("profile"), str):
-                prev_map[it["profile"]] = it
-        if prev_record.get("mode") == "profile_hooks":
-            cleanup_all_dsh_hook_artifacts(
-                root_patch.parent, root_patch, hooks_path, prev_record,
-                allow_tampered=allow_tampered, data_dir=mgr.data_dir,
-            )
-            prev_map.clear()
+    prev_map = managed_profiles(prev_record)
+    if prev_record is not None and prev_record.get("mode") == "profile_hooks":
+        cleanup_all_dsh_hook_artifacts(
+            root_patch.parent, root_patch, hooks_path, prev_record,
+            allow_tampered=allow_tampered, data_dir=mgr.data_dir,
+        )
+        prev_map.clear()
 
     active_paths = {p.resolve() for _, p in target_profiles}
     for old_item in prev_map.values():
@@ -187,7 +233,7 @@ def commit_observer_profiles(
     for prof_name, prof_patch in target_profiles:
         prof_patch.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         raw = read_raw_file(prof_patch)
-        old_meta = prev_map.get(prof_name)
+        old_meta = prev_map.get(prof_patch.resolve())
         was_empty = bool(old_meta.get("patch_empty_seq")) if old_meta else is_empty_cordis_seq(raw)
         existed = bool(old_meta.get("patch_existed_before")) if old_meta else (raw is not None)
         new_patch, p_changed = rewrite_dsh_observer_cordis_patch(
@@ -229,15 +275,16 @@ def commit_profile_hooks(
 ) -> dict:
     from ._agent_hooks import plain_file, read_raw_file
 
-    prev_map: dict[str, dict] = {}
-    if isinstance(prev_record, dict) and isinstance(prev_record.get("managed_patches"), list):
-        for it in prev_record["managed_patches"]:
-            if isinstance(it, dict) and isinstance(it.get("profile"), str):
-                prev_map[it["profile"]] = it
-
-    active_names = {name for name, _ in target_profiles}
-    for old_name, old_item in prev_map.items():
-        if old_name not in active_names and isinstance(old_item.get("patch_path"), str):
+    prev_map = managed_profiles(prev_record)
+    if prev_record is not None and prev_record.get("mode") == "dsh_observer":
+        cleanup_all_dsh_hook_artifacts(
+            root_patch.parent, root_patch, hooks_path, prev_record,
+            allow_tampered=allow_tampered, data_dir=mgr.data_dir,
+        )
+        prev_map.clear()
+    active_paths = {path.resolve() for _, path in target_profiles}
+    for old_path, old_item in prev_map.items():
+        if old_path not in active_paths:
             remove_profile_patch_entry(
                 Path(old_item["patch_path"]), hooks_path,
                 existed_before=bool(old_item.get("patch_existed_before", True)),
@@ -257,7 +304,7 @@ def commit_profile_hooks(
     for prof_name, prof_patch in target_profiles:
         prof_patch.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         raw = read_raw_file(prof_patch)
-        old_meta = prev_map.get(prof_name)
+        old_meta = prev_map.get(prof_patch.resolve())
         was_empty = bool(old_meta.get("patch_empty_seq")) if old_meta else is_empty_cordis_seq(raw)
         existed = bool(old_meta.get("patch_existed_before")) if old_meta else (raw is not None)
         new_patch, p_changed = rewrite_dsh_cordis_patch(

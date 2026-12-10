@@ -95,4 +95,6 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-blur:0.9.5-rc04")
     implementation("top.yukonga.miuix.kmp:miuix-material:0.9.5-rc04")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
+    testImplementation("org.mockito:mockito-core:5.14.2")
 }

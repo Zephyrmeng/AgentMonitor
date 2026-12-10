@@ -198,7 +198,7 @@ class Relay:
             last_change = 0
             with self._recover_on_failure():
                 for event, cursor in zip(events, positions, strict=True):
-                    result = self.reducer.apply_event(event)
+                    result = self.reducer.apply_event(event, received_at=received_at)
                     if result.cursor_seq != cursor:
                         raise RuntimeError("Durable and reduced cursors diverged")
                     results.append(result)

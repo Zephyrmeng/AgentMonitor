@@ -43,7 +43,7 @@ internal fun RunDetailRoute(
     runtime: MonitorRuntime,
     visit: DetailVisit,
     sample: SampleBundle?,
-    received: ReceivedSnapshot?,
+    snapshot: MonitorSnapshot?,
     transport: TransportState,
     contentPadding: PaddingValues,
     onToggleTech: () -> Unit,
@@ -59,7 +59,7 @@ internal fun RunDetailRoute(
         if (sample == null) controlState.visibleActions(isDirectLan).filter { it.runId == visit.id } else emptyList()
     }
     RunDetailScreen(
-        runId = visit.id, snapshot = received?.snapshot, transport = transport, timeline = timeline,
+        runId = visit.id, snapshot = snapshot, transport = transport, timeline = timeline,
         contentPadding = contentPadding, sample = sample?.scenario, requestKey = visit.requestKey,
         techExpanded = visit.techExpanded, onToggleTech = onToggleTech, onSelect = onSelect, onBack = onBack,
         pendingControlActions = matchedActions, controlState = controlState, isDirectLan = isDirectLan,

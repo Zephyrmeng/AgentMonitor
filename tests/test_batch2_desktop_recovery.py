@@ -1,0 +1,192 @@
+"""Batch 2 regressions across DesktopCore restarts and delivery boundaries."""
+import asyncio
+import json
+from uuid import uuid4
+
+import pytest
+
+from collector.outbox import Outbox
+from collector.redactor import Redactor
+from desktop_runtime._hook_ipc_fallback import _dump_hook_sessions, ingest_raw_hook_record, ingest_sandbox_hook_payload
+from desktop_runtime._status_board import build_board_summary
+from desktop_runtime.profiles import Profile
+from shared.protocol import Reducer
+from test_desktop_core_ipc import _core, _running, _until
+from test_status_board_dismiss import _event
+
+
+def _route(core):
+    state = core.controller.state
+    return {"profile_id": state.active_profile_id, "launch_id": state.launch_id, "generation": state.generation}
+
+
+def test_sandbox_route_requires_all_fields_after_restart_at_same_generation(tmp_path):
+    async def exercise():
+        core = _core(tmp_path)
+        async with _running(core):
+            await core.monitor_start()
+            previous = {**_route(core), "events": []}
+        core = _core(tmp_path)
+        async with _running(core) as (ipc, _):
+            await core.monitor_start()
+            current = {**_route(core), "events": []}
+            assert current["generation"] == previous["generation"]
+            assert current["profile_id"] == previous["profile_id"] and current["launch_id"] != previous["launch_id"]
+            for key in ("launch_id", "generation", "profile_id"):
+                assert (await ipc.post("hooks/ingest", json={k: v for k, v in previous.items() if k != key})).status_code == 400
+            assert (await ipc.post("hooks/ingest", json=previous)).status_code == 409
+            assert (await ipc.post("hooks/ingest", json=current)).status_code == 200
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("first_source", ["passive", "hook"])
+def test_sandbox_snapshot_import_uses_authoritative_ownership_for_event_and_session(tmp_path, first_source):
+
+    async def exercise():
+        core = _core(tmp_path)
+        async with _running(core):
+            await core.monitor_start()
+            host = core.controller._sender.sender.outbox
+            ident = Redactor().independent("deepseek_harness", "same-session", None)
+            with Outbox(":memory:") as sandbox:
+                # Sandbox creates a terminal with a newly mapped project. The passive
+                # observation commits on the host after preparation and before import.
+                mapped = {**ident, "project_id": "new-project", "worktree_id": "new-tree",
+                          "task_id_confirmed": True, "task_id": "new-task", "task_title": "New mapped task"}
+                end = sandbox.observe_hook(mapped, "turn.failed", turn="t")
+                sessions = list(_dump_hook_sessions(sandbox).values())
+                assert end["payload"]["task_title"] == "New mapped task"
+                if first_source == "passive":
+                    with Outbox(":memory:") as passive:
+                        start = passive.observe_hook(ident, "turn.started", turn="t")
+                    assert host.enqueue_passive(start)
+                else:
+                    start = host.observe_hook(ident, "turn.started", turn="t")
+                prior_session = host.frozen_identity(ident["run_id"])
+                reducer = Reducer()
+                assert reducer.apply_event(start).applied
+                host.acknowledge(start["event_id"])
+
+                submission = {**_route(core), "events": [end], "hook_sessions": sessions}
+                conflict = {**end, "event_type": "run.completed"}
+                with pytest.raises(ValueError, match="Conflicting event ID"):
+                    ingest_sandbox_hook_payload(core, {**submission, "events": [end, conflict]})
+                assert host.db.execute("SELECT 1 FROM queue WHERE id=?", (end["event_id"],)).fetchone() is None
+                assert host.frozen_identity(ident["run_id"]) == prior_session
+
+                assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+                raw, = host.db.execute("SELECT body FROM queue WHERE id=?", (end["event_id"],)).fetchone()
+                accepted = json.loads(raw)
+                assert "task_title" not in accepted["payload"]
+                assert reducer.apply_event(accepted).applied
+                run, = reducer.build_snapshot(end["observed_at"])["runs"]
+                assert (run["work_state"], run["project_id"]) == ("failed", "project-unmapped")
+                session = host.frozen_identity(ident["run_id"])
+                for key in ("source", "run_id", "project_id", "worktree_id", "session_id"):
+                    assert accepted["payload"][key] == session[key] == ident[key]
+    asyncio.run(exercise())
+
+
+def test_stopped_lan_after_core_restart_combines_history_with_partial_mirror(tmp_path):
+    async def exercise():
+        core = _core(tmp_path)
+        stamp = "2026-12-01T12:00:00Z"
+        wait = _event(1, "historical", stamp, event_type="approval.requested", request_id="open")
+        async with _running(core):
+            await core.monitor_start()
+            await core._ingest_local([wait])
+        core = _core(tmp_path)
+        async with _running(core):
+            await core.monitor_start()
+            heartbeat = {**_event(2, "unused", stamp), "event_type": "collector.heartbeat", "payload": {"status": "alive"}}
+            await core._ingest_local([heartbeat])
+            mirror = core._board_mirror
+            await core.lan.app.state.relay.snapshot()
+            assert build_board_summary(core, mirror)["pending_count"] == 1
+            await core.monitor_stop()
+            stopped = build_board_summary(core, mirror)
+            assert stopped["pending_count"] == 1 and stopped["attention_items"][0]["request_id"] == "open"
+            # A late local resolution still supersedes the durable open wait.
+            mirror.observe_batch([_event(3, "historical", stamp, event_type="approval.resolved", request_id="open")])
+            assert build_board_summary(core, mirror)["pending_count"] == 0
+    asyncio.run(exercise())
+
+
+def test_remote_passive_raw_and_sandbox_use_only_confirmed_wire_source(tmp_path):
+    async def exercise():
+        core = _core(tmp_path)
+        received = []
+        def legacy(body):
+            if any(ev["payload"].get("source") == "deepseek_harness" for ev in body["events"]):
+                return 422
+            received.extend(body["events"])
+            return 204
+
+        core.remote_transport = lambda endpoint, bearer: legacy
+        async with _running(core):
+            pid = str(uuid4())
+            core.secret_store.store("test-remote", "test-token")
+            core.store.save(Profile(pid, "remote", endpoint="https://example.test", cred_ref="test-remote"))
+            await core.switch_profile(pid)
+            await core.monitor_start()
+            sender = core.controller._sender.sender
+            # Let the background worker finish its already-reserved startup heartbeat.
+            async def head():
+                return sender.outbox.peek()
+            await _until(head, lambda event: event is None)
+            core.controller.apply_quota_settings(core.controller.quota_settings)
+            sender.next_heartbeat = float("inf")
+            ident = Redactor().independent("deepseek_harness", "remote-dsh", None)
+            with Outbox(":memory:") as sandbox:
+                passive = sandbox.observe_hook(ident, "run.started", turn="t")
+                assert sender.telemetry.on_passive_events([passive]) == 1
+                assert not (core._board_mirror.resolve_snapshot(core) or {}).get("runs")
+                assert sender.tick()
+                first, = core._board_mirror.resolve_snapshot(core)["runs"]
+                assert (first["source"], first["work_state"]) == ("codex_cli", "running")
+                raw = {"source": "deepseek_harness", "record": {
+                    "hook_event_name": "SessionStart", "session_id": "raw-session", "cwd": str(core.home)}}
+                assert ingest_raw_hook_record(core, raw)["accepted"] >= 1
+                end = sandbox.observe_hook(ident, "turn.failed", turn="t")
+                assert ingest_sandbox_hook_payload(core, {**_route(core), "events": [end],
+                    "hook_sessions": list(_dump_hook_sessions(sandbox).values())})["accepted"] == 1
+                snap = core._board_mirror.resolve_snapshot(core)
+                assert snap["runs"] == [first]
+                while sender.outbox.peek():
+                    assert sender.tick()
+                runs = core._board_mirror.resolve_snapshot(core)["runs"]
+                assert len(runs) == 2 and {r["source"] for r in runs} == {"codex_cli"}
+                assert next(r for r in runs if r["run_id"] == ident["run_id"])["work_state"] == "failed"
+                assert [e["event_id"] for e in received if e["payload"].get("run_id") == ident["run_id"]] == [
+                    passive["event_id"], end["event_id"]]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("new_turn_closed", [False, True])
+def test_late_sandbox_terminal_keeps_authoritative_new_turn(tmp_path, new_turn_closed):
+    from desktop_runtime._hook_ipc_fallback import _preload_readonly_hook_sessions
+    from collector.outbox import profile_outbox_path
+
+    async def exercise():
+        core = _core(tmp_path)
+        async with _running(core):
+            await core.monitor_start()
+            state = core.controller.state
+            host = core.controller._sender.sender.outbox
+            ident = Redactor().independent("deepseek_harness", "session", None)
+            run = ident["run_id"]
+            host.observe_hook(ident, "turn.started", turn="A")
+            with Outbox(":memory:") as sandbox:
+                _preload_readonly_hook_sessions(profile_outbox_path(state.profiles_root, state.active_profile_id), sandbox)
+                end = sandbox.observe_hook(ident, "turn.ended")
+                submission = {**_route(core), "events": [end], "hook_sessions": list(_dump_hook_sessions(sandbox).values())}
+            host.observe_hook(ident, "turn.started", turn="B")
+            if new_turn_closed:
+                host.observe_hook(ident, "turn.failed", turn="B")
+            before = _dump_hook_sessions(host)[run]
+            assert before["turn"] == "B" and before["closed"] is new_turn_closed
+            assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+            body, = host.db.execute("SELECT body FROM queue WHERE id=?", (end["event_id"],)).fetchone()
+            assert json.loads(body)["payload"]["turn_id"] == "A"
+            assert _dump_hook_sessions(host)[run] == before
+    asyncio.run(exercise())

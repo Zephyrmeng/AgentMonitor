@@ -5,6 +5,7 @@ import inspect
 import os
 import re
 
+from collector._hook_waits import observe_with_waits
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.local_titles_extra import WorkBuddyLocalMetadata
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
@@ -18,6 +19,10 @@ _HOOK_EVENT_MAP = {
     "PostToolUse": "tool.finished",
     "PostToolUseFailure": "tool.failed",
     "PermissionRequest": "approval.requested",
+    "ApprovalResolved": "approval.resolved",
+    "PermissionResolved": "approval.resolved",
+    "Elicitation": "reply.requested",
+    "ElicitationResult": "reply.received",
     "Stop": "turn.ended",
     "StopFailure": "stop_failure",
     "SubagentStart": "run.started",
@@ -248,41 +253,18 @@ def observe(
             kind = "tool.failed"
 
     extra = {"raw_session_id": session} if _supports_raw_session_id(queue) else {}
-    raw_req = record.get("request_id") or record.get("tool_use_id") or record.get("call_id")
-
-    # Resolve open PermissionRequest approval wait when execution resumes or tool completes.
-    is_progress = (
-        name in ("PostToolUse", "PostToolUseFailure")
-        or (name == "PreToolUse" and kind == "tool.started" and isinstance(tool_name, str) and bool(tool_name.strip()))
-    )
-    if is_progress and _pending_hook_state(queue, identity["run_id"], turn_alias) == "approval_requested":
-        resolve_req = (
-            alias("request", raw_req)
-            if name in ("PostToolUse", "PostToolUseFailure") and isinstance(raw_req, str) and raw_req
-            else None
-        )
-        queue.observe_hook(dict(identity), "approval.resolved", turn=turn_alias, request=resolve_req, **extra)
-
-    request = None
-    if kind in ("approval.requested", "reply.requested"):
-        request = raw_req
-
-    if name in ("PostToolUse", "PostToolUseFailure") and is_ask:
-        wait_req_alias = alias("request", raw_req) if isinstance(raw_req, str) and raw_req else None
-        if name == "PostToolUse" and error is None:
+    tool_finished = name in ("PostToolUse", "PostToolUseFailure")
+    tool_started = name == "PreToolUse" and kind == "tool.started" and isinstance(tool_name, str) and bool(tool_name.strip())
+    settle = ["approval.resolved"] if tool_finished or tool_started else []
+    if tool_finished and is_ask:
+        if error is None:
             kind = "reply.received"
-            request = raw_req
         else:
-            queue.observe_hook(dict(identity), "reply.received", turn=turn_alias, request=wait_req_alias, **extra)
+            settle.append("reply.received")
 
     _apply_activity(identity, record, name, kind, activity_classifier)
-    request_alias = alias("request", request) if isinstance(request, str) and request else None
-    return queue.observe_hook(
-        identity,
-        kind,
-        turn=turn_alias,
-        request=request_alias,
-        error=error,
-        new_turn=name == "UserPromptSubmit",
-        **extra,
+    return observe_with_waits(
+        queue, identity, kind, record, turn=turn_alias, error=error,
+        settle=tuple(settle), unkeyed_progress=tool_finished or tool_started,
+        new_turn=name == "UserPromptSubmit", **extra,
     )

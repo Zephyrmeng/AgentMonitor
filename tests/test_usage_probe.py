@@ -13,6 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from collector import usage_probe
 from collector.usage_probe import probe_codex_usage
+from shared.protocol import validate_event
 
 UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$")
 EXPECTED_SOURCE_KEYS = {
@@ -240,13 +241,7 @@ def test_probe_codex_usage_honors_tail_bytes_limit(tmp_path):
 
     # tail_bytes=1024 only sees tail_e1 and tail_e2 (head_event is outside the tail window).
     res = probe_codex_usage(codex_dir=tmp_path, now="2026-12-05T15:00:00Z", tail_bytes=1024)
-    assert res is not None
-    src = res["sources"][0]
-    # Truncated first record uses last_token_usage (500/100/100/600) + delta of second (300/100/50/350).
-    assert src["today_input_tokens"] == 800
-    assert src["today_cached_input_tokens"] == 200
-    assert src["today_output_tokens"] == 150
-    assert src["today_total_tokens"] == 950
+    assert res is None  # No bounded evidence of a complete daily total.
 
 
 def test_probe_codex_usage_respects_time_budget(tmp_path, monkeypatch):
@@ -272,8 +267,7 @@ def test_probe_codex_usage_respects_time_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(usage_probe, "_read_tail_lines", slow_read)
     res = probe_codex_usage(codex_dir=tmp_path, now="2026-12-05T15:00:00Z", time_budget=0.15)
     assert reads == 2
-    assert res is not None
-    assert res["sources"][0]["today_total_tokens"] == 220
+    assert res is None  # Two of five files cannot establish a daily total.
 
 
 def test_probe_codex_usage_last_only_and_invalid_percentages(tmp_path):
@@ -343,7 +337,7 @@ def test_resolve_codex_home_and_sqlite_home_env_and_config(tmp_path, monkeypatch
     assert usage_probe.resolve_codex_dir() is None
 
 
-def test_probe_codex_usage_zeros_expired_windows_and_extracts_credits_and_plan(tmp_path):
+def test_probe_codex_usage_retains_expired_windows_and_extracts_credits_and_plan(tmp_path):
     sdir = tmp_path / "sessions"
     sdir.mkdir()
     f = sdir / "rollout-expired-5h.jsonl"
@@ -367,8 +361,8 @@ def test_probe_codex_usage_zeros_expired_windows_and_extracts_credits_and_plan(t
     assert res is not None
     src = res["sources"][0]
     assert src["source"] == "codex_cli"
-    assert src["window_5h_used_pct"] == 0.0
-    assert src["window_5h_reset_at"] is None
+    assert src["window_5h_used_pct"] == 92
+    assert src["window_5h_reset_at"] == "2026-12-07T04:00:00Z"
     assert src["window_7d_used_pct"] == 38.5
     assert src["window_7d_reset_at"] == "2026-12-12T00:00:00Z"
     assert src["quota_kind"] == "rolling_windows"
@@ -379,13 +373,16 @@ def test_probe_codex_usage_zeros_expired_windows_and_extracts_credits_and_plan(t
     assert src["credits_unit"] == "Credits"
     assert src["today_total_tokens"] is None
 
-    # Exact boundary (reset_dt == now_dt) and both windows expired also zero out cleanly.
+    # Exact boundary (reset_dt == now_dt) and both windows expired retain their original observations.
     res_both = probe_codex_usage(codex_dir=tmp_path, now="2026-12-12T00:00:00Z")
     assert res_both is not None
     src_both = res_both["sources"][0]
-    assert src_both["window_5h_used_pct"] == 0.0 and src_both["window_5h_reset_at"] is None
-    assert src_both["window_7d_used_pct"] == 0.0 and src_both["window_7d_reset_at"] is None
+    assert src_both["window_5h_used_pct"] == 92 and src_both["window_5h_reset_at"] == "2026-12-07T04:00:00Z"
+    assert src_both["window_7d_used_pct"] == 38.5 and src_both["window_7d_reset_at"] == "2026-12-12T00:00:00Z"
     assert src_both["quota_state"] == "window_reset"
+    validate_event(dict(protocol_version=1, producer_id="mac", producer_epoch="epoch", event_id="expired", seq=1,
+                        event_type="collector.heartbeat", observed_at=res_both["captured_at"],
+                        payload={"status": "alive", "usage_summary": res_both}))
 
 
 def test_probe_codex_usage_cuts_today_tokens_at_local_natural_midnight(tmp_path, monkeypatch):
@@ -415,3 +412,18 @@ def test_probe_codex_usage_cuts_today_tokens_at_local_natural_midnight(tmp_path,
     assert src["today_cached_input_tokens"] == 300
     assert src["today_output_tokens"] == 150
     assert src["today_total_tokens"] == 750
+
+
+def test_truncated_codex_tail_with_midnight_baseline_reports_only_day_delta(tmp_path):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    prior = _token_event("2026-12-04T23:58:00Z", total=_usage(10000, 0, 0, 10000))
+    today = _token_event("2026-12-05T01:00:00Z", total=_usage(10030, 0, 0, 10030))
+    valid_tail = f"{prior}\n{today}\n"
+    path = sessions / "rollout.jsonl"
+    path.write_text("x" * 1000 + "\n" + valid_tail)
+    summary = probe_codex_usage(codex_dir=tmp_path, now="2026-12-05T02:00:00Z", tail_bytes=len(valid_tail))
+    assert summary["sources"][0]["today_total_tokens"] == 30
+
+    # A cutoff through the prior record leaves only today's lifetime counter.
+    assert probe_codex_usage(codex_dir=tmp_path, now="2026-12-05T02:00:00Z", tail_bytes=len(valid_tail)-1) is None

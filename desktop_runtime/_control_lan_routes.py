@@ -48,6 +48,29 @@ async def _read_control_body(request, max_bytes=_MAX_CONTROL_BYTES):
         raise HTTPException(400, "Invalid control request", headers=_PRIVATE) from None
 
 
+async def _await_host_receipt(gate, command: dict) -> dict:
+    if command["status"] not in ("reserved", "dispatching"):
+        return command
+    loop = asyncio.get_running_loop()
+    changed = asyncio.Event()
+    unsubscribe = gate.subscribe_state_change(lambda: _safe_set(loop, changed))
+    deadline = loop.time() + 0.75
+    try:
+        while True:
+            changed.clear()
+            record = await asyncio.to_thread(gate.get_command, command["command_id"])
+            if record is None:
+                return command
+            if record["status"] not in ("reserved", "dispatching"):
+                return record
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=max(0, deadline - loop.time()))
+            except asyncio.TimeoutError:
+                return record
+    finally:
+        unsubscribe()
+
+
 def mount_control_lan_routes(app):
     @app.get("/api/v2/control/state")
     async def control_state(request: Request):
@@ -81,7 +104,7 @@ def mount_control_lan_routes(app):
             if exc.command is not None:
                 payload["command"] = exc.command
             return JSONResponse(payload, status_code=exc.status_code, headers=_PRIVATE)
-        return JSONResponse(cmd, status_code=200, headers=_PRIVATE)
+        return JSONResponse(await _await_host_receipt(app.state.control_gate, cmd), status_code=200, headers=_PRIVATE)
 
     @app.get("/api/v2/control/commands/{command_id}")
     async def control_command_status(command_id: str, request: Request):

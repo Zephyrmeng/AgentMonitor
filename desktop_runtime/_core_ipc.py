@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 from ._core_v12_ops import (
     core_diagnostics_summary, core_run_doctor, core_run_doctor_probe, snapshot_core_for_doctor,
 )
-from ._hook_ipc_fallback import ingest_raw_hook_record, ingest_sandbox_hook_payload
+from ._hook_ipc_fallback import HookRouteChanged, ingest_raw_hook_record, ingest_sandbox_hook_payload
 from .diagnostics import check_github_updates, export_sanitized_bundle
 from .pairing_uri import valid_name
 from .profiles import _json_object
@@ -38,6 +38,7 @@ _HOOK_ALLOWED_PATHS = frozenset({
     "/ipc/v1/hooks/ingest",
     "/ipc/v2/hook-gate/admit",
     "/ipc/v2/hook-gate/wait",
+    "/ipc/v2/hook-gate/confirm",
     "/ipc/v2/hook-gate/renew",
     "/ipc/v2/hook-gate/resolve",
 })
@@ -298,8 +299,17 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
 
     @app.post(path + "/hooks/ingest")
     async def hooks_ingest(request: Request):
-        data = await _body(request, {"events": list}, {"hook_sessions": list}, max_bytes=64 * 1024)
-        return await locked(ingest_sandbox_hook_payload, core, data)
+        data = await _body(request, {"events": list, "profile_id": str, "generation": int, "launch_id": str},
+                           {"hook_sessions": list, "hook_wait_hints": dict}, max_bytes=64 * 1024)
+        try:
+            result = await locked(ingest_sandbox_hook_payload, core, data)
+        except HookRouteChanged:
+            raise IPCError(409, "hook_route_changed", "The collecting profile or route generation changed.",
+                           "Discard this stale hook submission.", False) from None
+        if result["accepted"] != len(data["events"]):
+            raise IPCError(503, "hook_queue_full", "The hook queue could not accept the full batch.",
+                           "Allow the current batch to drain.", True)
+        return result
 
     @app.post(path + "/hooks/raw")
     async def hooks_raw(request: Request):
@@ -357,6 +367,13 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
                                          ttl_seconds=float(data.get("ttl_seconds", 60.0)),
                                          control_epoch=data.get("control_epoch"), admission_id=data.get("admission_id"))
         return {**result, "launch_id": core.controller.state.launch_id}
+
+    @app.post(gate_path + "/confirm")
+    async def hook_confirm(request: Request):
+        data = await _body(request, {"action_id": str, "command_id": str, "control_epoch": int,
+                                     "admission_id": str})
+        confirmed = await asyncio.to_thread(core.control_gate.confirm_delivery, **data)
+        return {"confirmed": confirmed, "launch_id": core.controller.state.launch_id}
 
     @app.post(gate_path + "/resolve")
     async def hook_resolve(request: Request):

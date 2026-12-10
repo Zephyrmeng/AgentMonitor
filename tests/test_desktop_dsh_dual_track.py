@@ -497,3 +497,37 @@ def test_qt_dsh_passive_card_optional_command_and_devices_apipa_dropdown(monkeyp
         "以太网 · 192.168.31.218 · 首选",
     ]
 
+
+
+def test_dsh_same_named_profiles_keep_path_metadata_and_detect_content_upgrade(tmp_path, monkeypatch):
+    from desktop_runtime import _agent_dsh_discovery, _agent_dsh_lifecycle
+
+    home, data = tmp_path / "home", tmp_path / "data"
+    dsh_home = tmp_path / "dsh"
+    profiles = [base / "profiles" / "same" for base in (dsh_home, tmp_path / "secondary")]
+    for profile in profiles:
+        _write(profile / "cordis.yml", "plugins: []\n")
+        _write(profile / "package.json", '{"name":"@deepseek-ai/dsh-profile-same"}')
+    patches = [profile / DSH_PATCH_FILENAME for profile in profiles]
+    _write(patches[1], "[]\n")
+    foreign = dsh_home / DSH_HOOKS_FILENAME
+    _write(foreign, '{"hooks":{"Stop":[{"command":"third-party"}]}}')
+    manager = AgentManager(data, _make_helper(tmp_path), tmp_path / "state.json", home_dir=home,
+                           platform="darwin", env={"HOME": str(home), "DSH_HOME": str(dsh_home), "PATH": ""})
+    monkeypatch.setattr(_agent_dsh_lifecycle, "scan_dsh_profiles", lambda *_a, **_k:
+                        _agent_dsh_lifecycle.DshBridgeScan(None, (), (), observer_profiles=tuple(("same", path) for path in patches)))
+    assert manager.enable("dsh")["dsh_mode"] == "dsh_observer"
+    installed = data / "managed-plugins" / "dsh-observer" / "index.mjs"
+    updated = installed.read_bytes() + b"\n// same-version update\n"
+    monkeypatch.setattr(_agent_dsh_lifecycle, "bundled_dsh_observer_bytes", lambda: updated)
+    monkeypatch.setattr(_agent_dsh_discovery, "bundled_dsh_observer_bytes", lambda *_: updated)
+    status = manager.check("dsh")
+    assert status["status"] == "error" and status["can_repair"]
+    assert manager.repair("dsh")["dsh_mode"] == "dsh_observer"
+    assert installed.read_bytes() == updated
+    assert manager.check("dsh")["status"] == "connected_idle"
+    previous = foreign.read_bytes()
+    manager.disable("dsh")
+    assert foreign.read_bytes() == previous
+    assert not patches[0].exists()
+    assert patches[1].read_text().strip() == "[]"

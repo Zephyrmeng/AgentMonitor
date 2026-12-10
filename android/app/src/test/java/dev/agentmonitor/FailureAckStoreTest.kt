@@ -74,7 +74,7 @@ class FailureAckStoreTest {
     }
 
     @Test
-    fun applyFailureAcksClearsQueueWidgetsOverviewWithoutFalseUnresolvedCount() {
+    fun applyFailureAcksClearsAttentionWithoutLosingOverviewFailureTotals() {
         val f1 = run("f1", WorkState.FAILED, turnId = "t1", atSec = 10)
         val f2 = run("f2", WorkState.FAILED, turnId = "t1", atSec = 20)
         val r1 = run("r1", WorkState.RUNNING, turnId = "t1", atSec = 30)
@@ -93,7 +93,7 @@ class FailureAckStoreTest {
         assertEquals(1, queueOne.failedCount)
         assertEquals(0L, queueOne.unresolvedCount)
         assertEquals(listOf("f2"), queueOne.failures.map { it.runId })
-        assertEquals(1, overviewCounts(afterOne).failedCount)
+        assertEquals(2, overviewCounts(afterOne).failedCount)
         assertEquals(1, buildWidgetProjectGroups(afterOne).single().failedCount)
         assertEquals("f2", resolveSingleUnreadFailureRunId(afterOne))
 
@@ -101,7 +101,7 @@ class FailureAckStoreTest {
         assertEquals(setOf("f1", "f2"), RunFilter.FAILED.visibleRuns(raw).keys)
         assertEquals(WorkState.FAILED, raw.runs.first { it.runId == "f1" }.workState)
 
-        // Acknowledge remaining failure -> zero failed across queue, overview KPI, project header, and widgets.
+        // After reading both failures the queue clears and the overview still reports both outcomes.
         assertTrue(store.acknowledge(scope, f2, nowMs = 4_000L))
         val afterAll = applyFailureAcksToSnapshot(raw, store.acksFor(scope))
         val queueAll = buildAttentionQueue(afterAll)
@@ -109,12 +109,37 @@ class FailureAckStoreTest {
         assertEquals(0L, queueAll.unresolvedCount)
         assertEquals(0L, queueAll.totalBadgeCount)
         assertNull(queueAll.badgeText)
-        assertEquals(0, overviewCounts(afterAll).failedCount)
+        assertEquals(2, overviewCounts(afterAll).failedCount)
         val header = buildProjectTree(afterAll.projects, afterAll.runs.associateBy { it.runId }, emptySet())
             .filterIsInstance<ProjectTreeRow.ProjectHeader>().single()
         assertEquals(0, header.failedCount)
         assertEquals(SummaryBadgeTone.RUN, projectSummaryBadge(header).tone)
         assertNull(resolveSingleUnreadFailureRunId(afterAll))
+    }
+
+    @Test
+    fun shellProjectsTheSameFailureForListAndDetailAndRearmsOnANewerFailure() {
+        val failure = run("detail")
+        val raw = ReceivedSnapshot(snapshotOf(listOf(failure)), clock)
+        val scope = requireNotNull(failureAckScope(raw.snapshot.authorityId, null))
+        val store = FailureAckStore()
+        store.acknowledge(scope, failure)
+        fun display(live: ReceivedSnapshot) =
+            requireNotNull(null.displayWithFailureAcks(live, TransportState.CONNECTED, store.state.value, null).received)
+        val received = display(raw)
+        val listRun = RunFilter.FAILED.visibleRuns(received.snapshot).getValue(failure.runId)
+        val detailRun = received.snapshot.runs.single { it.runId == failure.runId }
+        assertTrue(listRun.isAcknowledgedFailed)
+        assertEquals(WorkState.FAILED, detailRun.workState)
+        assertEquals(V3Tone.MUTED, detailHeroTimeLabel(detailRun, null, raw.snapshot.dataAsOf).tone)
+        assertEquals(Tab.OVERVIEW, MonitorRoute.StatusSmart.destination(received.snapshot).tab)
+        assertFalse(raw.snapshot.runs.single().failureAcknowledged)
+        val later = raw.copy(snapshot = snapshotOf(listOf(failure.copy(stateObservedAt = time(1)))))
+        val underreported = later.copy(snapshot = later.snapshot.copy(summary = later.snapshot.summary.copy(failedCount = 0)))
+        assertEquals(Tab.ATTENTION, MonitorRoute.StatusSmart.destination(display(underreported).snapshot).tab)
+        val unread = display(later).snapshot.runs.single()
+        assertTrue(unread.isUnreadFailed)
+        assertEquals(V3Tone.FAILED, detailHeroTimeLabel(unread, null, later.snapshot.dataAsOf).tone)
     }
 
     @Test
@@ -128,7 +153,7 @@ class FailureAckStoreTest {
 
         val projected = applyFailureAcksToSnapshot(raw, store.acksFor(scope))
         val queue = buildAttentionQueue(projected)
-        assertEquals(1, projected.summary.failedCount)
+        assertEquals(2, projected.summary.failedCount)
         assertEquals(1, queue.failedCount)
         assertEquals(1L, queue.unresolvedCount)
     }
@@ -263,5 +288,32 @@ class FailureAckStoreTest {
         )
         assertEquals("超时", failureReasonLine(withToolErr, today, local))
         assertEquals("失败 · 超时 · 12:00", attentionErrorBoxText(withToolErr, today, local))
+    }
+
+    @Test
+    fun liveUpdateFocusLabelIgnoresAcknowledgedFailures() {
+        val ackedFail = run("f-ack", WorkState.FAILED, atSec = 0).copy(source = Source.CODEX_CLI, activity = null)
+        val activeRun = run("r-run", WorkState.RUNNING, atSec = 10).copy(source = Source.CODEX_CLI, activity = ActivityKind.THINKING)
+        val raw = snapshotOf(listOf(ackedFail, activeRun))
+        val acks = mapOf(
+            ackedFail.runId to FailureAckRecord(ackedFail.runId, ackedFail.turnId, ackedFail.stateObservedAt, 20_000L),
+        )
+        val projected = applyFailureAcksToSnapshot(raw, acks)
+
+        val focusRunning = buildLiveUpdateChips(
+            snapshot = projected,
+            transport = TransportState.CONNECTED,
+            mode = LiveUpdateTextMode.FOCUS_LABEL,
+        )
+        assertEquals(listOf("CX 思考"), focusRunning)
+
+        val unreadFail = run("f-new", WorkState.FAILED, atSec = 30).copy(source = Source.CODEX_CLI, activity = null)
+        val projectedFail = applyFailureAcksToSnapshot(snapshotOf(listOf(ackedFail, unreadFail)), acks)
+        val focusUnreadFail = buildLiveUpdateChips(
+            snapshot = projectedFail,
+            transport = TransportState.CONNECTED,
+            mode = LiveUpdateTextMode.FOCUS_LABEL,
+        )
+        assertEquals(listOf("CX 失败"), focusUnreadFail)
     }
 }

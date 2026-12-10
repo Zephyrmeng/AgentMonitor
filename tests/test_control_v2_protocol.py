@@ -238,11 +238,13 @@ def test_command_checks_current_authorization_after_body(tmp_path, change, expec
     pairings = PairingStore(tmp_path / "pairings.sqlite", device_id=str(uuid4()))
     cred = _paired(pairings, "control")
     gate = ApprovalGate(tmp_path / "gate", enabled=True)
+    now = time.time()
     action = {"action_id": "act", "run_id": "run", "source": "plugin", "action_kind": "approval",
-              "title": "Review", "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z"}
+              "title": "Review", "created_at": utc_now_iso(now), "expires_at": utc_now_iso(now + 60)}
     assert gate.admit_and_register(action, has_online_client=True)["admitted"]
     app = _lan_app(tmp_path / "relay.sqlite", pairings, control_gate=gate)
-    command = {"command_id": "cmd", "action_id": "act", "kind": "approve", "expected_created_at": VALID_AT}
+    command = {"command_id": "cmd", "action_id": "act", "kind": "approve",
+               "expected_created_at": action["created_at"]}
 
     async def body():
         raw = json.dumps(command).encode()
@@ -268,8 +270,9 @@ def test_external_action_projection_redacts_display_fields(tmp_path):
     gate = ApprovalGate(tmp_path, enabled=True)
     private = ["amc_sample-only", "amv_sample-only", "eyJhbGciOiJIUzI1NiJ9.e30.signature",
                "sk-exampleCredential000", "-----BEGIN PRIVATE KEY-----", "/private/example/file"]
+    now = time.time()
     action = {"action_id": "act", "run_id": "run", "source": private[1], "action_kind": "question",
-              "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z", "title": private[0], "detail": private[1],
+              "created_at": utc_now_iso(now), "expires_at": utc_now_iso(now + 60), "title": private[0], "detail": private[1],
               "summary": private[2], "options": ["Public option", *private]}
     admitted = gate.admit_and_register(action, has_online_client=True)
     assert admitted["admitted"]
@@ -318,8 +321,9 @@ def test_reused_action_id_cannot_rebind_previous_hook(tmp_path):
 
     gate = ApprovalGate(tmp_path, enabled=True)
     gate.register_client("ws", "phone", "control")
+    now = time.time()
     action = {"action_id": "act", "run_id": "run", "source": "plugin", "action_kind": "approval",
-              "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z", "title": "Review"}
+              "created_at": utc_now_iso(now), "expires_at": utc_now_iso(now + 60), "title": "Review"}
     first = gate.admit_and_register(action, bind=True)
     old = {k: first[k] for k in ("control_epoch", "admission_id")}
     assert gate.resolve_locally(action_id="act") == ["act"]
@@ -330,7 +334,7 @@ def test_reused_action_id_cannot_rebind_previous_hook(tmp_path):
         assert not gate.renew_action("act", **stale)["renewed"]
         assert gate.resolve_locally(action_id="act", from_hook=True, **stale) == []
     gate.submit_command({"kind": "approve", "command_id": "cmd", "action_id": "act",
-                         "expected_created_at": VALID_AT}, phone_id="phone", device_scope="control")
+                         "expected_created_at": action["created_at"]}, phone_id="phone", device_scope="control")
     assert asyncio.run(gate.wait_for_decision("act", **old))["outcome"] == "handback"
     assert asyncio.run(gate.wait_for_decision("act"))["outcome"] == "handback"
     assert asyncio.run(gate.wait_for_decision("act", **new))["outcome"] == "decided"
@@ -341,8 +345,9 @@ def test_submit_during_epoch_change_refuses_dispatch(tmp_path, monkeypatch):
 
     gate = ApprovalGate(tmp_path, enabled=True)
     gate.register_client("ws", "phone", "control")
+    now = time.time()
     action = {"action_id": "act", "run_id": "run", "source": "plugin", "action_kind": "approval",
-              "created_at": VALID_AT, "expires_at": "2026-12-08T00:01:00Z", "title": "Review"}
+              "created_at": utc_now_iso(now), "expires_at": utc_now_iso(now + 60), "title": "Review"}
     assert gate.admit_and_register(action)["admitted"]
     reserve = gate.command_store.reserve_command
 
@@ -356,7 +361,7 @@ def test_submit_during_epoch_change_refuses_dispatch(tmp_path, monkeypatch):
     monkeypatch.setattr(gate.command_store, "reserve_command", reserve_then_toggle)
     with pytest.raises(ControlGateError) as refused:
         gate.submit_command({"kind": "approve", "command_id": "cmd", "action_id": "act",
-                             "expected_created_at": VALID_AT}, phone_id="phone", device_scope="control")
+                             "expected_created_at": action["created_at"]}, phone_id="phone", device_scope="control")
     assert refused.value.error_code == "CONTROL_DISABLED"
     assert gate.get_command("cmd")["delivered"] == "none"
     assert [a["action_id"] for a in gate.project_state_for_device("control")["pending_actions"]] == ["act"]

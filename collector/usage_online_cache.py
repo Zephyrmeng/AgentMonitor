@@ -7,84 +7,50 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import secrets
 
-from collector.claude_statusline_bridge import format_utc, normalize_pct, parse_timestamp, resolve_claude_rate_limits_dirs
+from collector.claude_statusline_bridge import resolve_claude_rate_limits_dirs
 from collector.redactor import sanitize_display_text
 from collector.usage_online_creds import read_readonly_text
-from collector.usage_probe_common import nonneg_number, normalize_antigravity_buckets
+from collector.usage_probe_common import mark_expired_windows, normalize_antigravity_buckets
+from shared.protocol.telemetry import SOURCES, _DEFS, _valid
 
 ONLINE_QUOTA_CACHE_FILENAME = "online_quota_cache.json"
 _MAX_CACHE_BYTES = 262144
-_VALID_QUOTA_KINDS = frozenset({"rolling_windows", "credits_pool", "multi_bucket", "balance_only", "local_usage_only"})
-_VALID_QUOTA_STATES = frozenset({"fresh", "window_reset", "stale", "auth_expired", "probe_error"})
-_VALID_CYCLE_WINDOWS = frozenset({"daily", "weekly", "monthly", "custom"})
+_CACHE_FIELDS = (
+    "quota_kind", "quota_state", "source_updated_at", "plan_label", "credits_unit",
+    "window_5h_used_pct", "window_7d_used_pct", "cycle_used_pct", "credits_remaining",
+    "credits_total", "window_5h_reset_at", "window_7d_reset_at", "cycle_reset_at",
+    "cycle_window_kind", "buckets",
+)
 
 
 def sanitize_cached_overlay(overlay: object) -> dict | None:
-    """Keep strictly allowlisted numeric/display quota fields; drop any extraneous keys."""
-    if not isinstance(overlay, dict):
+    """Isolate malformed records before normalization, using the V1 field types."""
+    if not isinstance(overlay, dict) or not isinstance(overlay.get("quota_kind"), str):
         return None
-    kind = overlay.get("quota_kind")
-    if kind not in _VALID_QUOTA_KINDS:
+    fields = _DEFS["UsageSourceSummary"]["properties"]
+    clean = {k: overlay[k] for k in _CACHE_FIELDS if k in overlay}
+    try:
+        if not all(_valid(val, fields[k]) for k, val in clean.items()):
+            return None
+    except (ValueError, OverflowError):
         return None
-    state = overlay.get("quota_state") if overlay.get("quota_state") in _VALID_QUOTA_STATES else "fresh"
-    clean: dict = {"quota_kind": kind, "quota_state": state}
-
-    updated_dt = parse_timestamp(overlay.get("source_updated_at"))
-    if updated_dt is not None:
-        clean["source_updated_at"] = format_utc(updated_dt)
-    plan = sanitize_display_text(overlay.get("plan_label"), max_len=64)
-    if plan:
-        clean["plan_label"] = plan
-
-    for pct_key in ("window_5h_used_pct", "window_7d_used_pct", "cycle_used_pct"):
-        if pct_key in overlay:
-            pct_val = normalize_pct(overlay.get(pct_key))
-            if pct_val is not None or overlay.get(pct_key) is None:
-                clean[pct_key] = pct_val
-    for rst_key in ("window_5h_reset_at", "window_7d_reset_at", "cycle_reset_at"):
-        if rst_key in overlay:
-            rst_dt = parse_timestamp(overlay.get(rst_key))
-            clean[rst_key] = format_utc(rst_dt) if rst_dt is not None else None
-    if overlay.get("cycle_window_kind") in _VALID_CYCLE_WINDOWS:
-        clean["cycle_window_kind"] = overlay["cycle_window_kind"]
-
-    for num_key in ("credits_remaining", "credits_total"):
-        num_val = nonneg_number(overlay.get(num_key))
-        if num_val is not None:
-            clean[num_key] = num_val
-    unit = sanitize_display_text(overlay.get("credits_unit"), max_len=64)
-    if unit:
-        clean["credits_unit"] = unit
-    if isinstance(overlay.get("buckets"), list):
-        buckets = normalize_antigravity_buckets(overlay["buckets"])
-        if buckets:
-            clean["buckets"] = buckets
+    clean["quota_state"] = clean.get("quota_state") or "fresh"
+    for key in ("plan_label", "credits_unit"):
+        if key in clean:
+            clean[key] = sanitize_display_text(clean[key], max_len=64)
+    if clean.get("buckets"):
+        clean["buckets"] = normalize_antigravity_buckets(clean["buckets"])
     return clean
 
 
 def refresh_cached_overlay_expiry(overlay: dict, now_dt: datetime) -> dict:
-    """Zero out any quota window whose `reset_at <= now_dt` (restoring 100% remaining)."""
-    refreshed = deepcopy(overlay)
-    expired = False
-    for pct_key, rst_key in (
-        ("window_5h_used_pct", "window_5h_reset_at"),
-        ("window_7d_used_pct", "window_7d_reset_at"),
-        ("cycle_used_pct", "cycle_reset_at"),
-    ):
-        rst_dt = parse_timestamp(refreshed.get(rst_key))
-        if rst_dt is not None and rst_dt <= now_dt:
-            refreshed[pct_key], refreshed[rst_key], expired = 0.0, None, True
-    if isinstance(refreshed.get("buckets"), list):
-        refreshed["buckets"] = normalize_antigravity_buckets(refreshed["buckets"], now=now_dt)
-    if expired and refreshed.get("quota_state") == "fresh":
-        refreshed["quota_state"] = "window_reset"
-    return refreshed
+    return mark_expired_windows(deepcopy(overlay), now_dt)
 
 
 def resolve_online_quota_cache_path(
@@ -110,10 +76,25 @@ def resolve_online_quota_cache_path(
     return None, False
 
 
+def _discard_legacy_reset_estimates(entry: dict) -> None:
+    """V1 cache writers replaced some elapsed readings with full quota."""
+    if entry.get("quota_state") == "window_reset":
+        for slot in ("window_5h", "window_7d", "cycle"):
+            pct = f"{slot}_used_pct"
+            if entry.get(pct) == 0 and entry.get(f"{slot}_reset_at") is None:
+                entry[pct] = None
+                if slot == "cycle" and entry.get("credits_remaining") == entry.get("credits_total"):
+                    entry.pop("credits_remaining", None)
+    for bucket in entry.get("buckets") or ():
+        if bucket.get("used_pct") == 0 and bucket.get("reset_at") is None:
+            bucket["used_pct"] = None
+
+
 def load_online_quota_cache(
     path: Path | None,
     *,
     allowed_sources: frozenset[str] | set[str] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, dict]:
     """Load persisted sanitized quota overlays read-only via O_NOFOLLOW."""
     if path is None:
@@ -127,19 +108,22 @@ def load_online_quota_cache(
         text = read_readonly_text(path, base_resolved=parent.resolve(strict=True), max_bytes=_MAX_CACHE_BYTES)
         if not text:
             return {}
-        doc = json.loads(text)
-    except (OSError, ValueError):
+        doc = json.loads(text, parse_int=lambda digits: int(digits) if len(digits) < 310 else float("inf"))
+    except (OSError, ValueError, RecursionError):
         return {}
     raw_sources = doc.get("sources") if isinstance(doc, dict) else None
     if not isinstance(raw_sources, dict):
         return {}
+    now_dt = now or datetime.now(timezone.utc)
     loaded: dict[str, dict] = {}
     for src, raw_item in raw_sources.items():
-        if not isinstance(src, str) or (allowed_sources is not None and src not in allowed_sources):
+        if src not in SOURCES or (allowed_sources is not None and src not in allowed_sources):
             continue
         clean = sanitize_cached_overlay(raw_item)
         if clean is not None:
-            loaded[src] = clean
+            if doc.get("version", 1) == 1:
+                _discard_legacy_reset_estimates(clean)
+            loaded[src] = mark_expired_windows(clean, now_dt)
     return loaded
 
 
@@ -166,7 +150,7 @@ def save_online_quota_cache(
         for src, item in overlays.items():
             if isinstance(src, str) and (clean := sanitize_cached_overlay(item)) is not None:
                 sanitized[src] = clean
-        payload = json.dumps({"version": 1, "sources": sanitized}, separators=(",", ":")).encode("utf-8")
+        payload = json.dumps({"version": 2, "sources": sanitized}, separators=(",", ":")).encode("utf-8")
         tmp_path = parent / f".{ONLINE_QUOTA_CACHE_FILENAME}.{secrets.token_hex(6)}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(tmp_path, flags, 0o600)

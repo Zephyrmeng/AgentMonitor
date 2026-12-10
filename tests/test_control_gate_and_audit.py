@@ -163,7 +163,7 @@ def test_concurrent_same_action_yields_one_winner(tmp_path):
     winners = [value for tag, value in results if tag == "applied"]
     errors = [value for tag, value in results if tag == "error"]
     assert len(winners) == 1 and len(errors) == 9
-    assert (winners[0]["status"], winners[0]["delivered"]) == ("applied", "confirmed")
+    assert (winners[0]["status"], winners[0]["delivered"]) == ("dispatching", "none")
     for error in errors:
         assert (error.status_code, error.error_code) == (409, "ALREADY_RESOLVED")
         assert (error.command["status"], error.command["delivered"]) == ("already_resolved", "none")
@@ -177,7 +177,7 @@ def test_idempotent_replay_and_stale_pin(tmp_path):
     payload = {"command_id": "cmd-1", "action_id": "act-1", "kind": "approve",
                "expected_created_at": action["created_at"]}
     first = gate.submit_command(payload, phone_id="phone-1", device_scope="control")
-    assert (first["status"], first["delivered"]) == ("applied", "confirmed")
+    assert (first["status"], first["delivered"]) == ("dispatching", "none")
     assert gate.submit_command(dict(payload), phone_id="phone-1", device_scope="control") == first
 
     with pytest.raises(ControlGateError) as conflict:
@@ -304,7 +304,10 @@ def test_desktop_core_control_end_to_end(tmp_path):
                             "action_kind": "question", "options": ["Yes", "No"],
                             "allowed_kinds": ["reply", "cancel"]}
                 admitted = (await hook.post("/ipc/v2/hook-gate/admit", json={"action": approval})).json()
-                assert admitted["admitted"] is True and admitted["launch_id"] == route["launch_id"]
+                assert admitted["admitted"] is False and admitted["launch_id"] == route["launch_id"]
+                assert admitted["reason"] == "no_online_client"
+                core.control_gate.register_client("client-e2e-control", "other-phone", "control")
+                assert (await hook.post("/ipc/v2/hook-gate/admit", json={"action": approval})).json()["admitted"] is True
                 assert (await hook.post("/ipc/v2/hook-gate/admit",
                                         json={"action": question})).json()["admitted"] is True
 
@@ -361,10 +364,15 @@ def test_desktop_core_control_end_to_end(tmp_path):
                     assert res.status_code == 200
                     q = await lan_client.get("/api/v2/control/commands/cmd-e2e",
                                        headers={"Authorization": "Bearer " + cred.viewer_token})
-                    assert q.status_code == 200 and q.json()["delivered"] == "confirmed"
+                    assert q.status_code == 200 and q.json()["delivered"] == "none"
                 decided = (await asyncio.wait_for(final_wait, timeout=2.0)).json()
                 assert decided["launch_id"] == route["launch_id"]
                 assert (decided["outcome"], decided["kind"]) == ("decided", "approve")
+                receipt = await hook.post("/ipc/v2/hook-gate/confirm", json={
+                    "action_id": "act-final", "command_id": "cmd-e2e", **binding,
+                })
+                assert receipt.status_code == 200 and receipt.json()["confirmed"]
+                assert core.control_gate.get_command("cmd-e2e")["delivered"] == "confirmed"
 
                 assert (await gui.get("/ipc/v1/control/audit")).json()["entries"]
                 assert (await gui.get("/ipc/v1/control/state")).json()["control_enabled"] is True
@@ -527,16 +535,18 @@ def test_desktop_core_rejects_symlink_root_before_writes(tmp_path):
 
 
 @pytest.mark.parametrize("raw_source", ["deepseek_harness", "dsh", "deepseek", "deepseek-harness"])
-def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path, raw_source):
+@pytest.mark.parametrize("future", [False, True])
+def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path, raw_source, future):
     from types import SimpleNamespace
     from collector.outbox import Outbox
     from collector.redactor import alias
     from desktop_runtime._core_control_ops import core_observe_local_resolution
     from desktop_runtime._hook_ipc_fallback import ingest_raw_hook_record
 
-    gate = ApprovalGate(tmp_path / "gate", enabled=True, clock=lambda: 2000.0)
+    now = time.time()
+    gate = ApprovalGate(tmp_path / "gate", enabled=True, clock=lambda: now)
     run_id = alias("run", "deepseek_harness", "dsh-sess-1")
-    newer = {**_action("act-turn2", created_at="2026-12-09T03:00:05Z", expires_at="2026-12-09T03:01:05Z"),
+    newer = {**_action("act-turn2", created_at=utc_now_iso(now - 5), expires_at=utc_now_iso(now + 55)),
              "run_id": run_id, "source": "deepseek_harness"}
     assert gate.admit_and_register(newer, has_online_client=True, bind=True)["admitted"]
     mapping_path = tmp_path / "mapping.json"
@@ -547,16 +557,25 @@ def test_late_dsh_terminal_event_cannot_withdraw_newer_turn_approval(tmp_path, r
     state = SimpleNamespace(collection_enabled=True, active_profile_id=profile_id, mapping_path=mapping_path, profiles_root=profiles_root)
     core = SimpleNamespace(monitoring=True, control_gate=gate, _board_mirror=None,
                            controller=SimpleNamespace(state=state, state_path=state_path))
-    late_record = {"hook_event_name": "Stop", "session_id": "dsh-sess-1", "observed_at": "2026-12-09T03:00:01Z"}
+    late_record = {"hook_event_name": "Stop", "session_id": "dsh-sess-1", "observed_at": utc_now_iso(now - 10)}
+    if future:
+        late_record["observed_at"] = "2099-01-01T00:00:00Z"
     assert ingest_raw_hook_record(core, {"source": raw_source, "record": late_record})["accepted"] >= 1
     with Outbox(profiles_root / profile_id / "outbox.sqlite") as q:
         persisted = [json.loads(body) for (body,) in q.db.execute("SELECT body FROM queue ORDER BY position").fetchall()]
-    assert persisted and persisted[-1]["observed_at"].startswith("2026-12-09T03:00:01")
+    assert len(gate.project_state_for_device("control")["pending_actions"]) == 1
+    if future:
+        from collector.hook_cli import RECEIPT_TIME_PRODUCER
+        assert persisted[-1]["producer_id"] == RECEIPT_TIME_PRODUCER
+        from shared.protocol.control import parse_utc_timestamp
+        assert now - 1 <= parse_utc_timestamp(persisted[-1]["observed_at"]).timestamp() <= time.time()
+    else:
+        assert persisted[-1]["observed_at"] == late_record["observed_at"]
     # Even after flushing/evicting the in-memory cache completely, replay still preserves newer approval.
     setattr(core, "_raw_hook_settled_at", {})
     assert core_observe_local_resolution(core, persisted) == []
     assert len(gate.project_state_for_device("control")["pending_actions"]) == 1
-    fresh_stop = {"event_id": "ev-fresh-stop", "event_type": "turn.ended", "observed_at": "2026-12-09T03:00:08Z",
+    fresh_stop = {"event_id": "ev-fresh-stop", "event_type": "turn.ended", "observed_at": utc_now_iso(now),
                   "payload": {"source": "deepseek_harness", "run_id": run_id}}
     assert core_observe_local_resolution(core, [fresh_stop]) == ["act-turn2"]
 
@@ -573,3 +592,52 @@ def test_bound_local_resolve_releases_unclaimed_decided_action_for_retry(tmp_pat
     )
     assert gate.resolve_locally(action_id="act-retry", reason="local_settled", from_hook=True, **binding) == ["act-retry"]
     assert gate.admit_and_register(action, has_online_client=True, bind=True)["admitted"]
+
+
+def test_absolute_expiry_and_grace_never_resurrect_expired_action(tmp_path):
+    wall, tick = [1_700_000_000.0], [100.0]
+    gate = ApprovalGate(tmp_path, enabled=True, clock=lambda: wall[0], monotonic=lambda: tick[0])
+    gate.register_client("ws", "phone", "control")
+    created = utc_now_iso(wall[0] - 120)
+    late = _action("late", created_at=created, expires_at=utc_now_iso(wall[0] - 1))
+    assert gate.admit_and_register(late)["reason"] == "expired"
+    action = _action("one-second", created_at=created, expires_at=utc_now_iso(wall[0] + 1))
+    assert gate.admit_and_register(action)["admitted"]
+    tick[0] += 2
+    gate.unregister_client("ws")
+    assert not gate.in_resume_grace()
+    assert not gate.renew_action("one-second")["renewed"]
+    assert not gate.project_state_for_device("control")["pending_actions"]
+
+
+def test_claim_requires_bound_receipt_and_expires_when_receipt_is_missing(tmp_path):
+    tick = [100.0]
+    gate = ApprovalGate(tmp_path, enabled=True, monotonic=lambda: tick[0])
+    gate.register_client("ws", "phone", "control")
+    action = _action("receipt")
+    admission = gate.admit_and_register(action, bind=True)
+    binding = {key: admission[key] for key in ("control_epoch", "admission_id")}
+    gate.submit_command({"kind": "approve", "command_id": "receipt-cmd", "action_id": "receipt",
+                         "expected_created_at": action["created_at"]}, phone_id="phone", device_scope="control")
+    assert not gate.confirm_delivery("receipt", "receipt-cmd", **binding)
+    assert gate.renew_action("receipt", **binding)["decided"]
+    assert asyncio.run(gate.wait_for_decision("receipt", **binding))["outcome"] == "decided"
+    assert gate.get_command("receipt-cmd")["delivered"] == "none"
+    assert not gate.confirm_delivery("receipt", "wrong-cmd", **binding)
+    tick[0] += 60
+    assert gate.get_command("receipt-cmd")["delivered"] == "unknown"
+    assert not gate.confirm_delivery("receipt", "receipt-cmd", **binding)
+    assert gate.admit_and_register(action, bind=True)["admitted"]
+
+
+def test_request_resolution_is_exact_and_run_withdrawal_requires_terminal(tmp_path):
+    gate = ApprovalGate(tmp_path, enabled=True)
+    gate.register_client("ws", "phone", "control")
+    for aid, run, key in (("first", "same", "key-a"), ("second", "same", "key-b"), ("other", "else", "key-a")):
+        assert gate.admit_and_register({**_action(aid), "run_id": run, "request_id": key})["admitted"]
+    assert gate.resolve_locally(request_id="key-a") == []
+    assert gate.resolve_locally(run_id="same") == []
+    assert gate.resolve_locally(run_id="same", request_id="key-a", settled_at=utc_now_iso(1_700_000_000)) == []
+    assert gate.resolve_locally(run_id="same", request_id="key-a") == ["first"]
+    assert gate.resolve_locally(run_id="same", terminal=True) == ["second"]
+    assert [action["action_id"] for action in gate.project_state_for_device("control")["pending_actions"]] == ["other"]

@@ -23,7 +23,29 @@ def _packaged_commands():
     return (str(helper),) if helper.is_file() else (str(executable), "--hook-helper"), executable
 
 
+async def activate_profile_mirror(core, profile):
+    from ._status_board import BoardMirror
+
+    started_lan = profile.mode == "lan" and not core.lan_running
+    if started_lan:
+        if core.lan._task is not None:
+            await core.lan.stop()
+        await core.lan.start()
+    previous = core._board_mirror
+    if not core.monitoring or core.controller.state.active_profile_id != profile.profile_id:
+        core._bind_board(previous if previous.profile_id == profile.profile_id else BoardMirror(profile.profile_id))
+    try:
+        await core.controller.switch_profile(profile.profile_id)
+    except BaseException:
+        core._board_mirror = previous
+        core.controller._board_observer = previous.observer
+        if started_lan:
+            await core.lan.stop()
+        raise
+
+
 def make_guarded_remote_transport(core, endpoint, bearer):
+    observe = core._board_mirror.observer
     post = core.remote_transport(endpoint, bearer)
 
     def serialized(batch):
@@ -34,8 +56,9 @@ def make_guarded_remote_transport(core, endpoint, bearer):
             return 0
         try:
             status = post(batch)
-            if status == 200:
-                core._board_mirror.observe_batch(batch)
+            if 200 <= status < 300:
+                events = batch.get("events", []) if isinstance(batch, dict) else batch
+                observe(events)
             return status
         finally:
             lock.release()
@@ -148,14 +171,15 @@ def _newer_watermark(candidate: str, previous: str | None) -> bool:
 
 def dismiss_board_failed_runs(core, run_ids: list[str] | None = None, *, now: datetime | None = None) -> dict:
     """Dismiss failed runs from the read-only board by persisting per-run watermarks."""
-    from ._status_board import build_board_summary
+    from ._status_board import _is_active_failed_run, build_board_summary, dismissal_settings_key
 
     now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
     now_iso = now_utc.isoformat().replace("+00:00", "Z")
     snapshot = core._board_mirror.resolve_snapshot(core)
     runs = snapshot.get("runs", []) if isinstance(snapshot, dict) else []
     failed = [r for r in runs if isinstance(r, dict) and r.get("work_state") == "failed"]
-    raw_dismissed = core.settings.get("dismissed_failed_runs") if isinstance(core.settings, dict) else None
+    settings_key = dismissal_settings_key(core)
+    raw_dismissed = core.settings.get(settings_key) if isinstance(core.settings, dict) else None
     dismissed = {
         str(key): value for key, value in raw_dismissed.items()
         if isinstance(key, str) and isinstance(value, str)
@@ -172,6 +196,8 @@ def dismiss_board_failed_runs(core, run_ids: list[str] | None = None, *, now: da
             updated += 1
     else:
         for run in failed:
+            if not _is_active_failed_run(run, now_utc, dismissed):
+                continue
             rid = str(run.get("run_id") or "")
             if not rid:
                 continue
@@ -182,7 +208,7 @@ def dismiss_board_failed_runs(core, run_ids: list[str] | None = None, *, now: da
 
     if len(dismissed) > 500:
         dismissed = dict(sorted(dismissed.items(), key=lambda item: item[1], reverse=True)[:500])
-    core._save_settings(dismissed_failed_runs=dismissed)
+    core._save_settings(**{settings_key: dismissed})
     board = build_board_summary(core, core._board_mirror, now=now)
     return {"dismissed": updated, "failed_count": board["failed_count"], "board": board}
 

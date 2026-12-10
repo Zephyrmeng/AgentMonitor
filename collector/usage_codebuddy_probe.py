@@ -122,6 +122,8 @@ def probe_codebuddy_local_usage(
         tail = read_jsonl_tail_raw(path, base_resolved, _DEFAULT_TAIL_BYTES)
         if tail is None:
             continue
+        if tail[1]:
+            return None
         for line in tail[0]:
             if time.monotonic() >= deadline:
                 break
@@ -160,6 +162,8 @@ def probe_codebuddy_local_usage(
                     prev[idx] = max(prev[idx], value)
                 prev[5] = max(prev[5], rec_epoch)
 
+    if time.monotonic() >= deadline:
+        return None
     for in_v, out_v, tot_v, cached_v, credit_v, rec_epoch in records.values():
         today_in = min(today_in + in_v, MAX_COUNT)
         today_out = min(today_out + out_v, MAX_COUNT)

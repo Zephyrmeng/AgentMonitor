@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+import json
 from math import isfinite
 from pathlib import Path
 import re
@@ -23,6 +24,7 @@ from .store import EventStore
 from .stream import RecoveryUnavailable, Relay, legacy_envelope, project_envelope, wire_time
 
 MAX_BATCH_EVENTS = 256
+MAX_BODY_BYTES = 2 * 1024 * 1024
 FEATURE_HEADER = "X-Agent-Monitor-Features"
 _READ_ONLY = {
     "error": "READ_ONLY_V1", "read_only": True, "control_supported": False,
@@ -63,8 +65,13 @@ def parse_cursor(value: str) -> int:
 
 
 async def read_events(request: Request, *, heartbeat=False) -> tuple[list[dict], bool]:
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > MAX_BODY_BYTES - len(raw):
+            raise HTTPException(413, "V1 observation body too large")
+        raw.extend(chunk)
     try:
-        body = await request.json()
+        body = json.loads(raw)
         if not isinstance(body, dict):
             raise ValueError
         if heartbeat:

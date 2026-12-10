@@ -13,6 +13,11 @@ from ._agent_hooks_dsh import (
 )
 
 DSH_OBSERVER_ID = "agent-monitor-observer"
+# Recognize the reserved ID even in flow maps or quoted keys that our
+# lossless block editor cannot safely interpret.
+_OBSERVER_ID_KEY = re.compile(
+    rf"""(?:^\s*(?:-\s+)?|[{{,]\s*)["']?id["']?\s*:\s*["']?{DSH_OBSERVER_ID}(?=["'\s,}}\]]|$)"""
+)
 DSH_OBSERVER_PKG = "@agent-monitor/dsh-observer"
 _DSH_APP_NAMES = ("DeepSeek Harness", "DSH", "DSH NEXT", "DSH Desktop", "dsh-desktop")
 _DSH_HOME_SUBDIRS = ("harness-home", "harness", ".dsh")
@@ -145,8 +150,7 @@ def discover_valid_cordis_profiles(dsh_homes: list[Path]) -> list[tuple[str, Pat
     return results
 
 
-def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None) -> Path:
-    """Atomically deploy `index.mjs` and `package.json` into `<data_dir>/managed-plugins/dsh-observer`."""
+def bundled_dsh_observer_bytes(plugin_src: Path | None = None) -> bytes:
     if plugin_src is not None:
         src_path = Path(plugin_src) / "index.mjs" if Path(plugin_src).is_dir() else Path(plugin_src)
     else:
@@ -155,6 +159,12 @@ def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None)
             src_path = Path(sys._MEIPASS) / "collector" / "dsh_plugin" / "index.mjs"
     if not plain_file(src_path) or not (src_bytes := src_path.read_bytes()):
         raise DshHookError(f"Bundled DSH observer plugin is missing or empty: {src_path}")
+    return src_bytes
+
+
+def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None) -> Path:
+    """Atomically deploy the bundled observer and its package manifest."""
+    src_bytes = bundled_dsh_observer_bytes(plugin_src)
     base = Path(data_dir)
     target_dir = base / "managed-plugins" / "dsh-observer"
     if any(d.is_symlink() for d in (base, base / "managed-plugins", target_dir)):
@@ -162,10 +172,14 @@ def stage_dsh_observer_plugin(data_dir: Path, *, plugin_src: Path | None = None)
     target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (target_dir / "package.json").is_symlink() or (target_dir / "index.mjs").is_symlink():
         raise DshHookError("Refusing symlinked managed plugin file.")
-    pkg_doc = {"name": DSH_OBSERVER_PKG, "version": "1.2.0", "private": True, "type": "module", "main": "./index.mjs"}
-    atomic_write(target_dir / "package.json", (json.dumps(pkg_doc, indent=2) + "\n").encode("utf-8"))
+    atomic_write(target_dir / "package.json", bundled_dsh_observer_manifest())
     atomic_write(target_dir / "index.mjs", src_bytes)
     return target_dir
+
+
+def bundled_dsh_observer_manifest() -> bytes:
+    pkg_doc = {"name": DSH_OBSERVER_PKG, "version": "1.2.0", "private": True, "type": "module", "main": "./index.mjs"}
+    return (json.dumps(pkg_doc, indent=2) + "\n").encode("utf-8")
 
 
 def format_dsh_observer_cordis_block(plugin_dir: Path, route_path: Path) -> str:
@@ -186,22 +200,33 @@ def _classify_observer_item(item_text: str, plugin_dir: Path, route_path: Path) 
             except DshHookError:
                 ids_found.append(m.group(1).strip())
     if DSH_OBSERVER_ID not in ids_found:
+        if any(_OBSERVER_ID_KEY.search(line) for line in raw_lines):
+            return "tampered"
         return "unrelated"
     first = raw_lines[0].strip() if raw_lines else ""
     if len(ids_found) != 1 or (first != "- insert:" and not first.startswith("- insert: #")):
         return "tampered"
     parsed, in_cfg, cfg_indent = {}, False, -1
+    item_col = None
     for ln in raw_lines[1:]:
         if not (m := _KV_LINE_RE.match(ln)):
             return "tampered"
         ind, dash, key, val_raw = m.groups()
         col, val = len(ind.expandtabs(2)) + (len(dash) if dash else 0), _strip_yaml_scalar(val_raw)
+        if item_col is None:
+            if not dash:
+                return "tampered"
+            item_col = col
+        elif dash:
+            return "tampered"  # The fields of two plugin entries cannot prove ownership.
         if in_cfg and col > cfg_indent:
-            if dash or key != "routePath" or "routePath" in parsed:
+            if key != "routePath" or "routePath" in parsed:
                 return "tampered"
             parsed["routePath"] = val
             continue
         in_cfg = False
+        if col != item_col:
+            return "tampered"
         if key == "config" and not val and "config" not in parsed:
             parsed["config"], in_cfg, cfg_indent = "", True, col
         elif key in ("id", "name") and key not in parsed:

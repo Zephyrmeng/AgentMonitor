@@ -158,6 +158,10 @@ def test_failed_retention_hides_stale_runs_and_failed_count(tmp_path):
         NOW, {},
     ) is False
 
+    bulk = dismiss_board_failed_runs(core, now=NOW)
+    assert (bulk["dismissed"], bulk["board"]["read_failed_count"]) == (1, 1)
+    assert set(core.settings["dismissed_failed_runs"]) == {"run-fresh"}
+
     only_expired = _Core(tmp_path / "expired")
     only_expired._board_mirror.observe_batch([expired])
     empty = build_board_summary(only_expired, only_expired._board_mirror, now=NOW)
@@ -169,7 +173,10 @@ def test_dismiss_all_failed_runs_persists_and_survives_reload(tmp_path):
     core._board_mirror.observe_batch(_failed_pair())
     result = dismiss_board_failed_runs(core, now=NOW)
     assert result["dismissed"] == 2 and result["failed_count"] == 0
+    assert result["board"]["read_failed_count"] == 2
     assert result["board"]["attention_items"] == []
+    later = build_board_summary(core, core._board_mirror, now=NOW + timedelta(days=2))
+    assert later["read_failed_count"] == 2 and later["failed_count"] == 0
     watermarks = core.settings["dismissed_failed_runs"]
     assert watermarks == {
         "run-1": _iso(NOW - timedelta(minutes=5)), "run-2": _iso(NOW - timedelta(minutes=2)),
@@ -412,7 +419,9 @@ def test_codebuddy_doctor_diagnostics_core_status_and_hook_entry(tmp_path, monke
         mapping_path=mapping_path, profiles_root=profiles_root,
     )
     controller = SimpleNamespace(state=state, state_path=state_path)
-    fallback_core = SimpleNamespace(monitoring=True, controller=controller, _board_mirror=BoardMirror())
+    fallback_core = SimpleNamespace(monitoring=True, controller=controller, settings={"lan_profile_id": state.active_profile_id},
+                                    _board_mirror=BoardMirror(state.active_profile_id),
+                                    selected=SimpleNamespace(profile_id=state.active_profile_id, mode="lan"))
     assert ingest_raw_hook_record(fallback_core, {
         "source": "cbc",
         "record": {"hook_event_name": "SessionStart", "session_id": "cb-raw", "cwd": str(tmp_path)},

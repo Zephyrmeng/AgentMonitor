@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 import sqlite3
 
-from collector.hook_cli import observe_record
+from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
+from collector._outbox_identity import can_update_hook_turn, freeze_imported_payload
+from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
@@ -26,17 +28,23 @@ _SAFE_RAW_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SAFE_TOKEN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
 
 
+class HookRouteChanged(Exception):
+    """The producer snapshot no longer belongs to the collecting route."""
+
+
 def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> None:
     if not outbox_file.is_file():
         return
     base_uri = outbox_file.resolve().as_uri()
-    rows = None
+    rows, waits = None, []
     for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
         try:
             with closing(sqlite3.connect(base_uri + suffix, uri=True, timeout=0.08)) as ro_db:
                 rows = ro_db.execute(
                     "SELECT run,identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions"
                 ).fetchall()
+                if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_waits'").fetchone():
+                    waits = ro_db.execute("SELECT run,turn,kind,request,keys,tool,resolved FROM hook_waits").fetchall()
             break
         except Exception:
             continue
@@ -48,6 +56,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
             "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
             rows,
         )
+        mem_queue.db.executemany("INSERT OR IGNORE INTO hook_waits VALUES(?,?,?,?,?,?,?)", waits)
 
 
 def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
@@ -108,9 +117,10 @@ def _resolve_ipc_endpoint(state_path: Path, state, *, route_path: Path | None = 
 
 def deliver_hook_via_ipc(
     record: dict, source: str, state_path: Path, *, route_path: Path | None = None, timeout: float = 0.8,
+    observed_state=None,
 ) -> bool:
     """Transform and redact a hook record in-memory, then POST proxy-free to local DesktopCore IPC."""
-    state = read_runtime_state(state_path)
+    state = observed_state if observed_state is not None else read_runtime_state(state_path)
     if not state.collection_enabled or not state.active_profile_id or not is_pid_alive(state.core_pid):
         return False
     resolved_ipc = _resolve_ipc_endpoint(state_path, state, route_path=route_path)
@@ -133,12 +143,16 @@ def deliver_hook_via_ipc(
             for (body,) in mem_queue.db.execute("SELECT body FROM queue ORDER BY position").fetchall()
         ]
         after_sessions = _dump_hook_sessions(mem_queue)
+        wait_hints = requested_hints(mem_queue.db, events)
     changed_sessions = [row for run_id, row in after_sessions.items() if before_sessions.get(run_id) != row]
     if not events and not changed_sessions:
         return True
 
     payload_bytes = json.dumps(
-        {"events": events, "hook_sessions": changed_sessions}, separators=(",", ":"),
+        {"profile_id": state.active_profile_id, "generation": state.generation,
+         "launch_id": state.launch_id, "events": events, "hook_sessions": changed_sessions,
+         **({"hook_wait_hints": wait_hints} if wait_hints else {})},
+        separators=(",", ":"),
     ).encode("utf-8")
     status, _ = loopback_http_request(
         port, "POST", "/ipc/v1/hooks/ingest", bearer, payload_bytes, timeout=timeout,
@@ -183,6 +197,12 @@ def _validate_hook_session_entry(entry: object) -> tuple[str, str, str, int, str
     )
 
 
+def _observe_lan_queue(core, profile_id, events):
+    mirror = getattr(core, "_board_mirror", None)
+    if mirror is not None and events and core.settings.get("lan_profile_id") == profile_id:
+        mirror.observe_batch(events, profile_id=profile_id)
+
+
 def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     """Validate V1 events from sandboxed hooks and append them to the active DesktopCore Outbox."""
     if not isinstance(data, dict):
@@ -198,38 +218,68 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
             raise ValueError("Hook event must be a JSON object.")
         validate_event(ev)
     validated_sessions = [_validate_hook_session_entry(item) for item in raw_sessions]
+    hints = data.get("hook_wait_hints", {})
+    requests = {ev["event_id"]: ev["payload"]["request_id"] for ev in events
+                if ev["event_type"] in ("approval.requested", "reply.requested")}
+    if not isinstance(hints, dict) or hints.keys() - requests.keys():
+        raise ValueError("Invalid hook wait correlation metadata.")
+    validated_hints = {key: validate_hints(hint, requests[key]) for key, hint in hints.items()}
 
     controller = getattr(core, "controller", None)
-    if not core.monitoring or controller is None or not controller.state.collection_enabled:
-        return {"accepted": 0, "monitoring": False}
+    if controller is None:
+        raise HookRouteChanged()
 
     accepted: list[dict] = []
     with routing_lock(controller.state_path, timeout=0.5):
         st = controller.state
-        if not st.collection_enabled or not st.active_profile_id:
-            return {"accepted": 0, "monitoring": False}
+        if (not core.monitoring or not st.collection_enabled or not st.active_profile_id
+                or data.get("profile_id") != st.active_profile_id
+                or type(data.get("generation")) is not int or data["generation"] != st.generation
+                or data.get("launch_id") != st.launch_id):
+            raise HookRouteChanged()
         mapping = _read_json(st.mapping_path)
         capacity = mapping.get("max_queue_size", 4096) if isinstance(mapping, dict) else 4096
         outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
-            for ev in events:
-                if queue.enqueue(ev):
-                    accepted.append(ev)
-            if validated_sessions:
-                with queue.transaction():
-                    queue.db.executemany(
+            with queue.transaction():
+                rejected_runs = set()
+                for ev in events:
+                    payload = ev["payload"]
+                    frozen = queue.import_identity(payload.get("run_id"))
+                    if frozen:
+                        ev = {**ev, "payload": freeze_imported_payload(payload, frozen)}
+                    hint = None
+                    if ev["payload"].get("source") in TRACKED_SOURCES:
+                        request = payload["request_id"]
+                        hint = validated_hints.get(ev["event_id"], WaitContext((request,) if request else (), None))
+                    if queue.insert_imported(ev, hook_wait_hints=hint):
+                        accepted.append(ev)
+                    else:
+                        rejected_runs.add(payload.get("run_id"))
+                starts = {(ev["payload"]["run_id"], ev["payload"]["turn_id"]) for ev in accepted
+                          if ev["event_type"] == "turn.started"}
+                for run, identity, turn, closed, *fields in validated_sessions:
+                    if run in rejected_runs:
+                        continue
+                    current = queue.db.execute("SELECT turn FROM hook_sessions WHERE run=?", (run,)).fetchone()
+                    if not can_update_hook_turn(current[0] if current else None, turn,
+                                                starts_turn=not closed and (run, turn) in starts):
+                        continue
+                    frozen = queue.import_identity(run)
+                    if frozen:
+                        identity = json.dumps({**json.loads(identity), **frozen})
+                    queue.db.execute(
                         "INSERT OR REPLACE INTO hook_sessions"
                         "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
-                        validated_sessions,
+                        (run, identity, turn, closed, *fields),
                     )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except sqlite3.Error:
                 pass
 
-    if accepted and hasattr(core, "_board_mirror") and core._board_mirror is not None:
-        core._board_mirror.observe_batch(accepted)
+    _observe_lan_queue(core, st.active_profile_id, accepted)
     if accepted:
         from ._core_control_ops import core_observe_local_resolution
         core_observe_local_resolution(core, accepted)
@@ -269,21 +319,14 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
         capacity = redactor.config.get("max_queue_size", 4096)
         outbox_path = profile_outbox_path(st.profiles_root, st.active_profile_id)
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        observed_at = hook_observed_at(record)
         raw_clock = None
-        if source in {"deepseek_harness", "dsh", "deepseek", "deepseek-harness"} and isinstance(record.get("observed_at"), str):
-            try:
-                from datetime import datetime, timezone
-                from shared.protocol.control import parse_utc_timestamp
-                obs_dt = parse_utc_timestamp(record["observed_at"])
-                if obs_dt <= datetime.now(timezone.utc).replace(microsecond=999999) + __import__("datetime").timedelta(seconds=60):
-                    raw_ts = obs_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-                    raw_clock = lambda ts=raw_ts: ts
-            except ValueError:
-                raw_clock = None
+        if source in {"deepseek_harness", "dsh", "deepseek", "deepseek-harness"} and observed_at not in (None, INVALID_HOOK_TIME):
+            raw_clock = lambda: observed_at
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25, clock=raw_clock) as queue:
             max_row = queue.db.execute("SELECT COALESCE(MAX(position), 0) FROM queue").fetchone()
             prev_max = int(max_row[0]) if max_row else 0
-            observe_record(record, source, redactor, queue)
+            observe_record(record, source, redactor, queue, observed_at=observed_at)
             rows = queue.db.execute(
                 "SELECT body FROM queue WHERE position > ? ORDER BY position", (prev_max,),
             ).fetchall()
@@ -297,8 +340,7 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
             except sqlite3.Error:
                 pass
 
-    if new_events and hasattr(core, "_board_mirror") and core._board_mirror is not None:
-        core._board_mirror.observe_batch(new_events)
+    _observe_lan_queue(core, st.active_profile_id, new_events)
     from ._core_control_ops import core_observe_raw_hook_settlement
-    core_observe_raw_hook_settlement(core, source, record, new_events)
+    core_observe_raw_hook_settlement(core, source, record, new_events, settled_at=observed_at)
     return {"accepted": len(new_events), "monitoring": True}

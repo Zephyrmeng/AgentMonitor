@@ -388,7 +388,7 @@ emit("dispose");
     assert recs[0]["title"] == "Node Cordis Live Session" and recs[0]["turn_open"] is True
     assert recs[0]["timeline_command_count"] == 2 and recs[0]["active_commands_count"] == 1
     assert len([r for r in recs if r["hook_event_name"] == "PermissionRequest" and r.get("call_id") == "ap-1" and r["supports_remote_control"] is False]) == 1
-    assert len([r for r in recs if r["hook_event_name"] == "PostToolUse" and r.get("call_id") == "ap-1"]) == 1
+    assert len([r for r in recs if r["hook_event_name"] == "ApprovalResolved" and r.get("call_id") == "ap-1"]) == 1
     assert [(r["call_id"], r["intent"]["kind"], r["supports_remote_control"]) for r in recs if r["hook_event_name"] == "Elicitation"] == [
         ("uq-1", "plan-review", False),
         ("uq-2", "question", False),

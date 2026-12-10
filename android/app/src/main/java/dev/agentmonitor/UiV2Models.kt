@@ -57,7 +57,7 @@ internal data class AttentionQueue(
         .minByOrNull { DisplayMapper.instant(it.item.waitingSince)!! }?.item?.waitingSince
 
     fun countsLabel(): String = when {
-        totalBadgeCount == 0L -> "无待处理与失败"
+        totalBadgeCount == 0L -> "无待处理项或未读失败"
         !hasFailure -> "$pendingCount 项待处理"
         pendingCount == 0 -> "$failedCount 项失败"
         else -> "$pendingCount 项待处理，$failedCount 项失败"
@@ -76,7 +76,7 @@ internal fun buildAttentionQueue(snapshot: MonitorSnapshot?): AttentionQueue {
     val failures = runs.values.filter { it.isUnreadFailed }
         .sortedWith(compareByDescending<MonitorRun> { DisplayMapper.instant(it.stateObservedAt) }.thenBy { it.runId })
     return AttentionQueue(approvals, replies, failures, snapshot?.summary?.pendingAttentionCount ?: 0,
-        snapshot?.summary?.failedCount ?: 0)
+        snapshot?.reportedUnreadFailureCount ?: 0)
 }
 
 @Immutable
@@ -91,7 +91,7 @@ internal fun overviewCounts(snapshot: MonitorSnapshot): MonitorSummary {
     val counts = effectiveSnapshotCounts(snapshot)
     return snapshot.summary.copy(
         pendingAttentionCount = counts.pending,
-        failedCount = counts.failed,
+        failedCount = maxOf(snapshot.summary.failedCount, snapshot.runs.count { it.workState == WorkState.FAILED }),
         runningCount = counts.running,
         recentEndedCount = maxOf(snapshot.summary.recentEndedCount, RunFilter.ENDED.visibleRuns(snapshot).size),
     )
@@ -109,6 +109,7 @@ internal fun overviewConclusion(
         }
         val headline = when {
             attention -> queue.countsLabel()
+            counts.failedCount > 0 -> "${counts.failedCount} 项失败（均已读）"
             uncertain -> "尚无已确认的待处理或失败"
             else -> "暂未发现待处理或失败"
         }
@@ -122,6 +123,7 @@ internal fun overviewConclusion(
     val cached = link != LinkHealth.ONLINE
     val headline = when {
         attention -> queue.countsLabel()
+        counts.failedCount > 0 -> "${counts.failedCount} 项失败（均已读）"
         uncertain -> "尚无已确认的待处理或失败"
         cached -> "无待处理或失败"
         else -> "当前无待处理或失败"

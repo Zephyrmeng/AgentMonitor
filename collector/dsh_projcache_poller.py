@@ -21,7 +21,7 @@ from collector.local_titles_dsh import (
 )
 from collector.redactor import Redactor, alias
 from collector.usage_probe_common import no_symlink_between
-from shared.protocol import DISPLAY_FIELDS, validate_event
+from shared.protocol import DISPLAY_FIELDS, run_identity, validate_event
 
 DSH_SOURCE = "deepseek_harness"
 _PRIME_CONTENT_LIMIT = 64
@@ -30,6 +30,7 @@ _CORE_ID_KEYS = (
     "source", "project_id", "worktree_id", "task_id", "task_id_confirmed",
     "run_id", "parent_run_id", "session_id", "capabilities",
 )
+_OPEN_PHASES = ("running", "awaiting_reply", "inferred_idle")
 _TERMINAL_PHASE_MAP = {
     "turn.ended": "ended",
     "turn.failed": "failed",
@@ -49,7 +50,7 @@ class _TrackedSession:
     title: str | None = None
     phase: str = "baseline"
     ever_started: bool = False
-    turn_seq: int = 0
+    turn_id: str | None = None
     last_progress_at: float = 0.0
     identity_base: dict | None = None
     open_turn_start_seq: int | None = None
@@ -165,15 +166,27 @@ class DshProjcachePoller:
         except OSError:
             return None
 
-    def _build_identity(self, sid: str, sig: _ProjSignals, redactor: Redactor) -> tuple[dict, str | None]:
+    @staticmethod
+    def _run_id(sid: str, sig: _ProjSignals) -> str:
+        if sig.is_subagent and sig.subagent_id:
+            return alias("child", DSH_SOURCE, sig.parent_sid or sid, sig.subagent_id)
+        return alias("run", DSH_SOURCE, sid)
+
+    def _parent_run_id(self, sid, base_res, paths, known_runs):
+        if sid not in known_runs:
+            tr = self._tracked.get(sid)
+            if tr is not None and tr.ever_started and tr.identity_base is not None:
+                known_runs[sid] = tr.identity_base["run_id"]
+            else:
+                loaded = read_dsh_projcache_file(paths[sid], base_resolved=base_res) if sid in paths else None
+                if loaded:
+                    known_runs[sid] = self._run_id(sid, _extract_proj_signals(sid, *loaded))
+        return known_runs.get(sid)
+
+    def _build_identity(self, sid: str, sig: _ProjSignals, redactor: Redactor, parent_run_id: str | None):
         ident, proj_name = redactor.independent_with_project_name(DSH_SOURCE, sid, sig.projected.cwd)
         ident["capabilities"] = {"approval_wait": "unsupported", "parent_relation": "supported"}
-        if sig.is_subagent and sig.parent_sid:
-            ident["parent_run_id"] = redactor.independent(DSH_SOURCE, sig.parent_sid, sig.projected.cwd)["run_id"]
-            if sig.subagent_id:
-                ident["run_id"] = alias("child", DSH_SOURCE, sig.parent_sid, sig.subagent_id)
-        elif sig.is_subagent and sig.subagent_id:
-            ident["parent_run_id"], ident["run_id"] = ident["run_id"], alias("child", DSH_SOURCE, sid, sig.subagent_id)
+        ident["run_id"], ident["parent_run_id"] = self._run_id(sid, sig), parent_run_id
         if proj_name:
             ident["project_name"] = proj_name
         eff_title = sig.projected.title if not sig.is_subagent else (sig.projected.title or sig.subagent_label)
@@ -229,7 +242,7 @@ class DshProjcachePoller:
             tr.pending_reply_req_id = req_id
             tr.phase = "awaiting_reply"
             emitted = True
-        elif tr.phase == "awaiting_reply" or tr.pending_reply_req_id is not None:
+        elif sig.awaiting_reply is False and tr.pending_reply_req_id is not None:
             self._emit_to(events, "reply.received", ident, tid, obs_iso, active=True, request_id=tr.pending_reply_req_id)
             tr.pending_reply_req_id = None
             tr.phase = "running"
@@ -272,13 +285,15 @@ class DshProjcachePoller:
 
             if scanned is not None:
                 base_res, entries = scanned
+                paths = {sid: path for _, _, sid, path in entries}
+                known_runs: dict[str, str] = {}
                 for mt_ns, fsize, sid, fpath in entries:
                     seen_sids.add(sid)
                     tr = self._tracked.get(sid)
                     if sid in archived_sids:
-                        if tr is not None and tr.phase in ("running", "awaiting_reply"):
+                        if tr is not None and tr.phase in _OPEN_PHASES:
                             if tr.identity_base is not None:
-                                tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                                tid = tr.turn_id
                                 self._emit_to(
                                     events, "turn.ended", tr.identity_base, tid, obs_iso,
                                     active=False, request_id=tr.pending_reply_req_id,
@@ -318,6 +333,13 @@ class DshProjcachePoller:
                             phase="baseline", last_progress_at=now_ts, open_turn_start_seq=sig.open_turn_start_seq,
                         )
                         continue
+                    parent_run_id = None
+                    if sig.is_subagent and sig.parent_sid:
+                        parent_run_id = self._parent_run_id(sig.parent_sid, base_res, paths, known_runs)
+                        if parent_run_id is None and (tr is None or not tr.ever_started):
+                            continue  # The parent could itself be a subagent whose run ID has not been seen.
+                    elif sig.is_subagent and sig.subagent_id:
+                        parent_run_id = alias("run", DSH_SOURCE, sid)
                     is_new = tr is None
                     if tr is None:
                         tr = _TrackedSession(mtime_ns=mt_ns, file_size=fsize, fingerprinted=True, phase="baseline", last_progress_at=now_ts)
@@ -334,7 +356,9 @@ class DshProjcachePoller:
                     seq_adv = sig.seq is not None and (tr.seq is None or sig.seq > tr.seq)
                     tok_adv = p.token_totals is not None and p.token_totals != tr.token_totals
                     progressed = is_new or prompt_adv or open_seq_adv or seq_adv or tok_adv or (not tr.fingerprinted)
-                    ident, eff_title = self._build_identity(sid, sig, redactor)
+                    ident, eff_title = self._build_identity(sid, sig, redactor, parent_run_id)
+                    if tr.ever_started:
+                        ident.update(run_identity(tr.identity_base))
                     title_changed = bool(eff_title and eff_title != tr.title)
                     tr.mtime_ns, tr.file_size, tr.fingerprinted = mt_ns, fsize, True
                     tr.seq, tr.last_prompt_at_ms, tr.token_totals, tr.identity_base = (
@@ -345,17 +369,30 @@ class DshProjcachePoller:
                     if eff_title:
                         tr.title = eff_title
 
-                    if sig.explicit_terminal is not None:
-                        term_kind = sig.explicit_terminal
+                    term_kind = sig.explicit_terminal
+                    if term_kind == "run.idle" and (
+                        sig.last_turn_end_kind is None or tr.pending_reply_req_id is not None
+                    ):
+                        if tr.phase == "awaiting_reply" and sig.awaiting_reply is not None:
+                            self._sync_reply_wait(events, tr, sig, ident, tr.turn_id, obs_iso)
+                        if tr.phase == "running":
+                            self._emit_to(events, "run.idle", ident, tr.turn_id, obs_iso, active=False)
+                            tr.phase = "inferred_idle" if sig.last_turn_end_kind is None else "idle"
+                        continue
+                    if term_kind is not None:
                         fail_rsn = sig.failure_reason if term_kind == "turn.failed" else None
-                        if not tr.ever_started and is_new:
-                            tr.ever_started, tr.turn_seq = True, 1
-                            tid = alias("turn", sid, "1")
-                            self._emit_to(events, "run.started", ident, tid, obs_iso, active=False)
+                        if is_new or prompt_adv:
+                            if tr.pending_reply_req_id is not None:
+                                self._emit_to(events, "reply.received", ident, tr.turn_id, obs_iso,
+                                              active=True, request_id=tr.pending_reply_req_id)
+                            tid = tr.turn_id = uuid4().hex
+                            if not tr.ever_started:
+                                self._emit_to(events, "run.started", ident, tid, obs_iso, active=False)
+                            tr.ever_started = True
                             self._emit_to(events, "turn.started", ident, tid, obs_iso, active=True)
                             self._emit_to(events, term_kind, ident, tid, obs_iso, active=False, failure_reason=fail_rsn)
-                        elif tr.phase in ("running", "awaiting_reply"):
-                            tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                        elif tr.phase in _OPEN_PHASES:
+                            tid = tr.turn_id
                             self._emit_to(
                                 events, term_kind, ident, tid, obs_iso,
                                 active=False, request_id=tr.pending_reply_req_id, failure_reason=fail_rsn,
@@ -365,30 +402,33 @@ class DshProjcachePoller:
                         continue
 
                     active_signal = progressed or sig.turn_open is True or sig.awaiting_reply
-                    if not active_signal and tr.phase not in ("running", "awaiting_reply"):
+                    if not active_signal and tr.phase not in _OPEN_PHASES:
                         continue
                     if not tr.ever_started:
-                        tr.ever_started, tr.turn_seq, tr.phase = True, 1, "running"
+                        tr.ever_started, tr.turn_id, tr.phase = True, uuid4().hex, "running"
                         tr.last_progress_at = now_ts
-                        tid = alias("turn", sid, "1")
+                        tid = tr.turn_id
                         self._emit_to(events, "run.started", ident, tid, obs_iso, active=False)
                         self._emit_to(events, "turn.started", ident, tid, obs_iso, active=True)
                         self._sync_reply_wait(events, tr, sig, ident, tid, obs_iso)
-                    elif tr.phase not in ("running", "awaiting_reply") or prompt_adv or open_seq_adv:
+                    elif tr.phase not in _OPEN_PHASES or prompt_adv or open_seq_adv:
                         if tr.pending_reply_req_id is not None:
-                            old_tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                            old_tid = tr.turn_id
                             self._emit_to(events, "reply.received", ident, old_tid, obs_iso, active=True, request_id=tr.pending_reply_req_id)
                             tr.pending_reply_req_id = None
-                        tr.turn_seq += 1
+                        tr.turn_id = uuid4().hex
                         tr.phase = "running"
                         tr.last_progress_at = now_ts
-                        tid = alias("turn", sid, str(tr.turn_seq))
+                        tid = tr.turn_id
                         self._emit_to(events, "turn.started", ident, tid, obs_iso, active=True)
                         self._sync_reply_wait(events, tr, sig, ident, tid, obs_iso)
                     else:
                         if progressed:
                             tr.last_progress_at = now_ts
-                        tid = alias("turn", sid, str(max(1, tr.turn_seq)))
+                            if tr.phase == "inferred_idle":
+                                tr.phase = "running"
+                                self._emit_to(events, "run.started", ident, tr.turn_id, obs_iso, active=True)
+                        tid = tr.turn_id
                         wait_emitted = self._sync_reply_wait(events, tr, sig, ident, tid, obs_iso)
                         if wait_emitted:
                             tr.last_progress_at = now_ts
@@ -396,7 +436,7 @@ class DshProjcachePoller:
                             self._emit_to(events, "run.observed", ident, tid, obs_iso, active=(tr.phase == "running"))
 
             for sid, tr in list(self._tracked.items()):
-                if tr.phase not in ("running", "awaiting_reply"):
+                if tr.phase not in _OPEN_PHASES:
                     continue
                 if sid in hook_set or alias("session", sid) in hook_set:
                     tr.phase, tr.pending_reply_req_id = "hook_managed", None
@@ -404,14 +444,14 @@ class DshProjcachePoller:
                     tr.phase = "archived" if sid in archived_sids else "ended"
                     if tr.identity_base is not None:
                         self._emit_to(
-                            events, "turn.ended", tr.identity_base, alias("turn", sid, str(max(1, tr.turn_seq))),
+                            events, "turn.ended", tr.identity_base, tr.turn_id,
                             obs_iso, active=False, request_id=tr.pending_reply_req_id,
                         )
                     tr.pending_reply_req_id = None
                 elif tr.phase == "running" and (now_ts - tr.last_progress_at) >= self.idle_seconds:
-                    tr.phase = "idle"
+                    tr.phase = "inferred_idle"
                     if tr.identity_base is not None:
-                        self._emit_to(events, "run.idle", tr.identity_base, alias("turn", sid, str(max(1, tr.turn_seq))), obs_iso, active=False)
+                        self._emit_to(events, "run.idle", tr.identity_base, tr.turn_id, obs_iso, active=False)
             return events
         except Exception:
             return []
