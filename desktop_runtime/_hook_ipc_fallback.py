@@ -331,13 +331,23 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                 supplied_resolutions = set()
                 acknowledged = 0
                 rejected_runs = set(opted_out_runs)
-                advanced_turns: dict[str, str] = {}
+                backfill_turns: dict[str, str] = {}
+                replace_lease_runs: set[str] = set()
+                lease_ts_us: dict[str, int] = {}
 
-                def _on_projected(_db, p_run, _ident, p_turn, p_closed, _sw, p_advanced):
+                def _on_projected(_db, p_run, _ident, p_turn, p_closed, _sw, p_replace, p_backfill, p_us=0):
                     if p_closed:
-                        advanced_turns.pop(p_run, None)
-                    elif p_advanced and isinstance(p_run, str) and isinstance(p_turn, str) and p_turn:
-                        advanced_turns[p_run] = p_turn
+                        backfill_turns.pop(p_run, None)
+                        replace_lease_runs.discard(p_run)
+                        lease_ts_us.pop(p_run, None)
+                    elif isinstance(p_run, str) and isinstance(p_turn, str) and p_turn:
+                        if p_replace:
+                            backfill_turns[p_run] = p_turn
+                            replace_lease_runs.add(p_run)
+                            lease_ts_us[p_run] = max(lease_ts_us.get(p_run, p_us), p_us)
+                        elif p_backfill:
+                            backfill_turns[p_run] = p_turn
+                            lease_ts_us.setdefault(p_run, p_us)
 
                 for ev, skipped in _terminal_batch(events):
                     payload = ev["payload"]
@@ -397,9 +407,7 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                         queue.db.execute("UPDATE hook_sessions SET raw_session_id=? "
                                          "WHERE run=? AND raw_session_id IS NULL", (sid, run))
                 if events:
-                    allowed_lease_runs = set(advanced_turns)
-                    expected_turns = advanced_turns
-                    replace_runs = set(advanced_turns)
+                    allowed_lease_runs, expected_turns, replace_runs = set(backfill_turns), backfill_turns, replace_lease_runs
                 else:
                     allowed_lease_runs, expected_turns, replace_runs = set(), {}, set()
                     for run, (s_turn, s_at) in session_meta.items():
@@ -411,8 +419,8 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                             expected_turns[run] = s_turn
                 effective_leases = {} if is_source_opted_out(data_dir, "codex") else validated_leases
                 apply_ipc_host_leases_in_tx(
-                    queue.db, effective_leases, rejected_runs=rejected_runs,
-                    allowed_runs=allowed_lease_runs, expected_turns=expected_turns, replace_runs=replace_runs,
+                    queue.db, effective_leases, rejected_runs=rejected_runs, allowed_runs=allowed_lease_runs,
+                    expected_turns=expected_turns, replace_runs=replace_runs, lease_timestamps_us=lease_ts_us,
                 )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")

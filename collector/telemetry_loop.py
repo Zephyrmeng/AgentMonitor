@@ -13,6 +13,7 @@ from ._usage_merge import merge_local_and_online_usage, retained_local_sources
 from ._win_codex_liveness import (
     cleanup_closed_host_leases,
     find_stale_windows_codex_sessions,
+    lease_matches_in_tx,
     load_host_leases,
 )
 from .claude_statusline_bridge import format_utc
@@ -392,7 +393,7 @@ class TelemetryLoop:
                 open_sessions = outbox.open_codex_sessions()
                 if open_sessions:
                     live_paths = self.liveness_probe() if self.liveness_probe is not None else None
-                    lease_turns: dict[str, str] = {}
+                    probed_leases: dict[str, tuple[int, str, str]] = {}
                     # Fail-safe invariant: None means lsof failed/timed out/errored — never cancel anything.
                     if live_paths is not None:
                         stale_runs = find_stale_codex_sessions(
@@ -404,7 +405,7 @@ class TelemetryLoop:
                         )
                     elif use_win_leases and getattr(outbox, "db", None) is not None:
                         leases = load_host_leases(outbox.db, open_sessions.keys(), include_turn=True)
-                        lease_turns = {rid: item[2] for rid, item in leases.items() if len(item) == 3}
+                        probed_leases = {rid: item for rid, item in leases.items() if len(item) == 3}
                         stale_runs = find_stale_windows_codex_sessions(
                             open_sessions,
                             leases,
@@ -416,8 +417,12 @@ class TelemetryLoop:
                         stale_runs = []
                     for run_id in stale_runs:
                         kw = {"cutoff_epoch": cutoff}
-                        if run_id in lease_turns:
-                            kw["expected_turn"] = lease_turns[run_id]
+                        if run_id in probed_leases:
+                            p_pid, p_sk, p_turn = probed_leases[run_id]
+                            kw["expected_turn"] = p_turn
+                            kw["expected_guard"] = (
+                                lambda db, r=run_id, t=p_turn, p=p_pid, k=p_sk: lease_matches_in_tx(db, r, t, p, k)
+                            )
                         event = outbox.cancel_stale_session(run_id, **kw)
                         if event is not None:
                             emitted.append(event)

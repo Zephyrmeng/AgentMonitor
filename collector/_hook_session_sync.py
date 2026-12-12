@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
 from collector._outbox_identity import (
@@ -10,6 +10,7 @@ from collector._outbox_identity import (
 )
 from shared.protocol._ordering import IPC_SETTLEMENT_PRODUCER, _Order, _Stamp
 from shared.protocol.reducer import _ACTIVITY, _RESOLVES, _RUN_TERMINALS, _TERMINAL, run_identity
+from shared.protocol.telemetry import _utc
 
 
 def _load_order(db, table, run):
@@ -94,6 +95,8 @@ def waiting_state(db, run, turn):
 
 
 _PROJECTION_OBSERVER: ContextVar = ContextVar("hook_session_projection_observer", default=None)
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_ONE_MICROSECOND = timedelta(microseconds=1)
 
 
 @contextmanager
@@ -184,8 +187,18 @@ class SessionSync:
             raw_sid = self.raw_sid
         store_hook_session(db, (run, identity, turn, int(closed), active_at, state, raw_sid),
                            current[1] if current else None)
-        advanced_turn_order = bool(advance_run or not current)
-        info = (db, run, identity, turn, bool(closed), bool(switched), advanced_turn_order)
+        prev_at = None
+        if current and current[3]:
+            try:
+                prev_at = _utc(current[3])
+            except ValueError:
+                prev_at = None
+        lease_replaceable = bool(
+            not closed and (not current or (advance_run and (switched or prev_at is None or stamp.at > prev_at)))
+        )
+        lease_backfillable = bool(not closed and (lease_replaceable or advance_run))
+        stamp_us = (stamp.at - _UNIX_EPOCH) // _ONE_MICROSECOND
+        info = (db, run, identity, turn, bool(closed), bool(switched), lease_replaceable, lease_backfillable, stamp_us)
         if callable(self.on_apply):
             self.on_apply(*info)
         observer = _PROJECTION_OBSERVER.get()

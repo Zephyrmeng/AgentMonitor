@@ -28,8 +28,20 @@ CREATE TABLE IF NOT EXISTS hook_host_leases (
     run TEXT PRIMARY KEY,
     turn TEXT NOT NULL,
     host_pid INTEGER NOT NULL,
-    host_start_key TEXT NOT NULL
+    host_start_key TEXT NOT NULL,
+    lease_at INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID
+"""
+_UPSERT_MONOTONIC_LEASE_SQL = """
+INSERT INTO hook_host_leases(run, turn, host_pid, host_start_key, lease_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(run) DO UPDATE SET
+    turn = excluded.turn,
+    host_pid = excluded.host_pid,
+    host_start_key = excluded.host_start_key,
+    lease_at = excluded.lease_at
+WHERE hook_host_leases.turn != excluded.turn
+   OR excluded.lease_at > hook_host_leases.lease_at
 """
 
 
@@ -55,15 +67,22 @@ def has_lease_table(db: sqlite3.Connection) -> bool:
     return row is not None
 
 
+def _lease_table_columns(db: sqlite3.Connection) -> set[str]:
+    return {row[1] for row in db.execute("PRAGMA table_info(hook_host_leases)").fetchall()}
+
+
 def _lease_table_has_turn(db: sqlite3.Connection) -> bool:
-    return any(row[1] == "turn" for row in db.execute("PRAGMA table_info(hook_host_leases)").fetchall())
+    return "turn" in _lease_table_columns(db)
 
 
 def ensure_lease_table(db: sqlite3.Connection) -> None:
     db.execute(LEASE_TABLE_SQL)
-    if not _lease_table_has_turn(db):
+    cols = _lease_table_columns(db)
+    if "turn" not in cols:
         db.execute("ALTER TABLE hook_host_leases ADD COLUMN turn TEXT NOT NULL DEFAULT ''")
         db.execute("DELETE FROM hook_host_leases WHERE turn = ''")
+    if "lease_at" not in cols:
+        db.execute("ALTER TABLE hook_host_leases ADD COLUMN lease_at INTEGER NOT NULL DEFAULT 0")
 
 
 def cleanup_closed_host_leases(db: sqlite3.Connection) -> None:
@@ -80,6 +99,18 @@ def cleanup_closed_host_leases(db: sqlite3.Connection) -> None:
         "AND hook_sessions.closed = 0 "
         "AND hook_sessions.turn = hook_host_leases.turn)"
     )
+
+
+def lease_matches_in_tx(
+    db: sqlite3.Connection, run_id: str, expected_turn: str, expected_pid: int, expected_start_key: str,
+) -> bool:
+    """Re-verify inside the cancellation write transaction that the probed dead lease was not rebound."""
+    if not has_lease_table(db) or not _lease_table_has_turn(db):
+        return False
+    row = db.execute(
+        "SELECT turn, host_pid, host_start_key FROM hook_host_leases WHERE run = ?", (run_id,),
+    ).fetchone()
+    return bool(row and row[0] == expected_turn and row[1] == expected_pid and row[2] == expected_start_key)
 
 
 def load_host_leases(db: sqlite3.Connection, run_ids=None, *, include_turn: bool = False):
@@ -137,7 +168,9 @@ def observe_record_with_lease(
         effective_lease = None
     target_db = queue.db
 
-    def _sync_in_tx(db, run_id, raw_ident, turn, closed, _switched, advanced_turn_order):
+    def _sync_in_tx(
+        db, run_id, raw_ident, turn, closed, _switched, lease_replaceable, lease_backfillable, stamp_us=0,
+    ):
         if db is not target_db or not isinstance(run_id, str) or not run_id:
             return
         try:
@@ -153,14 +186,25 @@ def observe_record_with_lease(
         if not isinstance(turn, str) or not turn:
             return
         if effective_lease is not None:
-            if advanced_turn_order:
+            if lease_replaceable:
                 ensure_lease_table(db)
                 db.execute(
-                    "INSERT OR REPLACE INTO hook_host_leases(run, turn, host_pid, host_start_key) VALUES (?, ?, ?, ?)",
-                    (run_id, turn, effective_lease[0], effective_lease[1]),
+                    _UPSERT_MONOTONIC_LEASE_SQL,
+                    (run_id, turn, effective_lease[0], effective_lease[1], int(stamp_us)),
+                )
+            elif lease_backfillable:
+                ensure_lease_table(db)
+                db.execute("DELETE FROM hook_host_leases WHERE run = ? AND (turn = '' OR turn != ?)", (run_id, turn))
+                db.execute(
+                    "INSERT OR IGNORE INTO hook_host_leases(run, turn, host_pid, host_start_key, lease_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (run_id, turn, effective_lease[0], effective_lease[1], int(stamp_us)),
                 )
         elif has_lease_table(db):
-            db.execute("DELETE FROM hook_host_leases WHERE run = ? AND (turn = '' OR turn != ?)", (run_id, turn))
+            if not _lease_table_has_turn(db):
+                db.execute("DELETE FROM hook_host_leases WHERE run = ?", (run_id,))
+            else:
+                db.execute("DELETE FROM hook_host_leases WHERE run = ? AND (turn = '' OR turn != ?)", (run_id, turn))
 
     with observe_session_projections(_sync_in_tx):
         return observe_fn(record, source, redactor, queue)
@@ -212,10 +256,12 @@ def apply_ipc_host_leases_in_tx(
     allowed_runs: set[str] | None = None,
     expected_turns: dict[str, str] | None = None,
     replace_runs: set[str] | None = None,
+    lease_timestamps_us: dict[str, int] | None = None,
 ) -> None:
     if leases:
-        replace_rows: list[tuple[str, str, int, str]] = []
-        insert_only_rows: list[tuple[str, str, int, str]] = []
+        replace_rows: list[tuple[str, str, int, str, int]] = []
+        insert_only_rows: list[tuple[str, str, int, str, int]] = []
+        ts_map = lease_timestamps_us or {}
         for run_id, (pid, start_key) in leases.items():
             if run_id in rejected_runs or (allowed_runs is not None and run_id not in allowed_runs):
                 continue
@@ -232,19 +278,18 @@ def apply_ipc_host_leases_in_tx(
             except ValueError:
                 continue
             if isinstance(ident, dict) and ident.get("source") in CODEX_CANONICAL_SOURCES:
+                stamp_us = int(ts_map.get(run_id, 0))
                 target = replace_rows if (replace_runs is None or run_id in replace_runs) else insert_only_rows
-                target.append((run_id, db_turn, pid, start_key))
+                target.append((run_id, db_turn, pid, start_key, stamp_us))
         if replace_rows or insert_only_rows:
             ensure_lease_table(db)
             cleanup_closed_host_leases(db)
             if replace_rows:
-                db.executemany(
-                    "INSERT OR REPLACE INTO hook_host_leases(run, turn, host_pid, host_start_key) VALUES (?, ?, ?, ?)",
-                    replace_rows,
-                )
+                db.executemany(_UPSERT_MONOTONIC_LEASE_SQL, replace_rows)
             if insert_only_rows:
                 db.executemany(
-                    "INSERT OR IGNORE INTO hook_host_leases(run, turn, host_pid, host_start_key) VALUES (?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO hook_host_leases(run, turn, host_pid, host_start_key, lease_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
                     insert_only_rows,
                 )
     cleanup_closed_host_leases(db)

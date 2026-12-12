@@ -93,10 +93,10 @@ internal fun ControlActionSheet(
 
     val controllable = controlState.isActionControllable(action, isDirectLan)
     val allowed = if (controllable) action.allowedKinds.filter { controlState.deviceScope.allows(it) } else emptyList()
-    var detailExpanded by remember(action.actionId) { mutableStateOf(false) }
-    var denyReason by remember(action.actionId) { mutableStateOf("") }
-    var replyText by remember(action.actionId) { mutableStateOf("") }
-    var confirmCancel by remember(action.actionId) { mutableStateOf(false) }
+    var detailExpanded by remember(action.actionId, action.createdAt) { mutableStateOf(false) }
+    var denyReason by remember(action.actionId, action.createdAt) { mutableStateOf("") }
+    var replyText by remember(action.actionId, action.createdAt) { mutableStateOf("") }
+    var confirmCancel by remember(action.actionId, action.createdAt) { mutableStateOf(false) }
     val scrimInteraction = remember { MutableInteractionSource() }
     val sheetInteraction = remember { MutableInteractionSource() }
 
