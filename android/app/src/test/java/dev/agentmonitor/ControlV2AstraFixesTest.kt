@@ -20,6 +20,17 @@ import org.junit.Test
 
 class ControlV2AstraFixesTest {
 
+    private class StubTransport(
+        private val onSubmit: suspend (ControlCommandRequest) -> ControlSubmitResult = {
+            ControlSubmitResult.Applied(it.commandId)
+        },
+        private val onQuery: suspend (String) -> ControlQueryResult = { ControlQueryResult.NotFound },
+    ) : ControlTransport {
+        override suspend fun fetchState() = ControlStateFetchResult.Unavailable("unused")
+        override suspend fun submitCommand(request: ControlCommandRequest) = onSubmit(request)
+        override suspend fun queryCommand(commandId: String) = onQuery(commandId)
+    }
+
     @Test
     fun recordOutcomeEnforcesExpectedCommandIdAndNeverDowngradesTerminalToUnknown() {
         val storage = MemoryStringStorage()
@@ -29,32 +40,20 @@ class ControlV2AstraFixesTest {
         assertNull(
             "mismatched commandId must not mutate journal",
             journal.recordOutcome(
-                CONTROL_ACTION_ID,
-                CONTROL_CREATED_AT,
-                ControlJournalStatus.APPLIED,
-                "wrong",
-                expectedCommandId = "cmd-other",
+                CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlJournalStatus.APPLIED, "wrong", "cmd-other",
             ),
         )
         assertEquals(ControlJournalStatus.CLAIMED, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
 
         val settled = journal.recordOutcome(
-            CONTROL_ACTION_ID,
-            CONTROL_CREATED_AT,
-            ControlJournalStatus.APPLIED,
-            "ok",
-            expectedCommandId = "cmd-1",
+            CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlJournalStatus.APPLIED, "ok", expectedCommandId = "cmd-1",
         )
         assertEquals(ControlJournalStatus.APPLIED, settled?.status)
 
         assertNull(
             "late UNKNOWN must never overwrite terminal APPLIED",
             journal.recordOutcome(
-                CONTROL_ACTION_ID,
-                CONTROL_CREATED_AT,
-                ControlJournalStatus.UNKNOWN,
-                "late_timeout",
-                expectedCommandId = "cmd-1",
+                CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlJournalStatus.UNKNOWN, "late_timeout", "cmd-1",
             ),
         )
         assertEquals(ControlJournalStatus.APPLIED, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
@@ -78,27 +77,15 @@ class ControlV2AstraFixesTest {
                 val journal = ControlJournalStore(idGenerator = { ids.removeFirst() })
                 journal.claim(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
                 journal.recordOutcome(
-                    CONTROL_ACTION_ID,
-                    CONTROL_CREATED_AT,
-                    ControlJournalStatus.UNKNOWN,
-                    "interrupted",
-                    expectedCommandId = "cmd-1",
+                    CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlJournalStatus.UNKNOWN, "interrupted", "cmd-1",
                 )
 
                 val notifQueryEntered = CompletableDeferred<String>()
                 val releaseNotifQuery = CompletableDeferred<ControlQueryResult>()
-                var uiQueryResult: ControlQueryResult = ControlQueryResult.NotFound
-                val uiTransport = object : ControlTransport {
-                    override suspend fun fetchState(): ControlStateFetchResult =
-                        ControlStateFetchResult.Unavailable("unused")
-                    override suspend fun submitCommand(request: ControlCommandRequest): ControlSubmitResult =
-                        ControlSubmitResult.Applied(request.commandId)
-                    override suspend fun queryCommand(commandId: String): ControlQueryResult = uiQueryResult
-                }
                 val coordinator = ControlRuntimeCoordinator(
                     scope = appScope,
                     journal = journal,
-                    transportFactory = { uiTransport },
+                    transportFactory = { StubTransport(onQuery = { ControlQueryResult.NotFound }) },
                     delayFn = {},
                 )
                 coordinator.onDirectStreamAttached(endpointFor(8443))
@@ -121,39 +108,30 @@ class ControlV2AstraFixesTest {
                     delayFn = {},
                 )
 
-                // 1) Notification starts reconciling cmd-1 and blocks on query.
                 val slowNotif = async(Dispatchers.Default) { notifHandler.quickApprove() }
                 assertEquals("cmd-1", withTimeout(3_000L) { notifQueryEntered.await() })
 
-                // 2) UI also reconciles cmd-1, receives COMMAND_NOT_FOUND (404), and unlocks the pin.
                 assertIs<ControlSubmitResult.Uncertain>(coordinator.submitAction(actionFor(), ControlKind.APPROVE))
                 assertNull(journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT))
 
-                // 3) User explicitly chooses DENY, minting and settling cmd-2.
                 val freshDeny = coordinator.submitAction(actionFor(), ControlKind.DENY, reason = "改选拒绝")
                 assertEquals("cmd-2", assertIs<ControlSubmitResult.Applied>(freshDeny).commandId)
                 coordinator.clearFeedback()
 
-                // 4) Notification's stale query for cmd-1 finally arrives; cmd-2 must survive untouched.
                 releaseNotifQuery.complete(lateOldQuery)
                 assertEquals(NotificationControlOutcome.UNCERTAIN, withTimeout(3_000L) { slowNotif.await() })
 
                 val finalEntry = journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)
                 assertEquals("cmd-2", finalEntry?.commandId)
-                assertEquals(ControlJournalKindAndStatus(ControlKind.DENY, ControlJournalStatus.APPLIED),
-                    ControlJournalKindAndStatus(finalEntry?.kind, finalEntry?.status))
-                assertTrue("stale cmd-1 completion must not emit misleading notification feedback", notifFeedbacks.isEmpty())
+                assertEquals(ControlKind.DENY, finalEntry?.kind)
+                assertEquals(ControlJournalStatus.APPLIED, finalEntry?.status)
+                assertTrue("stale cmd-1 completion must not emit notification feedback", notifFeedbacks.isEmpty())
                 assertNull(coordinator.feedback.value)
             } finally {
                 appScope.cancel()
             }
         }
     }
-
-    private data class ControlJournalKindAndStatus(
-        val kind: ControlKind?,
-        val status: ControlJournalStatus?,
-    )
 
     @Test
     fun queryCommandClassifiesOnlyExplicitCommandNotFoundPayloadAsNotFound() = runBlocking {
@@ -169,21 +147,13 @@ class ControlV2AstraFixesTest {
             }
         }
 
-        for (ambiguousBody in listOf(
-            "",
-            "<html>404 Not Found</html>",
-            """{"error":"NOT_FOUND","message":"generic route missing"}""",
-        )) {
-            ControlTestHttpServer {
-                ControlHttpResponse(404, ambiguousBody)
-            }.use { server ->
+        for (ambiguousBody in listOf("", "<html>404 Not Found</html>", """{"error":"NOT_FOUND"}""")) {
+            ControlTestHttpServer { ControlHttpResponse(404, ambiguousBody) }.use { server ->
                 val journal = ControlJournalStore(idGenerator = { CONTROL_COMMAND_ID })
                 journal.claim(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
                 journal.recordOutcome(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlJournalStatus.UNKNOWN, "timeout")
                 val coordinator = ControlRuntimeCoordinator(
-                    scope = this,
-                    journal = journal,
-                    transportFactory = { server.client() },
+                    scope = this, journal = journal, transportFactory = { server.client() },
                 )
                 coordinator.onDirectStreamAttached(endpointFor(server.port))
                 coordinator.onControlStateFrame(controlState())
@@ -206,69 +176,51 @@ class ControlV2AstraFixesTest {
             val finishA = CompletableDeferred<ControlSubmitResult>()
             val enteredB = CompletableDeferred<Unit>()
             val finishB = CompletableDeferred<ControlSubmitResult>()
-            val endpointA = endpointFor(8443).copy(profileId = "host-a")
-            val endpointB = endpointFor(9443).copy(profileId = "host-b")
-
             val coordinator = ControlRuntimeCoordinator(
                 scope = appScope,
                 journal = ControlJournalStore(),
                 transportFactory = { ep ->
-                    object : ControlTransport {
-                        override suspend fun fetchState() = ControlStateFetchResult.Unavailable("unused")
-                        override suspend fun queryCommand(commandId: String) = ControlQueryResult.NotFound
-                        override suspend fun submitCommand(request: ControlCommandRequest): ControlSubmitResult =
-                            if (ep.profileId == "host-a") {
-                                enteredA.complete(Unit)
-                                finishA.await()
-                            } else {
-                                enteredB.complete(Unit)
-                                finishB.await()
-                            }
-                    }
+                    StubTransport(onSubmit = {
+                        if (ep.profileId == "host-a") {
+                            enteredA.complete(Unit)
+                            finishA.await()
+                        } else {
+                            enteredB.complete(Unit)
+                            finishB.await()
+                        }
+                    })
                 },
                 delayFn = {},
             )
 
             val actionA = actionFor(createdAt = "2026-12-04T00:00:00Z")
             val actionB = actionFor(createdAt = "2026-12-04T00:02:00Z")
-            coordinator.onDirectStreamAttached(endpointA)
+            coordinator.onDirectStreamAttached(endpointFor(8443).copy(profileId = "host-a"))
             coordinator.onControlStateFrame(controlState(actions = listOf(actionA)))
             val genA = coordinator.currentConnectionGeneration()
-            val jobA = launch(Dispatchers.Default) {
-                coordinator.submitAction(actionA, ControlKind.APPROVE)
-            }
+            val jobA = launch(Dispatchers.Default) { coordinator.submitAction(actionA, ControlKind.APPROVE) }
             withTimeout(3_000L) { enteredA.await() }
             assertEquals(setOf(CONTROL_ACTION_ID), coordinator.inFlightActionIds.value)
 
-            // Disconnecting clears stuck in-flight UI state right away.
             coordinator.onStreamDisconnected()
             assertTrue(coordinator.inFlightActionIds.value.isEmpty())
 
-            // Attach B and start submitting an action that shares the same actionId on B.
-            coordinator.onDirectStreamAttached(endpointB)
+            coordinator.onDirectStreamAttached(endpointFor(9443).copy(profileId = "host-b"))
             coordinator.onControlStateFrame(controlState(actions = listOf(actionB)))
             val genB = coordinator.currentConnectionGeneration()
             assertTrue(genB > genA)
-            val jobB = launch(Dispatchers.Default) {
-                coordinator.submitAction(actionB, ControlKind.APPROVE)
-            }
+            val jobB = launch(Dispatchers.Default) { coordinator.submitAction(actionB, ControlKind.APPROVE) }
             withTimeout(3_000L) { enteredB.await() }
             assertEquals(setOf(CONTROL_ACTION_ID), coordinator.inFlightActionIds.value)
 
-            // A's late completion must neither clear B's in-flight marker nor dismiss B's open sheet.
             val resultA = ControlSubmitResult.Applied("cmd-a")
             finishA.complete(resultA)
             jobA.join()
             assertEquals(setOf(CONTROL_ACTION_ID), coordinator.inFlightActionIds.value)
             assertFalse(
                 shouldDismissControlSheetAfterSubmit(
-                    result = resultA,
-                    submittedGeneration = genA,
-                    currentGeneration = coordinator.currentConnectionGeneration(),
-                    submittedActionId = actionA.actionId,
-                    submittedCreatedAt = actionA.createdAt,
-                    currentSelectedActionId = actionB.actionId,
-                    currentPendingActions = coordinator.state.value.pendingActions,
+                    resultA, genA, coordinator.currentConnectionGeneration(),
+                    actionA.actionId, actionA.createdAt, actionB.actionId, coordinator.state.value.pendingActions,
                 ),
             )
 
@@ -278,36 +230,20 @@ class ControlV2AstraFixesTest {
             assertTrue(coordinator.inFlightActionIds.value.isEmpty())
             assertTrue(
                 shouldDismissControlSheetAfterSubmit(
-                    result = resultB,
-                    submittedGeneration = genB,
-                    currentGeneration = coordinator.currentConnectionGeneration(),
-                    submittedActionId = actionB.actionId,
-                    submittedCreatedAt = actionB.createdAt,
-                    currentSelectedActionId = actionB.actionId,
-                    currentPendingActions = coordinator.state.value.pendingActions,
-                ),
-            )
-            // Same generation, but user opened a different action or action was repinned: do not dismiss.
-            assertFalse(
-                shouldDismissControlSheetAfterSubmit(
-                    result = resultB,
-                    submittedGeneration = genB,
-                    currentGeneration = genB,
-                    submittedActionId = actionB.actionId,
-                    submittedCreatedAt = actionB.createdAt,
-                    currentSelectedActionId = "other-action",
-                    currentPendingActions = emptyList(),
+                    resultB, genB, coordinator.currentConnectionGeneration(),
+                    actionB.actionId, actionB.createdAt, actionB.actionId, coordinator.state.value.pendingActions,
                 ),
             )
             assertFalse(
                 shouldDismissControlSheetAfterSubmit(
-                    result = ControlSubmitResult.AlreadyResolved("cmd-b"),
-                    submittedGeneration = genB,
-                    currentGeneration = genB,
-                    submittedActionId = actionB.actionId,
-                    submittedCreatedAt = actionB.createdAt,
-                    currentSelectedActionId = actionB.actionId,
-                    currentPendingActions = listOf(actionB.copy(createdAt = "2026-12-04T00:04:00Z")),
+                    resultB, genB, genB, actionB.actionId, actionB.createdAt, "other-action", emptyList(),
+                ),
+            )
+            assertFalse(
+                shouldDismissControlSheetAfterSubmit(
+                    ControlSubmitResult.AlreadyResolved("cmd-b"), genB, genB,
+                    actionB.actionId, actionB.createdAt, actionB.actionId,
+                    listOf(actionB.copy(createdAt = "2026-12-04T00:04:00Z")),
                 ),
             )
         } finally {
@@ -318,56 +254,163 @@ class ControlV2AstraFixesTest {
     @Test
     fun oversizedObservationExceptionPreservesExponentialBackoffAndDetailScreenAvoidsDuplicateStaleHint() = runBlocking {
         val profile = ConnectionProfile(
-            "lan-single",
-            ConnectionMode.LAN,
-            "Desktop",
-            "https://192.168.1.2:8765/",
-            serviceName = "desktop",
+            "lan-single", ConnectionMode.LAN, "Desktop", "https://192.168.1.2:8765/", serviceName = "desktop",
         )
         val lanExit = directAttemptFailure(
-            failure = OversizedObservationException("exceeds 4 MiB"),
-            profile = profile,
-            selected = null,
-            cooldowns = EndpointCooldowns(),
-            setPhase = {},
-            hasReadyAlternate = { false },
-            checkAuthorization = { true },
+            OversizedObservationException("exceeds 4 MiB"), profile, null, EndpointCooldowns(), {}, { false }, { true },
         )
         assertEquals(AttemptExit.OVERSIZED, lanExit)
         assertFalse(shouldResetReconnectBackoff(hadConnection = true, exit = AttemptExit.OVERSIZED))
         assertTrue(shouldResetReconnectBackoff(hadConnection = true, exit = AttemptExit.DISCONNECTED))
 
-        // Consecutive post-handshake oversized frames escalate 1s -> 2s -> 4s -> 8s instead of resetting to 1s.
         var waitMillis = 1_000L
         val schedule = mutableListOf<Long>()
         repeat(4) {
-            if (shouldResetReconnectBackoff(hadConnection = true, exit = AttemptExit.OVERSIZED)) {
-                waitMillis = 1_000L
-            }
+            if (shouldResetReconnectBackoff(hadConnection = true, exit = AttemptExit.OVERSIZED)) waitMillis = 1_000L
             schedule += waitMillis
             waitMillis = nextReconnectWaitMillis(waitMillis, interruptedEarly = false)
         }
         assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L), schedule)
 
-        // R19: RunDetail hero shows stale hint once; detail activity card uses DisplayMapper.activityLine(run).
         val baseSnap = requireNotNull(SampleScenarios.build(SampleScenario.RUNNING_ONLY)).received.snapshot
         val t0 = Instant.parse("2026-12-05T10:00:00Z")
-        val staleRef = t0.plusSeconds(1_800L).toString()
         val run = baseSnap.runs.first().copy(
-            workState = WorkState.RUNNING,
-            stateObservedAt = t0.toString(),
-            activity = ActivityKind.THINKING,
-            activityDetail = null,
+            workState = WorkState.RUNNING, stateObservedAt = t0.toString(),
+            activity = ActivityKind.THINKING, activityDetail = null,
         )
         val heroTime = detailHeroTimeLabel(
-            run = run,
-            pending = null,
-            dataAsOf = t0.toString(),
-            today = LocalDate.of(2026, 12, 5),
-            zoneId = ZoneId.of("Asia/Shanghai"),
-            referenceAt = staleRef,
+            run = run, pending = null, dataAsOf = t0.toString(),
+            today = LocalDate.of(2026, 12, 5), zoneId = ZoneId.of("Asia/Shanghai"),
+            referenceAt = t0.plusSeconds(1_800L).toString(),
         )
         assertTrue(heroTime.label.contains(DisplayMapper.STALE_ACTIVITY_HINT))
         assertEquals("思考中", DisplayMapper.activityLine(run))
+    }
+
+    @Test
+    fun sameGenerationRepinnedCreatedAtSurvivesLateTerminalResponseAndKeepsSheetOpen() = runBlocking {
+        val appScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val enteredOld = CompletableDeferred<ControlCommandRequest>()
+            val finishOld = CompletableDeferred<ControlSubmitResult>()
+            var cleanups = 0
+            val coordinator = ControlRuntimeCoordinator(
+                scope = appScope,
+                journal = ControlJournalStore(idGenerator = { "cmd-old-pin" }),
+                transportFactory = {
+                    StubTransport(onSubmit = { req ->
+                        enteredOld.complete(req)
+                        finishOld.await()
+                    })
+                },
+                delayFn = {},
+                onTerminalCleanup = { cleanups++ },
+            )
+
+            val oldAction = actionFor(createdAt = "2026-12-04T00:00:00Z")
+            val repinnedAction = actionFor(createdAt = "2026-12-04T00:02:00Z")
+            coordinator.onDirectStreamAttached(endpointFor(8443))
+            coordinator.onControlStateFrame(controlState(actions = listOf(oldAction)))
+            val gen = coordinator.currentConnectionGeneration()
+
+            val oldJob = async(Dispatchers.Default) { coordinator.submitAction(oldAction, ControlKind.APPROVE) }
+            withTimeout(3_000L) { enteredOld.await() }
+
+            // Desktop re-emits the same actionId with a newer createdAt within the SAME connection generation.
+            coordinator.onControlStateFrame(controlState(actions = listOf(repinnedAction)))
+            coordinator.clearFeedback()
+
+            val oldResult = ControlSubmitResult.Applied("cmd-old-pin")
+            finishOld.complete(oldResult)
+            assertIs<ControlSubmitResult.Applied>(withTimeout(3_000L) { oldJob.await() })
+
+            assertEquals(
+                ControlJournalStatus.APPLIED,
+                coordinator.journal.entryFor(CONTROL_ACTION_ID, oldAction.createdAt)?.status,
+            )
+            assertEquals(listOf(repinnedAction), coordinator.state.value.pendingActions)
+            assertNull("late response for old pin must not emit misleading feedback", coordinator.feedback.value)
+            assertEquals(0, cleanups)
+            assertFalse(
+                shouldDismissControlSheetAfterSubmit(
+                    oldResult, gen, coordinator.currentConnectionGeneration(),
+                    oldAction.actionId, oldAction.createdAt, repinnedAction.actionId,
+                    coordinator.state.value.pendingActions,
+                ),
+            )
+        } finally {
+            appScope.cancel()
+        }
+    }
+
+    @Test
+    fun sameGenerationSlowReconcileFinallyDoesNotClearConcurrentFreshSubmitInFlightMarker() = runBlocking {
+        val appScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val ids = ArrayDeque(listOf("cmd-1", "cmd-2"))
+            val journal = ControlJournalStore(idGenerator = { ids.removeFirst() })
+            journal.claim(CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlKind.APPROVE)
+            journal.recordOutcome(
+                CONTROL_ACTION_ID, CONTROL_CREATED_AT, ControlJournalStatus.UNKNOWN, "interrupted", "cmd-1",
+            )
+
+            val uiQueryEntered = CompletableDeferred<String>()
+            val finishUiQuery = CompletableDeferred<ControlQueryResult>()
+            val freshSubmitEntered = CompletableDeferred<String>()
+            val finishFreshSubmit = CompletableDeferred<ControlSubmitResult>()
+            val coordinator = ControlRuntimeCoordinator(
+                scope = appScope,
+                journal = journal,
+                transportFactory = {
+                    StubTransport(
+                        onSubmit = { req ->
+                            freshSubmitEntered.complete(req.commandId)
+                            finishFreshSubmit.await()
+                        },
+                        onQuery = { cid ->
+                            uiQueryEntered.complete(cid)
+                            finishUiQuery.await()
+                        },
+                    )
+                },
+                delayFn = {},
+            )
+            coordinator.onDirectStreamAttached(endpointFor(8443))
+            coordinator.onControlStateFrame(controlState())
+
+            val slowReconcile = async(Dispatchers.Default) {
+                coordinator.submitAction(actionFor(), ControlKind.APPROVE)
+            }
+            assertEquals("cmd-1", withTimeout(3_000L) { uiQueryEntered.await() })
+            assertEquals(setOf(CONTROL_ACTION_ID), coordinator.inFlightActionIds.value)
+
+            val notifHandler = quickHandler(
+                journal = journal,
+                fetch = { ControlStateFetchResult.Success(controlState()) },
+                query = { ControlQueryResult.NotFound },
+            )
+            assertEquals(NotificationControlOutcome.UNCERTAIN, notifHandler.quickApprove())
+            assertNull(journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT))
+
+            val freshSubmit = async(Dispatchers.Default) {
+                coordinator.submitAction(actionFor(), ControlKind.DENY, reason = "重新提交")
+            }
+            assertEquals("cmd-2", withTimeout(3_000L) { freshSubmitEntered.await() })
+            assertEquals(setOf(CONTROL_ACTION_ID), coordinator.inFlightActionIds.value)
+
+            // Slow reconcile for cmd-1 finishes first: cmd-2's in-flight marker MUST stay active.
+            finishUiQuery.complete(ControlQueryResult.Unavailable("late timeout"))
+            assertIs<ControlSubmitResult.Uncertain>(withTimeout(3_000L) { slowReconcile.await() })
+            assertEquals(setOf(CONTROL_ACTION_ID), coordinator.inFlightActionIds.value)
+            assertEquals("cmd-2", journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.commandId)
+            assertEquals(ControlJournalStatus.CLAIMED, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
+
+            finishFreshSubmit.complete(ControlSubmitResult.Applied("cmd-2"))
+            assertIs<ControlSubmitResult.Applied>(withTimeout(3_000L) { freshSubmit.await() })
+            assertTrue(coordinator.inFlightActionIds.value.isEmpty())
+            assertEquals(ControlJournalStatus.APPLIED, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
+        } finally {
+            appScope.cancel()
+        }
     }
 }
