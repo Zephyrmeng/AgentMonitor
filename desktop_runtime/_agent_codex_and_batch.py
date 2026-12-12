@@ -261,9 +261,10 @@ def attach_agent_discovery_fields(mgr, agent: str, status_dict: dict[str, object
 
 def sync_agent_opt_out(data_dir: Path, agent: str, action: str, result: dict[str, object]) -> dict[str, object]:
     st = str(result.get("status") or "")
+    connected = st.startswith("connected_") or st == "awaiting_trust"
     if action == "disable" and st in ("not_enabled", "not_installed"):
         set_agent_opt_out(data_dir, agent, True)
-    elif action in ("enable", "repair") and (st.startswith("connected_") or st == "awaiting_trust"):
+    elif connected and (action in ("enable", "repair") or result.get("can_disable") is True):
         set_agent_opt_out(data_dir, agent, False)
     result["opted_out"] = is_agent_opted_out(data_dir, agent)
     return result

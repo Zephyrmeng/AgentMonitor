@@ -191,10 +191,8 @@ def install_recorded_kimi(raw: bytes | None, hooks_list: list, desired: dict, re
     return new_bytes, slots
 
 
-def install_recorded_json(
-    agent: str, path: Path, doc: dict, groups: dict, desired: dict,
-    record: dict | None, missing: list[str], *, platform: str, env: dict,
-) -> dict:
+def install_recorded_json(agent: str, path: Path, doc: dict, groups: dict, desired: dict,
+                          record: dict | None, missing: list[str], *, platform: str, env: dict) -> dict:
     old = record["slots"] if record else {}
     states, _ = codex_state(path, platform=platform, env=env) if agent == "codex" else ({}, False)
     if not record and contains_unowned(agent, groups, desired):
@@ -289,10 +287,10 @@ def load_salvage_entries(manifest: Path) -> dict[str, dict]:
     return {}
 
 
-def discover_live_corrupt_entries(
-    paths: dict[str, Path], state_file: Path, command_fn, entries: dict[str, dict],
-) -> dict[str, dict]:
+def discover_live_corrupt_entries(paths: dict[str, Path], state_file: Path, command_fn, entries: dict[str, dict],
+                                  *, home: Path | None = None, env: dict | None = None) -> dict[str, dict]:
     """Seed corrupt-recovery placeholders ONLY for agents with live instance-owned hooks on disk."""
+    from ._agent_opt_out import discover_antigravity_native_corrupt_entry
     for agent in NAMES:
         if agent in entries:
             continue
@@ -303,6 +301,12 @@ def discover_live_corrupt_entries(
                 if has_live_dsh_instance_hooks(path, state_file, expected_cmd):
                     entries[agent] = {"path": str(path), "corrupt_manifest": True}
                 continue
+            if agent == "antigravity":
+                expected_cmd, _ = command_fn(agent)
+                native_rec = discover_antigravity_native_corrupt_entry(home, env, path, state_file, expected_cmd)
+                if native_rec is not None:
+                    entries[agent] = native_rec
+                    continue
             if not plain_file(path):
                 continue
             expected_cmd, _ = command_fn(agent)
@@ -422,10 +426,8 @@ def salvage_remove_json(agent: str, doc: dict, groups: dict, record: object, sta
     return changed
 
 
-def salvage_install_json(
-    agent: str, path: Path, doc: dict, groups: dict, desired: dict,
-    state_file: Path, expected_cmd: str, *, platform: str, env: dict,
-) -> dict:
+def salvage_install_json(agent: str, path: Path, doc: dict, groups: dict, desired: dict,
+                         state_file: Path, expected_cmd: str, *, platform: str, env: dict) -> dict:
     if agent == "antigravity":
         groups[_AG_GROUP] = deepcopy(desired[_AG_GROUP])
         return {_AG_GROUP: {"index": None, "group": desired[_AG_GROUP]}}
@@ -466,9 +468,8 @@ def salvage_install_json(
     return slots
 
 
-def salvage_kimi(
-    action: str, raw: bytes | None, hooks_list: list, desired: dict, state_file: Path, expected_cmd: str,
-) -> tuple[bytes | None, dict | None]:
+def salvage_kimi(action: str, raw: bytes | None, hooks_list: list, desired: dict,
+                 state_file: Path, expected_cmd: str) -> tuple[bytes | None, dict | None]:
     owned_idxs = [i for i, it in enumerate(hooks_list) if is_instance_handler("kimi_code", it, state_file, expected_cmd)]
     if action == "disable":
         if not owned_idxs:

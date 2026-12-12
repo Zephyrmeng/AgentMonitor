@@ -74,6 +74,8 @@ class LanRuntime:
         async def revoke():
             async with self.authorization_gate:
                 await asyncio.to_thread(self.pairings.revoke_phone, phone_id)
+                if self.control_gate is not None:
+                    self.control_gate.revoke_phone(phone_id)
                 targets = await self.relay.begin_phone_revocation(phone_id)
             return await self.relay.finish_phone_revocation(targets)
         return await asyncio.shield(revoke())

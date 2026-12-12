@@ -21,7 +21,7 @@ from ._core_autostart import DesktopAutostart
 from ._core_ipc import IPCError, create_ipc_app
 from ._core_control_ops import (
     core_control_audit, core_control_state, core_observe_local_resolution,
-    core_set_device_scope, core_toggle_control, init_core_control)
+    core_revoke_phone, core_set_device_scope, core_toggle_control, init_core_control)
 from ._core_remote import build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile
 from ._core_status import inspect_activity
 from ._core_v12_ops import (
@@ -360,14 +360,7 @@ class DesktopCore:
         return {"cancelled": True}
 
     async def revoke_phone(self, phone_id):
-        if not any(phone["phone_id"] == phone_id for phone in self.pairings.list_phones()):
-            raise IPCError(404, "phone_not_found", "This phone was not found.", "Refresh paired phones.", False)
-        if self.lan_running:
-            disconnected = await self.lan.revoke_phone(phone_id)
-        else:
-            self.pairings.revoke_phone(phone_id)
-            disconnected = 0
-        return {"revoked": True, "disconnected_streams": disconnected}
+        return await core_revoke_phone(self, phone_id)
 
     def interfaces(self):
         phys = network.list_lan_interfaces()

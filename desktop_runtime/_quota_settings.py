@@ -153,6 +153,9 @@ def _make_dsh_passive_callbacks(sender, resolved_data_dir: Path, board_observer=
     cache: list = [None, False]  # [(mtime_ns, size), enabled]
 
     def is_enabled() -> bool:
+        from ._agent_opt_out import is_agent_opted_out
+        if is_agent_opted_out(resolved_data_dir, "deepseek_harness"):
+            return False
         try:
             st = manifest_path.stat()
         except OSError:

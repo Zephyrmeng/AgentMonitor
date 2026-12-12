@@ -1,8 +1,8 @@
 """In-process approval gate for the V1.3 control-v2 plane; nothing here executes agent code."""
-
 from __future__ import annotations
 
 import asyncio, threading, time
+from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
 from typing import Callable
@@ -12,7 +12,8 @@ from shared.protocol.control import (
     utc_now_iso, validate_control_command, validate_pending_action, validate_scope)
 from ._control_gate_helpers import (
     PendingEntry, action_fingerprint, admission_result, device_pending_actions,
-    redact_action_display, remember_limited, target_matches, valid_duration, wake_waiters,
+    redact_action_display, remember_limited, remember_set_limited, target_matches,
+    unclaimed_phone_targets, valid_duration, wake_waiters,
 )
 from .control_audit import AuditUnavailableError, ControlAuditLog
 from .control_dispatch import ControlCommandStore
@@ -25,7 +26,6 @@ _RECEIPT_SECONDS = 30.0
 
 class ControlGateError(Exception):
     """Structured control-plane refusal carrying the terminal command snapshot."""
-
     def __init__(self, status_code: int, error_code: str, message: str, command: dict | None = None) -> None:
         super().__init__(message)
         self.status_code, self.error_code, self.message, self.command = status_code, error_code, message, command
@@ -61,24 +61,17 @@ class ApprovalGate:
         with self._lock:
             subscribers = list(self._subscribers)
         for callback in subscribers:
-            try:
+            with suppress(Exception):
                 callback()
-            except Exception:
-                continue
     def subscribe_state_change(self, cb: Callable[[], None]) -> Callable[[], None]:
         with self._lock:
             self._subscribers.append(cb)
         def unsubscribe() -> None:
-            with self._lock:
-                try:
-                    self._subscribers.remove(cb)
-                except ValueError:
-                    pass
+            with self._lock, suppress(ValueError):
+                self._subscribers.remove(cb)
         return unsubscribe
     def _remember_expired_locked(self, action_id: str) -> None:
-        self._expired_actions.add(action_id)
-        while len(self._expired_actions) > _MEMORY_LIMIT:
-            self._expired_actions.pop()
+        remember_set_limited(_MEMORY_LIMIT, self._expired_actions, action_id)
     def _cleanup_expired_locked(self, now: float):
         waiters, expired = [], []
         for action_id, entry in list(self._entries.items()):
@@ -117,11 +110,9 @@ class ApprovalGate:
         if entry is not None:
             decision = entry.decision
             entry.state, entry.handback_reason = "handback", reason
-            try:
+            with suppress(Exception):  # Invalidate in memory even if the journal cannot be written.
                 self._finalize(decision, decision["audit_id"], decision["phone_id"],
                                status="unknown", delivered="unknown", reason=reason)
-            except Exception:
-                pass  # Invalidate in memory even if the journal cannot be written.
     def _controllable_count_locked(self, action: dict | None = None) -> int:
         return sum(
             scope in _CONTROLLABLE if action is None else
@@ -156,10 +147,8 @@ class ApprovalGate:
                 targets = [(aid, entry) for aid, entry in self._entries.items() if entry.state == "pending"]
                 removed, waiters = self._handback_locked(targets, reason)
         wake_waiters(waiters)
-        try:
+        with suppress(AuditUnavailableError):
             self.audit_log.append_event("control_toggled", control_enabled=self._enabled, reason=reason)
-        except AuditUnavailableError:
-            pass
         self._notify()
         return {"control_enabled": self._enabled, "handed_back": removed}
     def register_client(self, client_id: str, phone_id: str, scope: str) -> None:
@@ -184,12 +173,26 @@ class ApprovalGate:
             matched = [cid for cid, (pid, _old) in self._clients.items() if pid == str(phone_id)]
             for cid in matched:
                 self._clients[cid] = (str(phone_id), scope)
+            removed, waiters = self._handback_locked(
+                unclaimed_phone_targets(self._decided_actions, phone_id, new_scope=scope), "scope_downgraded")
             if matched and scope in _CONTROLLABLE:
                 self._resume_grace_until = 0.0
             elif matched:
                 self._maybe_start_grace_locked()
-        if matched:
+        wake_waiters(waiters)
+        if matched or removed:
             self._notify()
+    def revoke_phone(self, phone_id: str, *, reason: str = "device_revoked") -> list[str]:
+        with self._lock:
+            had_ctrl = any(self._clients.pop(cid)[1] in _CONTROLLABLE
+                           for cid, (pid, _) in list(self._clients.items()) if pid == str(phone_id))
+            removed, waiters = self._handback_locked(unclaimed_phone_targets(self._decided_actions, phone_id), reason)
+            if had_ctrl:
+                self._maybe_start_grace_locked()
+        wake_waiters(waiters)
+        if had_ctrl or removed:
+            self._notify()
+        return removed
     def has_online_controllable_client(self) -> bool: return self.online_controllable_count() > 0
     def online_controllable_count(self) -> int:
         with self._lock:
@@ -308,11 +311,8 @@ class ApprovalGate:
                 except asyncio.TimeoutError:
                     continue
         finally:
-            with self._lock:
-                try:
-                    entry.waiters.remove(waiter)
-                except ValueError:
-                    pass
+            with self._lock, suppress(ValueError):
+                entry.waiters.remove(waiter)
         if expired:
             self._notify()
         return {"outcome": "handback", "action_id": action_id, "reason": "expired"}
@@ -376,16 +376,13 @@ class ApprovalGate:
         if removed or clear_grace:
             self._notify()
         return removed
-    def _finalize(self, cmd: dict, audit_id: str, phone_id: str, *, status: str, delivered: str,
-                  reason: str) -> dict:
+    def _finalize(self, cmd: dict, audit_id: str, phone_id: str, *, status: str, delivered: str, reason: str) -> dict:
         final_cmd = self.command_store.finalize_command(
             cmd["command_id"], status=status, delivered=delivered, reason=reason)
-        try:
+        with suppress(AuditUnavailableError):
             self.audit_log.append_outcome(
                 audit_id, status=status, delivered=delivered, command_id=cmd["command_id"],
                 action_id=cmd["action_id"], phone_id=phone_id, kind=cmd["kind"], reason=reason)
-        except AuditUnavailableError:
-            pass
         return final_cmd
     def submit_command(self, payload: dict, *, phone_id: str, device_scope: str,
                        dispatch_hook: Callable[[dict], None] | None = None) -> dict:
@@ -418,14 +415,12 @@ class ApprovalGate:
             kind=cmd["kind"], audit_id=audit_id, expected_created_at=cmd["expected_created_at"])
         if not reserved:
             conflict = record["phone_id"] != phone_id
-            try:
+            with suppress(AuditUnavailableError):
                 self.audit_log.append_outcome(
                     audit_id, status="rejected" if conflict else record["status"],
                     delivered="none" if conflict else record["delivered"],
                     command_id=cmd["command_id"], action_id=cmd["action_id"], phone_id=phone_id,
                     kind=cmd["kind"], reason="command_id_conflict" if conflict else "duplicate_command_replay")
-            except AuditUnavailableError:
-                pass
             if conflict:
                 raise ControlGateError(409, "COMMAND_ID_CONFLICT", "command_id belongs to another phone.")
             return record

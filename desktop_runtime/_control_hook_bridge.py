@@ -7,6 +7,7 @@ import re, secrets, signal, threading, time
 from collector.redactor import _contains_credential, alias, sanitize_display_text
 from platform_adapters.process import is_pid_alive
 from shared.protocol.control import _ID_RE, utc_now_iso, validate_pending_action
+from ._agent_opt_out import is_source_opted_out
 from ._route_config import read_route_config
 from .profiles import _read_json
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -199,6 +200,8 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
             return {}
         runtime_path = state_path or Path(doc.get("state_path") or target.with_name("runtime-state.json"))
         if runtime_path.is_symlink() or not runtime_path.is_file():
+            return {}
+        if is_source_opted_out(runtime_path.parent, source):
             return {}
         state = _read_json(runtime_path)
         if state.get("core_pid") != pid or state.get("launch_id") != launch_id:

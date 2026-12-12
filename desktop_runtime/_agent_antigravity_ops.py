@@ -16,35 +16,23 @@ from platform_adapters.process import is_pid_alive
 
 from ._agent_hooks import HookConflict, digest, expected_groups, json_bytes, plain_file, read_document, read_raw_file
 from ._agent_hooks_extended import has_active_legacy_antigravity_group, is_agent_monitor_command
+from ._agent_opt_out import (
+    AGY_PLUGIN_DESCRIPTION,
+    AGY_PLUGIN_ID,
+    _inspect_live_symlink_conflict,
+    cleanup_antigravity_plugin_on_disable,
+    doc_has_instance_antigravity_hooks,
+    is_agent_opted_out,
+    opt_out_sentinel_path,
+    set_agent_opt_out,
+)
 from ._agent_ownership import is_instance_handler
 from ._route_config import mirror_private_backup
 from .diagnostics import VERSION
 
-AGY_PLUGIN_ID = "agent-monitor"
 _MAX_HUB_BYTES = 16384
 _HUB_PORT_RE = re.compile(r"^hub_(\d{2,5})\.json$")
 _GO_ZERO_TIME_RE = re.compile(r"^0001-01-01(?:[T ]00:00:00)?")
-
-
-def opt_out_sentinel_path(data_dir: Path, agent: str) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)
-    return Path(data_dir).resolve() / "opt-out" / f"{safe}.off"
-
-
-def is_agent_opted_out(data_dir: Path, agent: str) -> bool:
-    return opt_out_sentinel_path(data_dir, agent).is_file()
-
-
-def set_agent_opt_out(data_dir: Path, agent: str, opted_out: bool) -> None:
-    sentinel = opt_out_sentinel_path(data_dir, agent)
-    try:
-        if opted_out:
-            sentinel.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            atomic_write(sentinel, (datetime.now(timezone.utc).isoformat() + "\n").encode("utf-8"))
-        else:
-            sentinel.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def antigravity_config_base(home: Path, env: dict[str, str] | None = None) -> Path:
@@ -186,25 +174,7 @@ def _owns_plugin_file(path: Path, raw: bytes | None, record: dict) -> bool:
         return False
     return (isinstance(doc, dict) and doc.keys() == {"name", "version", "description"}
             and doc["name"] == AGY_PLUGIN_ID
-            and doc["description"] == "Agent Monitor observation hooks for Antigravity")
-
-
-def _remove_owned_plugin_files(hooks_json, plug_json, record, data_dir):
-    # Only hooks.json identifies the instance. plugin.json is shared across same-version installs.
-    try:
-        hooks_raw = read_raw_file(hooks_json)
-    except HookConflict:
-        return  # A non-plain or oversized anchor is present and unowned.
-    if hooks_raw is not None and not _owns_plugin_file(hooks_json, hooks_raw, record):
-        return
-    try:
-        plug_raw = read_raw_file(plug_json)
-    except HookConflict:
-        plug_raw = None
-    for path, raw in ((hooks_json, hooks_raw), (plug_json, plug_raw)):
-        if _owns_plugin_file(path, raw, record):
-            mirror_private_backup(data_dir, "antigravity", path, raw)
-            path.unlink(missing_ok=True)
+            and doc["description"] == AGY_PLUGIN_DESCRIPTION)
 
 
 def _antigravity_mutation_lock_path() -> Path:
@@ -245,15 +215,23 @@ def _apply_native_plugin(mgr, action, journal, record, installed, plug_dir):
         and isinstance(record.get("registered_at"), str)
     )
     if action == "disable":
-        if owned and (plug_dir.is_symlink() or plug_dir.parent.is_symlink()):
-            raise HookConflict("Antigravity plugin directory cannot be a symbolic link.")
-        if owned:
-            _remove_owned_plugin_files(hooks_json, plug_json, record, mgr.data_dir)
+        command, _ = mgr._command_and_desired(agent)
+        if plug_dir.is_symlink() or plug_dir.parent.is_symlink():
+            if owned:
+                raise HookConflict("Antigravity plugin directory cannot be a symbolic link.")
+            _inspect_live_symlink_conflict(hooks_json, owned=False, state_file=mgr.state_file, expected_cmd=command)
+        else:
+            cleanup_antigravity_plugin_on_disable(
+                hooks_json, plug_json, record,
+                owned=owned, state_file=mgr.state_file, expected_cmd=command,
+                data_dir=mgr.data_dir, owns_plugin_file_fn=_owns_plugin_file,
+                backup_fn=mirror_private_backup,
+            )
             try:
                 plug_dir.rmdir()
             except OSError:
                 pass
-        clean_legacy_antigravity_global_hooks(global_hooks, mgr.state_file, mgr.data_dir)
+        clean_legacy_antigravity_global_hooks(global_hooks, mgr.state_file, mgr.data_dir, command)
         mgr._write_manifest_only(journal, agent, None)
         set_agent_opt_out(mgr.data_dir, agent, True)
         res = mgr._inactive(agent, mgr._installed(agent))
@@ -265,12 +243,14 @@ def _apply_native_plugin(mgr, action, journal, record, installed, plug_dir):
         is_legacy_global = isinstance(record, dict) and record.get("path") in {str(global_hooks), str(legacy_default_hooks)}
         if not is_legacy_global:
             if action in ("check", "enable"):
-                return mgr._status(
+                res = mgr._status(
                     agent, installed, "error",
                     "Hook ownership metadata is corrupt.",
                     "Choose Repair to rebuild Antigravity plugin hooks, or Disable to remove them.",
                     owned=True, repair=True,
                 )
+                res["config_path"] = str(hooks_json)
+                return res
 
     # Check global hooks.json only for duplicate manual `agent_monitor` group conflict (read-only)
     try:
@@ -351,6 +331,20 @@ def _apply_native_plugin(mgr, action, journal, record, installed, plug_dir):
         files_match = True
 
     if not owned:
+        if cur_hooks_raw is not None:
+            try:
+                _, unowned_doc = read_document(hooks_json)
+            except Exception:
+                unowned_doc = None
+            if doc_has_instance_antigravity_hooks(unowned_doc, mgr.state_file, command):
+                res = mgr._status(
+                    agent, installed, "error",
+                    "Hook ownership metadata is missing.",
+                    "Choose Repair to rebuild Antigravity plugin hooks, or Disable to remove them.",
+                    owned=True, repair=True,
+                )
+                res["config_path"] = str(hooks_json)
+                return res
         res = mgr._inactive(agent, installed)
         res["config_path"] = str(hooks_json)
         return res

@@ -12,6 +12,7 @@ from collector.hook_cli import observe_record
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
+from ._agent_opt_out import is_source_opted_out
 from ._control_hook_bridge import is_control_hook_candidate, run_permission_hook_bridge
 from ._hook_ipc_fallback import deliver_hook_via_ipc
 from ._route_config import read_route_config
@@ -85,6 +86,9 @@ def _deliver_via_ipc(state_path: Path, route_path: Path | None, record: dict,
 def _observe_direct(state_path: Path, route_path: Path | None, record: dict,
                     source: str, data_dir: Path | None) -> Redactor | None:
     """Write the observation straight to the active Outbox; return the Redactor used."""
+    eff_dir = data_dir if data_dir is not None else state_path.parent
+    if is_source_opted_out(eff_dir, source):
+        return None
     state = None
     try:
         with routing_lock(state_path, timeout=_LOCK_TIMEOUT_SECONDS):
@@ -152,6 +156,9 @@ def run_hook_helper(argv):
             return 0
         record = json.loads(raw)
         if not isinstance(record, dict):
+            return 0
+        opt_out_dir = data_dir or (state_path.parent if state_path is not None else None)
+        if is_source_opted_out(opt_out_dir, args.source):
             return 0
         redactor = None
         if state_ready:

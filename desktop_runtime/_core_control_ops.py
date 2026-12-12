@@ -122,6 +122,19 @@ async def core_set_device_scope(core, phone_id, scope):
             "has_controllable_phone": core.pairings.has_controllable_phone()}
 
 
+async def core_revoke_phone(core, phone_id):
+    if not any(phone["phone_id"] == phone_id for phone in core.pairings.list_phones()):
+        raise IPCError(404, "phone_not_found", "This phone was not found.", "Refresh paired phones.", False)
+    if core.lan_running:
+        disconnected = await core.lan.revoke_phone(phone_id)
+    else:
+        core.pairings.revoke_phone(phone_id)
+        if core.control_gate is not None:
+            core.control_gate.revoke_phone(phone_id)
+        disconnected = 0
+    return {"revoked": True, "disconnected_streams": disconnected}
+
+
 def core_control_audit(core, limit=100):
     try:
         entries = core.control_gate.audit_log.read_recent(limit=limit)

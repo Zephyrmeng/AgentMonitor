@@ -5,12 +5,13 @@ from pathlib import Path
 
 from platform_adapters.atomic_fs import atomic_write, timestamped_backup
 from platform_adapters.locks import RoutingLock
-from ._agent_antigravity_ops import antigravity_plugin_dir, apply_antigravity_native_plugin, set_agent_opt_out, use_antigravity_native_plugin
+from ._agent_antigravity_ops import antigravity_plugin_dir, apply_antigravity_native_plugin, use_antigravity_native_plugin
 from ._agent_codex_and_batch import (
     attach_agent_discovery_fields, enable_all_installed_agents, ensure_codex_hooks_feature_preserving_trust,
     inspect_all_hook_health, sync_agent_opt_out,
 )
 from ._agent_dsh_lifecycle import apply_dsh_agent
+from ._agent_opt_out import AGENT_ALIASES as _ALIASES, set_agent_opt_out
 from ._agent_hooks import (
     HookConflict, NAMES, SOURCES, config_dir, digest, expected_groups,
     helper_args, hook_command, hook_groups, json_bytes, known_apps, plain_file, read_document, read_raw_file, trusted,
@@ -29,13 +30,6 @@ from ._agent_ownership import (
     salvage_remove_json, schema_drifted, validate_ownership_record,
 )
 from ._route_config import mirror_private_backup
-
-_ALIASES = {
-    "claude_code": "claude", "codex_cli": "codex", "codex_desktop": "codex",
-    "kimi": "kimi_code", "qwen": "qwen_code", "qcode": "qwen_code",
-    "qoder_cli": "qoder", "qoder-cn": "qoder", "qoder_cn": "qoder", "qodercn": "qoder", "qoderclicn": "qoder",
-    "dsh": "deepseek_harness", "deepseek": "deepseek_harness", "deepseek-harness": "deepseek_harness",
-}
 
 
 class AgentManager:
@@ -99,7 +93,9 @@ class AgentManager:
 
     def _salvage_corrupt_manifest(self, base_entries=None):
         entries = dict(base_entries) if isinstance(base_entries, dict) else load_salvage_entries(self.manifest)
-        discover_live_corrupt_entries(self.paths, self.state_file, self._command_and_desired, entries)
+        discover_live_corrupt_entries(
+            self.paths, self.state_file, self._command_and_desired, entries, home=self.home, env=self.env,
+        )
         return {"agents": entries}, True
 
     def _load_journal(self):
@@ -341,11 +337,11 @@ class AgentManager:
                         and (self.env.get("AGENT_MONITOR_AGY_NATIVE_PLUGIN") or "").strip() != "0")
                 ):
                     owned = isinstance(record, dict)
-                    return apply_antigravity_native_plugin(self, action, journal, manifest_corrupt, record, installed)
+                    res = apply_antigravity_native_plugin(self, action, journal, manifest_corrupt, record, installed)
+                    return sync_agent_opt_out(self.data_dir, agent, action, res)
                 if agent == "kimi_code":
                     if action == "disable" and record is None:
-                        set_agent_opt_out(self.data_dir, agent, True)
-                        return self._inactive(agent, installed)
+                        return sync_agent_opt_out(self.data_dir, agent, action, self._inactive(agent, installed))
                     res = self._apply_kimi(action, journal, manifest_corrupt, record, installed)
                     return sync_agent_opt_out(self.data_dir, agent, action, res)
 
@@ -353,8 +349,7 @@ class AgentManager:
                 rec_state = validate_ownership_record(agent, path, record)
                 owned = rec_state == "valid"
                 if action == "disable" and rec_state == "none":
-                    set_agent_opt_out(self.data_dir, agent, True)
-                    return self._inactive(agent, installed)
+                    return sync_agent_opt_out(self.data_dir, agent, action, self._inactive(agent, installed))
                 raw, doc = read_document(path)
                 had_hooks_key = "hooks" in doc
                 prior_zcode_enabled = (doc.get("hooks", {}).get("enabled")
@@ -367,7 +362,7 @@ class AgentManager:
                     )
                     return sync_agent_opt_out(self.data_dir, agent, action, res)
                 if not installed and not owned:
-                    return self._inactive(agent, installed)
+                    return sync_agent_opt_out(self.data_dir, agent, action, self._inactive(agent, installed))
                 command, desired = self._command_and_desired(agent)
                 missing = inspect_recorded_json(agent, groups, record if owned else None)
                 drifted = owned and schema_drifted(record, command, desired)
@@ -379,8 +374,7 @@ class AgentManager:
                         if read_raw_file(path) != raw:
                             raise HookConflict("Hook configuration changed during the update. Retry.")
                         self._write_manifest_only(journal, agent, None)
-                    set_agent_opt_out(self.data_dir, agent, True)
-                    return self._inactive(agent, self._installed(agent))
+                    return sync_agent_opt_out(self.data_dir, agent, action, self._inactive(agent, self._installed(agent)))
 
                 if action in ("enable", "repair"):
                     if not self._helper_ready():
@@ -430,12 +424,14 @@ class AgentManager:
                             raise HookConflict(policy_err)
                     return self._inactive(agent, installed)
                 if missing and action == "check":
-                    return self._needs_repair(agent, installed, missing)
+                    return sync_agent_opt_out(self.data_dir, agent, action, self._needs_repair(agent, installed, missing))
                 if drifted or not self._helper_ready():
-                    return self._needs_repair(
+                    res = self._needs_repair(
                         agent, installed, [], upgrade=drifted and record["command"] == command and self._helper_ready(),
                     )
-                return self._finish_connected_status(agent, path, doc, record, installed)
+                    return sync_agent_opt_out(self.data_dir, agent, action, res)
+                res = self._finish_connected_status(agent, path, doc, record, installed)
+                return sync_agent_opt_out(self.data_dir, agent, action, res)
         except HookConflict as exc:
             return self._status(agent, installed, "error", str(exc),
                                 "Review the hook configuration and timestamped backups before retrying.", owned=owned)

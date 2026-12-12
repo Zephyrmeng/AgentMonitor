@@ -9,7 +9,7 @@ import secrets
 from copy import deepcopy
 
 from collector.redactor import _contains_credential, alias, sanitize_display_text
-from shared.protocol.control import allowed_kinds_for_action, parse_utc_timestamp
+from shared.protocol.control import allowed_kinds_for_action, parse_utc_timestamp, scope_allows_kind
 
 
 def action_fingerprint(action: dict) -> bytes:
@@ -98,3 +98,23 @@ def remember_limited(limit, store, key, value):
     store[key] = value
     while len(store) > limit:
         store.pop(next(iter(store)))
+
+
+def remember_set_limited(limit: int, store: set[str], value: str) -> None:
+    store.add(value)
+    while len(store) > limit:
+        store.pop()
+
+
+def unclaimed_phone_targets(decided_actions: dict, phone_id: str, *, new_scope: str | None = None):
+    """Return `(action_id, entry)` pairs still in `'decided'` (unclaimed) invalidated by revoke or scope downgrade."""
+    pid = str(phone_id)
+    targets = []
+    for action_id, entry in list(decided_actions.items()):
+        if entry.state != "decided" or not isinstance(entry.decision, dict):
+            continue
+        if entry.decision.get("phone_id") != pid:
+            continue
+        if new_scope is None or not scope_allows_kind(new_scope, entry.decision.get("kind")):
+            targets.append((action_id, entry))
+    return targets

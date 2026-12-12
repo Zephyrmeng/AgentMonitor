@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from ._agent_opt_out import is_source_opted_out
 from ._core_v12_ops import (
     core_diagnostics_summary, core_run_doctor, core_run_doctor_probe, snapshot_core_for_doctor,
 )
@@ -339,6 +340,8 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
     def admit_while_monitoring(data):
         if not core.monitoring or core.selected.mode != "lan":
             return {"admitted": False, "decision": "handback", "reason": "monitoring_inactive"}
+        if is_source_opted_out(core.data_dir, data["action"].get("source")):
+            return {"admitted": False, "decision": "handback", "reason": "agent_opted_out"}
         return core.control_gate.admit_and_register(data["action"], bind=data.get("bind", False))
 
     @app.post(gate_path + "/admit")

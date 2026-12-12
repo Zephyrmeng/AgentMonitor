@@ -19,6 +19,7 @@ from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
 from shared.protocol import run_identity, validate_event
 
+from ._agent_opt_out import is_source_opted_out
 from ._route_config import loopback_http_request, read_route_config
 from .profiles import _read_json, read_runtime_state, routing_lock
 
@@ -130,6 +131,8 @@ def deliver_hook_via_ipc(
     observed_state=None,
 ) -> bool:
     """Transform and redact a hook record in-memory, then POST proxy-free to local DesktopCore IPC."""
+    if is_source_opted_out(Path(state_path).parent, source):
+        return True
     state = observed_state if observed_state is not None else read_runtime_state(state_path)
     if not state.collection_enabled or not state.active_profile_id or not is_pid_alive(state.core_pid):
         return False
@@ -276,13 +279,6 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
             raise ValueError("Hook event must be a JSON object.")
         validate_event(ev)
     validated_sessions = [_validate_hook_session_entry(item) for item in raw_sessions]
-    raw_sids = {}
-    deferred = set()
-    for run, _, turn, _, at, state, sid in validated_sessions:
-        if sid:
-            raw_sids.setdefault(run, sid)
-        if state == "deferred":
-            deferred.add((run, turn, at))
     hints = data.get("hook_wait_hints", {})
     requests = {ev["event_id"]: ev["payload"]["request_id"] for ev in events
                 if ev["event_type"] in ("approval.requested", "reply.requested")}
@@ -293,6 +289,16 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     controller = getattr(core, "controller", None)
     if controller is None:
         raise HookRouteChanged()
+    data_dir = getattr(core, "data_dir", None) or controller.state_path.parent
+    raw_sids = {}
+    deferred = set()
+    for run, ident_json, turn, _, at, state, sid in validated_sessions:
+        if is_source_opted_out(data_dir, json.loads(ident_json).get("source")):
+            continue
+        if sid:
+            raw_sids.setdefault(run, sid)
+        if state == "deferred":
+            deferred.add((run, turn, at))
 
     accepted: list[dict] = []
     with routing_lock(controller.state_path, timeout=0.5):
@@ -316,6 +322,10 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                 for ev, skipped in _terminal_batch(events):
                     payload = ev["payload"]
                     run, turn = payload.get("run_id"), payload.get("turn_id")
+                    if is_source_opted_out(data_dir, payload.get("source")):
+                        acknowledged += 1 + skipped
+                        rejected_runs.add(run)
+                        continue
                     eid, kind = ev["event_id"], ev["event_type"]
                     status = queue.import_status(ev)
                     if status == "queued":
@@ -397,6 +407,9 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
     controller = getattr(core, "controller", None)
     if not core.monitoring or controller is None or not controller.state.collection_enabled:
         return {"accepted": 0, "monitoring": False}
+    data_dir = getattr(core, "data_dir", None) or controller.state_path.parent
+    if is_source_opted_out(data_dir, source):
+        return {"accepted": 0, "monitoring": True}
 
     new_events: list[dict] = []
     with routing_lock(controller.state_path, timeout=0.5):
