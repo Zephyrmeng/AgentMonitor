@@ -182,7 +182,8 @@ internal fun OverviewScreen(
         )
 
         val sections = remember(presented) { groupProjectTreeSections(presented) }
-        val uiSections = remember(sections, queue.pendingByRunId, snapshot?.dataAsOf, childCounts, titles, highlights) {
+        val staleRef = snapshot?.generatedAt ?: snapshot?.dataAsOf
+        val uiSections = remember(sections, queue.pendingByRunId, snapshot?.dataAsOf, staleRef, childCounts, titles, highlights) {
             projectOverviewSections(
                 sections = sections,
                 pendingByRunId = queue.pendingByRunId,
@@ -190,6 +191,7 @@ internal fun OverviewScreen(
                 childCounts = childCounts,
                 titles = titles,
                 highlights = highlights,
+                referenceAt = staleRef,
             )
         }
         val ackedSegments = remember(

@@ -140,21 +140,26 @@ internal fun detailHeroTimeLabel(
     dataAsOf: String?,
     today: LocalDate? = null,
     zoneId: ZoneId = ZoneId.systemDefault(),
+    referenceAt: String? = dataAsOf,
 ): DetailHeroTime {
     if (run.workState == WorkState.FAILED) {
         val tone = if (run.failureAcknowledged) V3Tone.MUTED else V3Tone.FAILED
         return DetailHeroTime("失败时间 ${compactObservedTime(run.stateObservedAt, today, zoneId)}", tone)
     }
+    val effectiveRef = referenceAt ?: dataAsOf
     if (pending != null && pending.turnId == run.turnId) {
-        val waited = waitedDurationLabel(pending.waitingSince, dataAsOf)
+        val waited = waitedDurationLabel(pending.waitingSince, effectiveRef)
             ?: "等待自 ${compactObservedTime(pending.waitingSince, today, zoneId)}"
-        return DetailHeroTime(waited, V3Tone.ATTENTION)
+        val hint = DisplayMapper.staleSilenceHint(pending.workState, pending.waitingSince, effectiveRef)
+        return DetailHeroTime(if (hint != null) "$waited · $hint" else waited, V3Tone.ATTENTION)
     }
     val tone = when (run.workState) {
         WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> V3Tone.ATTENTION
         else -> V3Tone.MUTED
     }
-    return DetailHeroTime("观察时间 ${compactObservedTime(run.stateObservedAt, today, zoneId)}", tone)
+    val base = "观察时间 ${compactObservedTime(run.stateObservedAt, today, zoneId)}"
+    val hint = DisplayMapper.staleSilenceHint(run.workState, run.stateObservedAt, effectiveRef)
+    return DetailHeroTime(if (hint != null) "$base · $hint" else base, tone)
 }
 
 internal fun detailWorktreeDisplay(run: MonitorRun): String =

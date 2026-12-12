@@ -187,6 +187,7 @@ def main(arguments):
     try:
         # Keep even import/configuration failures inside the neutral response boundary.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from collector._win_codex_liveness import observe_record_with_lease
         from collector.outbox import Outbox
         from collector.redactor import Redactor
 
@@ -197,7 +198,7 @@ def main(arguments):
             record = json.loads(body)
             redactor = Redactor.load(mapping)
             with Outbox(database, redactor.config.get("max_queue_size", 4096)) as queue:
-                observe_record(record, source, redactor, queue)
+                observe_record_with_lease(observe_record, record, source, redactor, queue)
     except Exception:
         pass  # Raw exceptions can contain paths, prompts or tool output.
     print("{}")

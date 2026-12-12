@@ -182,10 +182,12 @@ internal fun buildOverviewRunUiModel(
     highlight: RunHighlight?,
     today: LocalDate? = null,
     zoneId: ZoneId = ZoneId.systemDefault(),
+    referenceAt: String? = dataAsOf,
 ): OverviewRunUiModel {
     val run = row.run
-    val waitLabel = pending?.takeUnless { run.workState == WorkState.FAILED }?.let {
-        waitedDurationLabel(it.waitingSince, dataAsOf)
+    val activeWait = pending?.takeUnless { run.workState == WorkState.FAILED }
+    val waitLabel = activeWait?.let {
+        waitedDurationLabel(it.waitingSince, referenceAt ?: dataAsOf)
             ?: "等待自 ${compactObservedTime(it.waitingSince, today, zoneId)}"
     }
     val ackedFailed = run.isAcknowledgedFailed
@@ -203,7 +205,7 @@ internal fun buildOverviewRunUiModel(
         worktreeAlias = run.worktreeId?.let(DisplayMapper::alias),
         disambiguation = titles.overviewDisambiguation(run),
         childCount = childCount,
-        activityLine = DisplayMapper.activityLine(run),
+        activityLine = DisplayMapper.activityLine(run, referenceAt ?: dataAsOf, activeWait?.waitingSince ?: run.stateObservedAt),
         failureReason = failureReasonLine(run, today, zoneId),
         depth = row.depth,
         isLastChild = row.isLastChild,
@@ -243,6 +245,7 @@ internal fun projectOverviewSections(
     highlights: Map<String, RunHighlight>,
     today: LocalDate? = null,
     zoneId: ZoneId = ZoneId.systemDefault(),
+    referenceAt: String? = dataAsOf,
 ): List<OverviewProjectUiSection> = sections.map { section ->
     OverviewProjectUiSection(
         header = section.header,
@@ -259,6 +262,7 @@ internal fun projectOverviewSections(
                         highlight = highlights[row.run.runId],
                         today = today,
                         zoneId = zoneId,
+                        referenceAt = referenceAt,
                     ),
                 )
                 is ProjectTreeRow.ProjectHeader -> null

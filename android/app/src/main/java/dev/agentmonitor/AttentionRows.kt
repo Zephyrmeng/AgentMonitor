@@ -72,14 +72,18 @@ internal fun attentionUrgentTimeLabel(
     dataAsOf: String?,
     today: LocalDate? = null,
     zoneId: ZoneId = ZoneId.systemDefault(),
+    referenceAt: String? = dataAsOf,
 ): String {
     val pending = entry.pending?.item
-    return if (pending != null) {
-        waitedDurationLabel(pending.waitingSince, dataAsOf)
+    val effectiveRef = referenceAt ?: dataAsOf
+    val base = if (pending != null) {
+        waitedDurationLabel(pending.waitingSince, effectiveRef)
             ?: "等待自 ${compactObservedTime(pending.waitingSince, today, zoneId)}"
     } else {
         compactObservedTime(entry.run.stateObservedAt, today, zoneId)
     }
+    val hint = DisplayMapper.staleSilenceHint(entry.state, pending?.waitingSince ?: entry.run.stateObservedAt, effectiveRef)
+    return if (hint != null) "$base · $hint" else base
 }
 
 internal fun attentionErrorBoxText(

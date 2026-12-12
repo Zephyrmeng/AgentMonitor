@@ -69,7 +69,7 @@ class Relay:
         self.store = store
         self.normal_seconds = normal_seconds
         self.stale_seconds = stale_seconds
-        self.reducer = store.restore_reducer(stale_seconds=stale_seconds)
+        self.reducer = store.restore_reducer(stale_seconds=stale_seconds, max_timeline_entries=0)
         self.lock = asyncio.Lock()
         self.subscribers: set[asyncio.Queue] = set()
         self._phone_subscribers = {}
@@ -106,9 +106,11 @@ class Relay:
             return
         floor = self.reducer.snapshot_version
         try:
-            restored = self.store.restore_reducer(stale_seconds=self.stale_seconds, version_floor=floor)
+            restored = self.store.restore_reducer(
+                stale_seconds=self.stale_seconds, version_floor=floor, max_timeline_entries=0,
+            )
             durable_cursor, = self.store.db.execute("SELECT coalesce(max(cursor_seq), 0) FROM events").fetchone()
-            if (len(restored.timeline) != durable_cursor or self.store.cursor != durable_cursor
+            if (restored.cursor_seq != durable_cursor or self.store.cursor != durable_cursor
                     or restored.snapshot_version != max(floor, self.store.last_version())):
                 raise RuntimeError("Rebuilt projection disagrees with durable state")
         except Exception as exc:

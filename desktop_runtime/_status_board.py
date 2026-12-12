@@ -42,6 +42,10 @@ _FAILURE_ZH = {
     "interrupted": "执行已中断", "unknown": "运行发生异常",
 }
 FAILED_RETENTION_SECONDS = 86400
+STALE_RUNNING_HINT_SECONDS = 1800
+STALE_WAITING_HINT_SECONDS = 7200
+STALE_SILENCE_HINT_ZH = "较久无更新，建议确认本机"
+OUTBOX_MIRROR_TIMELINE_LIMIT = 4096
 
 
 def _parse_utc(value: object) -> datetime | None:
@@ -112,7 +116,20 @@ def _run_title(run: dict, task_titles: dict[tuple[str, str], str], agent_name: s
     return f"{agent_name} 会话"
 
 
-def _run_summary(run: dict, work_state: str) -> str:
+def _is_stale_silent_run(run: dict, work_state: str, now_utc: datetime | None) -> bool:
+    if now_utc is None:
+        return False
+    if work_state == "running":
+        threshold = STALE_RUNNING_HINT_SECONDS
+    elif work_state in ("approval_requested", "awaiting_reply"):
+        threshold = STALE_WAITING_HINT_SECONDS
+    else:
+        return False
+    obs_dt = _parse_utc(run.get("state_observed_at"))
+    return obs_dt is not None and (now_utc - obs_dt).total_seconds() >= threshold
+
+
+def _run_summary(run: dict, work_state: str, *, now_utc: datetime | None = None) -> str:
     act_raw = str(run.get("activity") or "").strip()
     act_zh = _ACTIVITY_ZH.get(act_raw, _clean_text(act_raw, 32))
     detail = _clean_text(run.get("activity_detail"), 80)
@@ -126,14 +143,19 @@ def _run_summary(run: dict, work_state: str) -> str:
             return f"{reason_zh} · {extra}"[:96]
         return reason_zh or extra or "执行过程中发生异常"
     if act_zh and detail and act_zh not in detail:
-        return f"{act_zh} · {detail}"[:96]
-    if detail or act_zh:
-        return detail or act_zh
-    if work_state == "approval_requested":
-        return "等待在对应 Agent 终端或桌面应用中确认审批"
-    if work_state == "awaiting_reply":
-        return "等待补充答复或下一步指令"
-    return "正在执行任务"
+        base = f"{act_zh} · {detail}"[:96]
+    elif detail or act_zh:
+        base = detail or act_zh
+    elif work_state == "approval_requested":
+        base = "等待在对应 Agent 终端或桌面应用中确认审批"
+    elif work_state == "awaiting_reply":
+        base = "等待补充答复或下一步指令"
+    else:
+        base = "正在执行任务"
+    if _is_stale_silent_run(run, work_state, now_utc):
+        suffix = f" · {STALE_SILENCE_HINT_ZH}"
+        return f"{base[:max(16, 96 - len(suffix))]}{suffix}"
+    return base
 
 
 class BoardMirror:
@@ -143,7 +165,7 @@ class BoardMirror:
         self.profile_id = profile_id
         self._lock = threading.RLock()
         self.observer = self.observe_batch
-        self._reducer = Reducer()
+        self._reducer = Reducer(max_timeline_entries=OUTBOX_MIRROR_TIMELINE_LIMIT)
         self._dirty = False
         self._snapshot: dict | None = None
         self._disk_sig = None
@@ -217,7 +239,7 @@ class BoardMirror:
             return self._disk_snapshot
         if sig == self._disk_sig:
             return self._disk_snapshot
-        reducer = Reducer()
+        reducer = Reducer(max_timeline_entries=0)
         try:
             uri = Path(relay_path).as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
@@ -408,7 +430,7 @@ def build_board_summary(core, mirror: BoardMirror, *, now: datetime | None = Non
             "project_name": _humanize_project(run.get("project_id"), project_map, run.get("project_name")),
             "work_state": st,
             "state_label": _STATE_LABELS.get(st, st),
-            "summary": _run_summary(run, st),
+            "summary": _run_summary(run, st, now_utc=now_utc),
             "observed_at": str(run.get("state_observed_at") or ""),
         }
 

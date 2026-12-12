@@ -4,11 +4,17 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime
 import math
+import os
 import sqlite3
 import threading
 import time
 
 from ._usage_merge import merge_local_and_online_usage, retained_local_sources
+from ._win_codex_liveness import (
+    cleanup_closed_host_leases,
+    find_stale_windows_codex_sessions,
+    load_host_leases,
+)
 from .claude_statusline_bridge import format_utc
 from .dsh_projcache_poller import DshProjcachePoller
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
@@ -56,7 +62,7 @@ class TelemetryLoop:
         online_quota_coordinator: OnlineQuotaCoordinator | None = None, process_probe=None,
         enable_reconciler: bool | None = None, dsh_passive_enabled=None, dsh_passive_interval_s: float = 5.0,
         on_passive_events=None, active_hook_sessions=None, mapping_path=None,
-        dsh_passive_poller: DshProjcachePoller | None = None, clock=time.time,
+        dsh_passive_poller: DshProjcachePoller | None = None, win_instance_probe=None, clock=time.time,
     ):
         self.usage_interval = _validate_positive_finite(usage_interval, "usage_interval")
         self.liveness_interval = _validate_positive_finite(liveness_interval, "liveness_interval")
@@ -99,6 +105,7 @@ class TelemetryLoop:
             self.liveness_probe = probe_live_codex_jsonl
         else:
             self.liveness_probe = None
+        self.win_instance_probe = win_instance_probe
 
         self.enable_reconciler = (
             bool(enable_reconciler)
@@ -369,7 +376,10 @@ class TelemetryLoop:
     def sweep_stale_codex(self, outbox, now_monotonic: float) -> list[dict]:
         """Reconcile stale open Codex and multi-agent sessions on the throttled liveness cadence."""
         self.poll_dsh_passive(now_monotonic, outbox=outbox)
-        if self.liveness_probe is None and not self.enable_reconciler:
+        use_win_leases = self.win_instance_probe is not None or (
+            self.liveness_probe is probe_live_codex_jsonl and os.name == "nt"
+        )
+        if self.liveness_probe is None and not self.enable_reconciler and not use_win_leases:
             return []
         if self._next_liveness_at is not None and now_monotonic < self._next_liveness_at:
             return []
@@ -378,10 +388,10 @@ class TelemetryLoop:
         try:
             now_ts = float(self.clock())
             cutoff = now_ts - self.stale_grace_seconds
-            if self.liveness_probe is not None:
+            if self.liveness_probe is not None or use_win_leases:
                 open_sessions = outbox.open_codex_sessions()
                 if open_sessions:
-                    live_paths = self.liveness_probe()
+                    live_paths = self.liveness_probe() if self.liveness_probe is not None else None
                     # Fail-safe invariant: None means lsof failed/timed out/errored — never cancel anything.
                     if live_paths is not None:
                         stale_runs = find_stale_codex_sessions(
@@ -391,10 +401,24 @@ class TelemetryLoop:
                             now=now_ts,
                             grace_seconds=self.stale_grace_seconds,
                         )
-                        for run_id in stale_runs:
-                            event = outbox.cancel_stale_session(run_id, cutoff_epoch=cutoff)
-                            if event is not None:
-                                emitted.append(event)
+                    elif use_win_leases and getattr(outbox, "db", None) is not None:
+                        leases = load_host_leases(outbox.db, open_sessions.keys())
+                        stale_runs = find_stale_windows_codex_sessions(
+                            open_sessions,
+                            leases,
+                            instance_probe=self.win_instance_probe,
+                            now=now_ts,
+                            grace_seconds=self.stale_grace_seconds,
+                        )
+                    else:
+                        stale_runs = []
+                    for run_id in stale_runs:
+                        event = outbox.cancel_stale_session(run_id, cutoff_epoch=cutoff)
+                        if event is not None:
+                            emitted.append(event)
+                    if stale_runs and getattr(outbox, "db", None) is not None:
+                        with outbox.transaction():
+                            cleanup_closed_host_leases(outbox.db)
             emitted.extend(self._reconcile_non_codex(outbox, now_ts, cutoff))
             return emitted
         except Exception:

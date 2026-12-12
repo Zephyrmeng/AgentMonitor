@@ -14,6 +14,7 @@ import stat
 import subprocess
 import time
 
+from collector._win_codex_liveness import find_stale_windows_codex_sessions
 from collector.redactor import alias
 from collector.usage_probe import resolve_codex_dir, resolve_codex_sqlite_dir
 

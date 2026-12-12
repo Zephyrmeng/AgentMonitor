@@ -147,8 +147,9 @@ internal fun AttentionScreen(
                     }
                     is AttentionRow.Entry -> {
                         val entry = row.entry
-                        val urgentTime = remember(entry, snapshot?.dataAsOf) {
-                            attentionUrgentTimeLabel(entry, snapshot?.dataAsOf)
+                        val staleRef = snapshot?.generatedAt ?: snapshot?.dataAsOf
+                        val urgentTime = remember(entry, snapshot?.dataAsOf, staleRef) {
+                            attentionUrgentTimeLabel(entry, snapshot?.dataAsOf, referenceAt = staleRef)
                         }
                         val errorText = remember(entry.run) { attentionErrorBoxText(entry.run) }
                         val modifier = if (reduceMotion) Modifier else Modifier.animateItem(

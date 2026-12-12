@@ -125,6 +125,7 @@ internal fun RunDetailScreen(
             } else {
                 val project = projects.find { it.projectId == run.projectId }
                 val projectLabel = titles.projectFor(run)
+                val staleRef = snapshot?.generatedAt ?: snapshot?.dataAsOf
                 item("hero", contentType = "run-hero") {
                     val paired = remember(run, snapshot?.pendingItems) {
                         hasPairedCurrentWait(run, snapshot?.pendingItems.orEmpty())
@@ -139,6 +140,7 @@ internal fun RunDetailScreen(
                         sample = sample,
                         modifier = gap,
                         timeline = history,
+                        referenceAt = staleRef,
                     )
                 }
                 if (pendingControlActions.isNotEmpty()) {
@@ -152,7 +154,7 @@ internal fun RunDetailScreen(
                         )
                     }
                 }
-                val activityLine = DisplayMapper.activityLine(run)
+                val activityLine = DisplayMapper.activityLine(run, staleRef)
                 if (activityLine != null) {
                     item("activity", contentType = "run-activity") {
                         RunDetailActivityCard(run.activity, activityLine, gap)

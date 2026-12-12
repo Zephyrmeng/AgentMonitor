@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -351,7 +351,8 @@ class _Run:
 class Reducer:
     """One ordered caller per authority. Persist its event log and snapshot version floor."""
 
-    def __init__(self, *, snapshot_version=0, stale_after_seconds=90, authority_id=None):
+    def __init__(self, *, snapshot_version=0, stale_after_seconds=90, authority_id=None,
+                 max_timeline_entries: int | None = None):
         if authority_id is not None:
             _validate(authority_id, "Id")
         self.authority_id = authority_id
@@ -359,16 +360,17 @@ class Reducer:
             raise ValueError("Invalid snapshot version floor")
         if type(stale_after_seconds) is not int or stale_after_seconds < 0:
             raise ValueError("Invalid heartbeat threshold")
-        self._version = snapshot_version
-        self._stale_after = stale_after_seconds
-        self._runs = {}
-        self._ids = {}
-        self._positions = set()
-        self._high_seq = {}
-        self._timeline = []
-        self._mac_seen = self._data_as_of = None
-        self._usage_summary = None
-        self._usage_stamp = None
+        if max_timeline_entries is not None and (type(max_timeline_entries) is not int or max_timeline_entries < 0):
+            raise ValueError("Invalid timeline capacity")
+        self._version, self._stale_after, self._max_timeline = snapshot_version, stale_after_seconds, max_timeline_entries
+        self._runs, self._ids, self._positions, self._high_seq = {}, {}, set(), {}
+        self._cursor_seq = 0
+        self._timeline = deque(maxlen=max_timeline_entries) if max_timeline_entries else []
+        self._mac_seen = self._data_as_of = self._usage_summary = self._usage_stamp = None
+
+    @property
+    def cursor_seq(self) -> int:
+        return self._cursor_seq
 
     @property
     def snapshot_version(self):
@@ -377,7 +379,7 @@ class Reducer:
     @property
     def timeline(self):
         """Detached unique events in relay arrival order, including suppressed history."""
-        return deepcopy(self._timeline)
+        return deepcopy(list(self._timeline))
 
     def wait_is_pending(self, event):
         """Check the exact wait binding in the current projection without building a snapshot."""
@@ -402,7 +404,8 @@ class Reducer:
             receipt = _utc(received_at) if received_at is not None else datetime.now(timezone.utc)
             heartbeat_at = min(at, receipt)
         high = self._high_seq.get(stream, 0)
-        cursor = len(self._timeline) + 1
+        self._cursor_seq += 1
+        cursor = self._cursor_seq
         applied = alert = False
         if (stream, seq) not in self._positions:
             self._positions.add((stream, seq))
@@ -430,9 +433,9 @@ class Reducer:
         result = ApplyResult(applied, False, alert and level == "critical" and not replay,
                              level, cursor, seq <= high)
         self._ids[eid] = cursor
-        self._timeline.append({"cursor_seq": cursor, "event": deepcopy(event),
-                               "is_replay": replay, "applied": applied,
-                               "should_alert": result.should_alert})
+        if self._max_timeline != 0:
+            self._timeline.append({"cursor_seq": cursor, "event": deepcopy(event), "is_replay": replay,
+                                   "applied": applied, "should_alert": result.should_alert})
         return result
 
     def _group_label(self, field, run_ids):
@@ -485,7 +488,7 @@ class Reducer:
             **({"authority_id": self.authority_id} if self.authority_id is not None else {}),
             "protocol_version": 1, "read_only": True, "snapshot_version": self._version,
             "generated_at": _wire_time(now), "mac_last_seen_at": _wire_time(self._mac_seen),
-            "data_as_of": _wire_time(self._data_as_of), "cursor_seq": len(self._timeline),
+            "data_as_of": _wire_time(self._data_as_of), "cursor_seq": self._cursor_seq,
             "link_health": link_health(now, self._mac_seen, stale_after_seconds=self._stale_after),
             **({"usage_summary": deepcopy(self._usage_summary)} if self._usage_summary is not None else {}),
             "projects": projects, "runs": runs, "pending_items": pending, "summary": summary,

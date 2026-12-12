@@ -252,7 +252,7 @@ internal class RelayStreamClient(
         val historyRefresh = Channel<Unit>(Channel.CONFLATED)
         val listener = object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (messages.trySend(text).isFailure) webSocket.cancel()
+                deliverBoundedWsTextFrame(webSocket, messages, text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -426,7 +426,7 @@ internal class RelayStreamClient(
                     val raw = response.header(RAW_RETRY_AFTER_HEADER) ?: response.header("Retry-After")
                     throw HttpStatusException(response.code, parseRetryAfterSeconds(raw))
                 }
-                response.body?.string() ?: throw IOException("Empty observation response")
+                readBoundedObservationBody(response.body)
             }
 
     }

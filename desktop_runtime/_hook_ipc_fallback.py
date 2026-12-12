@@ -10,6 +10,9 @@ import sqlite3
 from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
 from collector._hook_session_sync import SessionSync
 from collector._outbox_identity import freeze_imported_payload, seen_event
+from collector._win_codex_liveness import (
+    apply_ipc_host_leases_in_tx, build_ipc_host_leases, validate_ipc_host_leases,
+)
 from collector._hook_waits import (
     TERMINALS, TRACKED_SOURCES, WAIT_EVENTS, WaitContext, _RUN_TERMINALS, import_terminal, requested_hints,
     terminal_rejected, validate_hints,
@@ -161,11 +164,13 @@ def deliver_hook_via_ipc(
     changed_sessions = [row for run_id, row in after_sessions.items() if before_sessions.get(run_id) != row]
     if not events and not changed_sessions:
         return True
+    host_leases = build_ipc_host_leases(changed_sessions, source)
 
     payload_bytes = json.dumps(
         {"profile_id": state.active_profile_id, "generation": state.generation,
          "launch_id": state.launch_id, "events": events, "hook_sessions": changed_sessions,
-         **({"hook_wait_hints": wait_hints} if wait_hints else {})},
+         **({"hook_wait_hints": wait_hints} if wait_hints else {}),
+         **({"hook_host_leases": host_leases} if host_leases else {})},
         separators=(",", ":"),
     ).encode("utf-8")
     status, _ = loopback_http_request(
@@ -285,6 +290,8 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     if not isinstance(hints, dict) or hints.keys() - requests.keys():
         raise ValueError("Invalid hook wait correlation metadata.")
     validated_hints = {key: validate_hints(hint, requests[key]) for key, hint in hints.items()}
+    raw_leases = data["hook_host_leases"] if "hook_host_leases" in data else {}
+    validated_leases = validate_ipc_host_leases(raw_leases, max_entries=_MAX_INGEST_SESSIONS)
 
     controller = getattr(core, "controller", None)
     if controller is None:
@@ -374,6 +381,12 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                     if run not in rejected_runs and (not events or run in projected_runs):
                         queue.db.execute("UPDATE hook_sessions SET raw_session_id=? "
                                          "WHERE run=? AND raw_session_id IS NULL", (sid, run))
+                allowed_lease_runs = {r for r in projected_runs if isinstance(r, str)} | {
+                    row[0] for row in validated_sessions
+                }
+                apply_ipc_host_leases_in_tx(
+                    queue.db, validated_leases, rejected_runs=rejected_runs, allowed_runs=allowed_lease_runs,
+                )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except sqlite3.Error:
@@ -428,13 +441,12 @@ def ingest_raw_hook_record(core, data: dict) -> dict:
         if source in {"deepseek_harness", "dsh", "deepseek", "deepseek-harness"} and observed_at not in (None, INVALID_HOOK_TIME):
             raw_clock = lambda: observed_at
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25, clock=raw_clock) as queue:
-            max_row = queue.db.execute("SELECT COALESCE(MAX(position), 0) FROM queue").fetchone()
-            prev_max = int(max_row[0]) if max_row else 0
+            prev_ids = {eid for (eid,) in queue.db.execute("SELECT id FROM queue").fetchall()}
             observe_record(record, source, redactor, queue, observed_at=observed_at)
-            rows = queue.db.execute(
-                "SELECT body FROM queue WHERE position > ? ORDER BY position", (prev_max,),
-            ).fetchall()
-            for (body,) in rows:
+            rows = queue.db.execute("SELECT id, body FROM queue ORDER BY position").fetchall()
+            for eid, body in rows:
+                if eid in prev_ids:
+                    continue
                 try:
                     new_events.append(json.loads(body))
                 except ValueError:

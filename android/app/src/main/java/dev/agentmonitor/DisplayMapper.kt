@@ -21,6 +21,9 @@ object DisplayMapper {
     private val inactiveActivityStates = setOf(
         WorkState.IDLE, WorkState.TURN_ENDED, WorkState.COMPLETED, WorkState.FAILED, WorkState.CANCELLED,
     )
+    internal const val STALE_RUNNING_HINT_SECONDS = 1800L
+    internal const val STALE_WAITING_HINT_SECONDS = 7200L
+    internal const val STALE_ACTIVITY_HINT = "较久无更新，建议确认本机"
 
     private data class ZoneFormatters(
         val zone: ZoneId,
@@ -104,8 +107,31 @@ object DisplayMapper {
         Source.UNKNOWN -> "其他来源"
     }
 
-    fun activityLine(run: MonitorRun): String? =
-        if (run.workState in inactiveActivityStates) null else activityLine(run.activity, run.activityDetail)
+    fun staleSilenceHint(workState: WorkState, observedAt: String?, referenceAt: String?): String? {
+        val thresholdSeconds = when (workState) {
+            WorkState.RUNNING -> STALE_RUNNING_HINT_SECONDS
+            WorkState.APPROVAL_REQUESTED, WorkState.AWAITING_REPLY -> STALE_WAITING_HINT_SECONDS
+            else -> return null
+        }
+        val start = instant(observedAt) ?: return null
+        val end = instant(referenceAt) ?: return null
+        return if (!end.isBefore(start) && Duration.between(start, end).seconds >= thresholdSeconds) {
+            STALE_ACTIVITY_HINT
+        } else null
+    }
+
+    fun activityLine(run: MonitorRun): String? = activityLine(run, referenceAt = null)
+
+    fun activityLine(
+        run: MonitorRun,
+        referenceAt: String?,
+        observedAt: String? = run.stateObservedAt,
+    ): String? {
+        if (run.workState in inactiveActivityStates) return null
+        val base = activityLine(run.activity, run.activityDetail)
+        val hint = staleSilenceHint(run.workState, observedAt, referenceAt) ?: return base
+        return if (base != null) "$base · $hint" else hint
+    }
 
     fun activityLine(activity: ActivityKind?, detail: String?): String? {
         val cleanDetail = detail?.trim()?.takeIf { it.isNotEmpty() }

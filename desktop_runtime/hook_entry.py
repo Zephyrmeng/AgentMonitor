@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from collector._win_codex_liveness import observe_record_with_lease
 from collector.hook_cli import observe_record
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
@@ -105,7 +106,7 @@ def _observe_direct(state_path: Path, route_path: Path | None, record: dict,
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with Outbox(path, redactor.config.get("max_queue_size", 4096),
                         producer_id="desktop-collector", timeout=_OUTBOX_TIMEOUT_SECONDS) as queue:
-                observe_record(record, source, redactor, queue)
+                observe_record_with_lease(observe_record, record, source, redactor, queue)
             return redactor
     except (PermissionError, OSError, sqlite3.OperationalError, RuntimeError):
         _deliver_via_ipc(state_path, route_path, record, source, data_dir, state)

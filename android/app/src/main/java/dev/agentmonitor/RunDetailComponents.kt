@@ -40,12 +40,15 @@ internal fun RunHeroCard(
     sample: SampleScenario?,
     modifier: Modifier,
     timeline: List<TimelineEntry> = emptyList(),
+    referenceAt: String? = dataAsOf,
 ) {
     val colors = LocalSoftGlassColors.current
     val explanation = remember(run, pending, link, currentTurnPaired, timeline) {
         detailExplanation(run, pending, link, currentTurnPaired = currentTurnPaired, timeline = timeline)
     }
-    val heroTime = remember(run, pending, dataAsOf) { detailHeroTimeLabel(run, pending, dataAsOf) }
+    val heroTime = remember(run, pending, dataAsOf, referenceAt) {
+        detailHeroTimeLabel(run, pending, dataAsOf, referenceAt = referenceAt)
+    }
     val timeColor = when (heroTime.tone) {
         V3Tone.ATTENTION -> colors.attention
         V3Tone.FAILED -> colors.failed
