@@ -232,7 +232,13 @@ internal class ControlNotificationActionHandler(
             expectedCreatedAt = expectedCreatedAt,
         )
         blockedOutcome(expectedProfileId, entry)?.let { return it }
-        return finish(submitCommand(request), entry)
+        val submitted = try {
+            submitCommand(request)
+        } catch (cancelled: CancellationException) {
+            journal.recordOutcome(actionId, expectedCreatedAt, ControlJournalStatus.UNKNOWN, "cancelled_before_response")
+            throw cancelled
+        }
+        return finish(submitted, entry)
     }
 
     private fun blockedOutcome(expectedProfileId: String, unissued: ControlJournalEntry? = null): NotificationControlOutcome? {
@@ -303,7 +309,11 @@ internal class ControlNotificationActionHandler(
     private suspend fun reconcile(entry: ControlJournalEntry): NotificationControlOutcome {
         val settled = when (val query = queryCommand(entry.commandId)) {
             is ControlQueryResult.Found -> terminalOutcome(query.record)
-            is ControlQueryResult.NotFound -> null
+            is ControlQueryResult.NotFound -> {
+                journal.releaseUnreceivedUnknown(entry.actionId, entry.expectedCreatedAt, entry.commandId)
+                onFeedback("此前的操作未送达桌面端，请重新点击确认", true)
+                return NotificationControlOutcome.UNCERTAIN
+            }
             is ControlQueryResult.Forbidden -> null
             is ControlQueryResult.Unavailable -> null
         } ?: run {

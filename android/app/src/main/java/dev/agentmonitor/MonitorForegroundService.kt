@@ -244,7 +244,7 @@ class MonitorForegroundService : Service() {
                 fetchLatestState = client::fetchState,
                 submitCommand = client::submitCommand,
                 queryCommand = client::queryCommand,
-                onStateSynced = { monitor.control.onControlStateFrame(it) },
+                onStateSynced = { monitor.control.onControlStateSynced(endpoint, it) },
                 onFeedback = { message, isError ->
                     monitor.control.emitFeedback(message, isError)
                     monitor.record("通知快捷控制：$message")

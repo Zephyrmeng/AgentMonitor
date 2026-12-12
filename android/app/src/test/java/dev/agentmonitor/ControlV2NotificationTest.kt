@@ -324,4 +324,100 @@ class ControlV2NotificationTest {
         )
         assertNotNull(synced.get())
     }
+
+    @Test
+    fun cancelledCommandSubmitTransitionsToUnknownAndReconcilesOriginalCommandId() = runBlocking {
+        val ids = ArrayDeque(listOf("cmd-notif-1", "cmd-should-not-mint"))
+        val journal = ControlJournalStore(idGenerator = { ids.removeFirst() })
+        val submitEntered = CompletableDeferred<ControlCommandRequest>()
+        val hangSubmit = CompletableDeferred<ControlSubmitResult>()
+        var submits = 0
+        var queries = 0
+        val handler = quickHandler(
+            journal = journal,
+            fetch = { ControlStateFetchResult.Success(controlState()) },
+            submit = { req ->
+                submits++
+                submitEntered.complete(req)
+                hangSubmit.await()
+            },
+            query = { commandId ->
+                queries++
+                assertEquals("cmd-notif-1", commandId)
+                ControlQueryResult.Found(recordFor(ControlCommandStatus.APPLIED).copy(commandId = commandId))
+            },
+        )
+
+        val job = async(Dispatchers.Default) { handler.quickApprove() }
+        val firstRequest = submitEntered.await()
+        assertEquals("cmd-notif-1", firstRequest.commandId)
+        job.cancel()
+        val cancellation = runCatching { job.await() }.exceptionOrNull()
+        assertTrue(cancellation is CancellationException)
+
+        val afterCancel = journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)
+        assertEquals(ControlJournalStatus.UNKNOWN, afterCancel?.status)
+        assertEquals("cmd-notif-1", afterCancel?.commandId)
+
+        assertEquals(NotificationControlOutcome.APPLIED, handler.quickApprove())
+        assertEquals("reconcile must not re-POST", 1, submits)
+        assertEquals(1, queries)
+        assertEquals(ControlJournalStatus.APPLIED, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
+    }
+
+    @Test
+    fun notificationReconcileUnlocksOn404NotFoundWithoutAutoRepostingAndAllowsRetry() = runBlocking {
+        val ids = ArrayDeque(listOf("cmd-n1", "cmd-n2"))
+        val journal = ControlJournalStore(idGenerator = { ids.removeFirst() })
+        val submitEntered = CompletableDeferred<Unit>()
+        val hangFirst = CompletableDeferred<ControlSubmitResult>()
+        var firstAttempt = true
+        var submits = 0
+        var queryResult: ControlQueryResult = ControlQueryResult.Unavailable("offline")
+        val feedbacks = mutableListOf<Pair<String, Boolean>>()
+        val handler = ControlNotificationActionHandler(
+            isQuickApprovalEnabled = { true },
+            isLiveDirectOnline = { true },
+            isDeviceLocked = { false },
+            currentProfileId = { QUICK_PROFILE_ID },
+            journal = journal,
+            fetchLatestState = { ControlStateFetchResult.Success(controlState()) },
+            submitCommand = { req ->
+                submits++
+                if (firstAttempt) {
+                    submitEntered.complete(Unit)
+                    hangFirst.await()
+                } else {
+                    ControlSubmitResult.Applied(req.commandId)
+                }
+            },
+            queryCommand = { queryResult },
+            onFeedback = { msg, err -> feedbacks += msg to err },
+            delayFn = {},
+        )
+
+        val cancelledJob = async(Dispatchers.Default) { handler.quickApprove() }
+        submitEntered.await()
+        cancelledJob.cancel()
+        runCatching { cancelledJob.await() }
+        assertEquals(ControlJournalStatus.UNKNOWN, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
+
+        // Unavailable keeps UNKNOWN locked.
+        firstAttempt = false
+        assertEquals(NotificationControlOutcome.UNCERTAIN, handler.quickApprove())
+        assertEquals(1, submits)
+        assertEquals(ControlJournalStatus.UNKNOWN, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
+
+        // Explicit 404 NotFound unlocks the journal without auto-POSTing; the next tap succeeds with cmd-n2.
+        queryResult = ControlQueryResult.NotFound
+        assertEquals(NotificationControlOutcome.UNCERTAIN, handler.quickApprove())
+        assertEquals(1, submits)
+        assertNull(journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT))
+        assertTrue(feedbacks.last().first.contains("未送达桌面端"))
+
+        assertEquals(NotificationControlOutcome.APPLIED, handler.quickApprove())
+        assertEquals(2, submits)
+        assertEquals("cmd-n2", journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.commandId)
+        assertEquals(ControlJournalStatus.APPLIED, journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT)?.status)
+    }
 }

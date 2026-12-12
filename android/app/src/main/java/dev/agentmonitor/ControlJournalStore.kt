@@ -100,6 +100,17 @@ internal class ControlJournalStore(
     }
 
     @Synchronized
+    fun releaseUnreceivedUnknown(actionId: String, expectedCreatedAt: String, commandId: String): Boolean {
+        ensureLoaded()
+        val key = pinKey(actionId, expectedCreatedAt)
+        val existing = records[key] ?: return false
+        if (existing.status != ControlJournalStatus.UNKNOWN || existing.commandId != commandId) return false
+        records.remove(key)
+        persistLocked()
+        return true
+    }
+
+    @Synchronized
     fun entryFor(actionId: String, expectedCreatedAt: String): ControlJournalEntry? {
         ensureLoaded()
         return records[pinKey(actionId, expectedCreatedAt)]

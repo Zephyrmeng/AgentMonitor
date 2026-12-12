@@ -299,6 +299,7 @@ private fun HoldToApproveButton(
     var pressToken by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val track = colors.textPrimary.copy(alpha = 0.16f)
+    LaunchedEffect(actionId, enabled) { if (!enabled) { holding = false; progress = 0f } }
 
     Row(
         Modifier.fillMaxWidth()

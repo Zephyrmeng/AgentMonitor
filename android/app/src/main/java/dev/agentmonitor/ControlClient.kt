@@ -20,7 +20,14 @@ internal data class DirectControlEndpoint(
     val spkiFingerprint: String,
     val network: Network? = null,
     val resolvedAddress: InetAddress? = null,
-)
+) {
+    fun matchesIdentity(other: DirectControlEndpoint): Boolean =
+        profileId == other.profileId &&
+            endpoint == other.endpoint &&
+            viewerToken == other.viewerToken &&
+            deviceId == other.deviceId &&
+            spkiFingerprint == other.spkiFingerprint
+}
 
 internal sealed interface ControlStateFetchResult {
     data class Success(val state: ControlState) : ControlStateFetchResult
