@@ -301,7 +301,8 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
     @app.post(path + "/hooks/ingest")
     async def hooks_ingest(request: Request):
         data = await _body(request, {"events": list, "profile_id": str, "generation": int, "launch_id": str},
-                           {"hook_sessions": list, "hook_wait_hints": dict}, max_bytes=64 * 1024)
+                           {"hook_sessions": list, "hook_wait_hints": dict, "hook_host_leases": dict},
+                           max_bytes=64 * 1024)
         try:
             result = await locked(ingest_sandbox_hook_payload, core, data)
         except HookRouteChanged:

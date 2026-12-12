@@ -54,17 +54,10 @@ def _make_stub_helper(root: Path) -> Path:
 def _action(action_id: str, *, source: str = "deepseek_harness", kind: str = "approval", now: float | None = None) -> dict:
     import time
     base = time.time() if now is None else now
-    allowed = ["approve", "deny"] if kind == "approval" else ["reply"]
     return {
-        "action_id": action_id,
-        "run_id": f"run-{action_id}",
-        "source": source,
-        "action_kind": kind,
-        "title": f"Action {action_id}",
-        "created_at": utc_now_iso(base),
-        "expires_at": utc_now_iso(base + 60.0),
-        "request_id": f"req-{action_id}",
-        "allowed_kinds": allowed,
+        "action_id": action_id, "run_id": f"run-{action_id}", "source": source, "action_kind": kind,
+        "title": f"Action {action_id}", "created_at": utc_now_iso(base), "expires_at": utc_now_iso(base + 60.0),
+        "request_id": f"req-{action_id}", "allowed_kinds": ["approve", "deny"] if kind == "approval" else ["reply"],
         "can_fallback_local": True,
     }
 
@@ -356,6 +349,32 @@ def test_all_runtime_entries_enforce_per_agent_opt_out(tmp_path: Path, monkeypat
         assert is_dsh_enabled() is True
         resp_admit_ok = client.post("/ipc/v2/hook-gate/admit", headers=headers, json={"action": dsh_action, "bind": True})
         assert resp_admit_ok.status_code == 200 and resp_admit_ok.json()["admitted"] is True
+
+        # 4. Cross-step integration: `/ipc/v1/hooks/ingest` accepts `hook_host_leases` over HTTP when enabled,
+        #    and drops both events and `hook_host_leases` when `codex` is opted out.
+        from collector._win_codex_liveness import load_host_leases
+        with Outbox(":memory:", producer_id="desktop-collector") as cx_q:
+            from collector.hook_cli import observe_record
+            from collector.redactor import Redactor
+            observe_record({"hook_event_name": "UserPromptSubmit", "session_id": "cx-1"}, "codex_cli", Redactor({}), cx_q)
+            cx_ev = json.loads(cx_q.db.execute("SELECT body FROM queue").fetchone()[0])
+        cx_run = cx_ev["payload"]["run_id"]
+        set_agent_opt_out(data_dir, "codex", True)
+        r_opt = client.post("/ipc/v1/hooks/ingest", headers=headers, json={
+            "profile_id": profile_id, "generation": 1, "launch_id": launch_id,
+            "events": [cx_ev], "hook_host_leases": {cx_run: [4242, "133700000000000000"]},
+        })
+        assert r_opt.status_code == 200 and r_opt.json()["accepted"] == 1
+        with Outbox(queue_path, producer_id="desktop-collector") as q:
+            assert q.peek() is None and load_host_leases(q.db) == {}
+        set_agent_opt_out(data_dir, "codex", False)
+        r_live = client.post("/ipc/v1/hooks/ingest", headers=headers, json={
+            "profile_id": profile_id, "generation": 1, "launch_id": launch_id,
+            "events": [cx_ev], "hook_host_leases": {cx_run: [4242, "133700000000000000"]},
+        })
+        assert r_live.status_code == 200 and r_live.json()["accepted"] == 1
+        with Outbox(queue_path, producer_id="desktop-collector") as q:
+            assert load_host_leases(q.db) == {cx_run: (4242, "133700000000000000")}
 
 
 def test_candidate_b_revoke_and_scope_downgrade_handback_unclaimed_preserving_claimed(tmp_path: Path) -> None:

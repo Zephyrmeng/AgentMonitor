@@ -299,9 +299,13 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     data_dir = getattr(core, "data_dir", None) or controller.state_path.parent
     raw_sids = {}
     deferred = set()
+    active_session_runs: set[str] = set()
+    opted_out_runs: set[str] = set()
     for run, ident_json, turn, _, at, state, sid in validated_sessions:
         if is_source_opted_out(data_dir, json.loads(ident_json).get("source")):
+            opted_out_runs.add(run)
             continue
+        active_session_runs.add(run)
         if sid:
             raw_sids.setdefault(run, sid)
         if state == "deferred":
@@ -325,7 +329,7 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                 conflicted_ids = set()
                 supplied_resolutions = set()
                 acknowledged = 0
-                rejected_runs = set()
+                rejected_runs = set(opted_out_runs)
                 for ev, skipped in _terminal_batch(events):
                     payload = ev["payload"]
                     run, turn = payload.get("run_id"), payload.get("turn_id")
@@ -381,11 +385,10 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                     if run not in rejected_runs and (not events or run in projected_runs):
                         queue.db.execute("UPDATE hook_sessions SET raw_session_id=? "
                                          "WHERE run=? AND raw_session_id IS NULL", (sid, run))
-                allowed_lease_runs = {r for r in projected_runs if isinstance(r, str)} | {
-                    row[0] for row in validated_sessions
-                }
+                allowed_lease_runs = {r for r in projected_runs if isinstance(r, str)} | active_session_runs
+                effective_leases = {} if is_source_opted_out(data_dir, "codex") else validated_leases
                 apply_ipc_host_leases_in_tx(
-                    queue.db, validated_leases, rejected_runs=rejected_runs, allowed_runs=allowed_lease_runs,
+                    queue.db, effective_leases, rejected_runs=rejected_runs, allowed_runs=allowed_lease_runs,
                 )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
