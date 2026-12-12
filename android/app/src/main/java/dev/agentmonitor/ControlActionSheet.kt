@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -189,7 +190,7 @@ internal fun ControlActionSheet(
                 } else {
                     if (ControlKind.APPROVE in allowed) {
                         HoldToApproveButton(
-                            actionId = action.actionId,
+                            actionKey = "${action.actionId}@${action.createdAt}",
                             enabled = !submitting,
                             submitting = submitting,
                             onComplete = { onSubmit(ControlKind.APPROVE, null, null) },
@@ -287,7 +288,7 @@ internal fun ControlActionSheet(
 
 @Composable
 private fun HoldToApproveButton(
-    actionId: String,
+    actionKey: String,
     enabled: Boolean,
     submitting: Boolean,
     onComplete: () -> Unit,
@@ -297,15 +298,25 @@ private fun HoldToApproveButton(
     var progress by remember { mutableFloatStateOf(0f) }
     var holding by remember { mutableStateOf(false) }
     var pressToken by remember { mutableStateOf(0) }
+    var lastKey by remember { mutableStateOf(actionKey) }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnComplete by rememberUpdatedState(onComplete)
     val scope = rememberCoroutineScope()
     val track = colors.textPrimary.copy(alpha = 0.16f)
-    LaunchedEffect(actionId, enabled) { if (!enabled) { holding = false; progress = 0f } }
+    LaunchedEffect(actionKey, enabled) {
+        if (!enabled || lastKey != actionKey) {
+            lastKey = actionKey
+            pressToken += 1
+            holding = false
+            progress = 0f
+        }
+    }
 
     Row(
         Modifier.fillMaxWidth()
             .background(if (enabled) colors.runningSoft else colors.staleSoft, shape)
             .border(1.dp, if (enabled) colors.running.copy(alpha = 0.4f) else colors.lowFxBorder, shape)
-            .pointerInput(actionId, enabled) {
+            .pointerInput(actionKey, enabled) {
                 if (enabled) {
                     detectTapGestures(onPress = {
                         val token = pressToken + 1
@@ -313,24 +324,30 @@ private fun HoldToApproveButton(
                         holding = true
                         progress = 0f
                         val startedAtNs = System.nanoTime()
-                        scope.launch {
-                            while (token == pressToken) {
+                        val timerJob = scope.launch {
+                            while (token == pressToken && currentEnabled) {
                                 val elapsedMs = (System.nanoTime() - startedAtNs) / 1_000_000f
                                 val next = (elapsedMs / HOLD_APPROVE_DURATION_MS).coerceIn(0f, 1f)
                                 progress = next
                                 if (next >= 1f) break
                                 delay(16L)
                             }
-                            if (token == pressToken && progress >= 1f) {
+                            if (token == pressToken && currentEnabled && progress >= 1f) {
+                                pressToken = token + 1
                                 holding = false
-                                onComplete()
+                                progress = 0f
+                                currentOnComplete()
                             }
                         }
-                        tryAwaitRelease()
-                        if (token == pressToken) {
-                            pressToken = token + 1
-                            holding = false
-                            progress = 0f
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            timerJob.cancel()
+                            if (token == pressToken) {
+                                pressToken = token + 1
+                                holding = false
+                                progress = 0f
+                            }
                         }
                     })
                 }

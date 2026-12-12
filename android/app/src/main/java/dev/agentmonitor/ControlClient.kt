@@ -118,7 +118,9 @@ internal class ControlClient internal constructor(
     }
 
     override suspend fun queryCommand(commandId: String): ControlQueryResult = withContext(Dispatchers.IO) {
-        if (!ControlWireProtocol.isId(commandId)) return@withContext ControlQueryResult.NotFound
+        if (!ControlWireProtocol.isId(commandId)) {
+            return@withContext ControlQueryResult.Unavailable("控制命令标识不合法")
+        }
         val request = Request.Builder()
             .url(
                 endpoint.newBuilder()
@@ -139,7 +141,14 @@ internal class ControlClient internal constructor(
                     } catch (_: Exception) {
                         ControlQueryResult.Unavailable("控制命令响应无法解析")
                     }
-                    404 -> ControlQueryResult.NotFound
+                    404 -> {
+                        val payload = ControlWireProtocol.parseErrorPayload(body)
+                        if (payload.error == "COMMAND_NOT_FOUND") {
+                            ControlQueryResult.NotFound
+                        } else {
+                            ControlQueryResult.Unavailable(payload.message ?: "控制命令查询路径不可用（HTTP 404）")
+                        }
+                    }
                     403 -> {
                         val payload = ControlWireProtocol.parseErrorPayload(body)
                         ControlQueryResult.Forbidden(

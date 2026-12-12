@@ -154,7 +154,7 @@ internal fun RunDetailScreen(
                         )
                     }
                 }
-                val activityLine = DisplayMapper.activityLine(run, staleRef)
+                val activityLine = DisplayMapper.activityLine(run)
                 if (activityLine != null) {
                     item("activity", contentType = "run-activity") {
                         RunDetailActivityCard(run.activity, activityLine, gap)

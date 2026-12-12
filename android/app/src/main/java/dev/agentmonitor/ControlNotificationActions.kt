@@ -207,13 +207,25 @@ internal class ControlNotificationActionHandler(
         }
         val matched = freshState.pendingActions.firstOrNull { it.actionId == actionId }
         if (matched == null) {
-            journal.recordOutcome(actionId, expectedCreatedAt, ControlJournalStatus.ALREADY_RESOLVED, "not_pending")
+            journal.recordOutcome(
+                actionId,
+                expectedCreatedAt,
+                ControlJournalStatus.ALREADY_RESOLVED,
+                "not_pending",
+                expectedCommandId = entry.commandId,
+            )
             onFeedback("该操作已被处理或已过期", false)
             debounceRefresh()
             return NotificationControlOutcome.BLOCKED_STALE_STATE
         }
         if (matched.createdAt != expectedCreatedAt || kind !in matched.allowedKinds) {
-            journal.recordOutcome(actionId, expectedCreatedAt, ControlJournalStatus.REJECTED, "pin_mismatch")
+            journal.recordOutcome(
+                actionId,
+                expectedCreatedAt,
+                ControlJournalStatus.REJECTED,
+                "pin_mismatch",
+                expectedCommandId = entry.commandId,
+            )
             onFeedback("待决操作已变更，已拦截本次快捷操作", true)
             debounceRefresh()
             return NotificationControlOutcome.BLOCKED_PIN_MISMATCH
@@ -235,7 +247,13 @@ internal class ControlNotificationActionHandler(
         val submitted = try {
             submitCommand(request)
         } catch (cancelled: CancellationException) {
-            journal.recordOutcome(actionId, expectedCreatedAt, ControlJournalStatus.UNKNOWN, "cancelled_before_response")
+            journal.recordOutcome(
+                actionId,
+                expectedCreatedAt,
+                ControlJournalStatus.UNKNOWN,
+                "cancelled_before_response",
+                expectedCommandId = entry.commandId,
+            )
             throw cancelled
         }
         return finish(submitted, entry)
@@ -260,30 +278,14 @@ internal class ControlNotificationActionHandler(
         result: ControlSubmitResult,
         entry: ControlJournalEntry,
     ): NotificationControlOutcome = when (result) {
-        is ControlSubmitResult.Applied -> {
-            record(entry, ControlJournalStatus.APPLIED, "applied")
-            onFeedback("已${entry.kind.label}", false)
-            debounceRefresh()
-            NotificationControlOutcome.APPLIED
-        }
-        is ControlSubmitResult.AlreadyResolved -> {
-            record(entry, ControlJournalStatus.ALREADY_RESOLVED, result.reason ?: "already_resolved")
-            onFeedback(result.reason ?: "该操作已在别处处理", false)
-            debounceRefresh()
-            NotificationControlOutcome.ALREADY_RESOLVED
-        }
-        is ControlSubmitResult.Expired -> {
-            record(entry, ControlJournalStatus.EXPIRED, result.reason ?: "expired")
-            onFeedback(result.reason ?: "该操作已过期", true)
-            debounceRefresh()
-            NotificationControlOutcome.EXPIRED
-        }
-        is ControlSubmitResult.Rejected -> {
-            record(entry, ControlJournalStatus.REJECTED, result.message)
-            onFeedback(result.message, true)
-            debounceRefresh()
-            NotificationControlOutcome.REJECTED
-        }
+        is ControlSubmitResult.Applied ->
+            settleNotification(entry, ControlJournalStatus.APPLIED, "applied", "已${entry.kind.label}", false, NotificationControlOutcome.APPLIED)
+        is ControlSubmitResult.AlreadyResolved ->
+            settleNotification(entry, ControlJournalStatus.ALREADY_RESOLVED, result.reason ?: "already_resolved", result.reason ?: "该操作已在别处处理", false, NotificationControlOutcome.ALREADY_RESOLVED)
+        is ControlSubmitResult.Expired ->
+            settleNotification(entry, ControlJournalStatus.EXPIRED, result.reason ?: "expired", result.reason ?: "该操作已过期", true, NotificationControlOutcome.EXPIRED)
+        is ControlSubmitResult.Rejected ->
+            settleNotification(entry, ControlJournalStatus.REJECTED, result.message, result.message, true, NotificationControlOutcome.REJECTED)
         is ControlSubmitResult.Forbidden -> {
             journal.releaseUnissuedClaim(entry.actionId, entry.expectedCreatedAt, entry.commandId)
             onFeedback("远程控制已关闭或权限不足", true)
@@ -291,8 +293,7 @@ internal class ControlNotificationActionHandler(
             NotificationControlOutcome.FORBIDDEN
         }
         is ControlSubmitResult.Uncertain -> {
-            record(entry, ControlJournalStatus.UNKNOWN, result.message)
-            onFeedback(result.message, true)
+            if (record(entry, ControlJournalStatus.UNKNOWN, result.message)) onFeedback(result.message, true)
             NotificationControlOutcome.UNCERTAIN
         }
         is ControlSubmitResult.DuplicateInFlight -> {
@@ -306,30 +307,66 @@ internal class ControlNotificationActionHandler(
         }
     }
 
+    private suspend fun settleNotification(
+        entry: ControlJournalEntry,
+        status: ControlJournalStatus,
+        detail: String,
+        feedback: String,
+        isError: Boolean,
+        outcome: NotificationControlOutcome,
+    ): NotificationControlOutcome {
+        if (record(entry, status, detail)) {
+            onFeedback(feedback, isError)
+            debounceRefresh()
+        }
+        return outcome
+    }
+
     private suspend fun reconcile(entry: ControlJournalEntry): NotificationControlOutcome {
         val settled = when (val query = queryCommand(entry.commandId)) {
             is ControlQueryResult.Found -> terminalOutcome(query.record)
             is ControlQueryResult.NotFound -> {
-                journal.releaseUnreceivedUnknown(entry.actionId, entry.expectedCreatedAt, entry.commandId)
-                onFeedback("此前的操作未送达桌面端，请重新点击确认", true)
+                if (journal.releaseUnreceivedUnknown(entry.actionId, entry.expectedCreatedAt, entry.commandId)) {
+                    onFeedback(ControlRuntimeCoordinator.UNRECEIVED_COMMAND_MESSAGE, true)
+                }
                 return NotificationControlOutcome.UNCERTAIN
             }
             is ControlQueryResult.Forbidden -> null
             is ControlQueryResult.Unavailable -> null
         } ?: run {
-            onFeedback("操作结果待确认，请进入应用查看", true)
+            val updated = journal.recordOutcome(
+                entry.actionId,
+                entry.expectedCreatedAt,
+                ControlJournalStatus.UNKNOWN,
+                "reconcile_uncertain",
+                expectedCommandId = entry.commandId,
+            )
+            if (updated != null) {
+                onFeedback("操作结果待确认，请进入应用查看", true)
+            }
             return NotificationControlOutcome.UNCERTAIN
         }
-        journal.recordOutcome(entry.actionId, entry.expectedCreatedAt, settled.journal, "query")
-        val applied = settled.outcome == NotificationControlOutcome.APPLIED
+        val updated = journal.recordOutcome(
+            entry.actionId,
+            entry.expectedCreatedAt,
+            settled.journal,
+            "query",
+            expectedCommandId = entry.commandId,
+        ) ?: return NotificationControlOutcome.UNCERTAIN
+        val applied = updated.status == ControlJournalStatus.APPLIED
         onFeedback(if (applied) "已核验：操作已完成" else "已核验：操作未生效", !applied)
         debounceRefresh()
         return settled.outcome
     }
 
-    private fun record(entry: ControlJournalEntry, status: ControlJournalStatus, detail: String) {
-        journal.recordOutcome(entry.actionId, entry.expectedCreatedAt, status, detail)
-    }
+    private fun record(entry: ControlJournalEntry, status: ControlJournalStatus, detail: String): Boolean =
+        journal.recordOutcome(
+            entry.actionId,
+            entry.expectedCreatedAt,
+            status,
+            detail,
+            expectedCommandId = entry.commandId,
+        ) != null
 
     private suspend fun debounceRefresh() {
         delayFn(ControlNotificationActions.TERMINAL_DEBOUNCE_MS)

@@ -14,7 +14,10 @@ internal enum class ControlJournalStatus {
     REJECTED,
     EXPIRED,
     ALREADY_RESOLVED,
-    UNKNOWN,
+    UNKNOWN;
+
+    val isTerminal: Boolean
+        get() = this == APPLIED || this == REJECTED || this == EXPIRED || this == ALREADY_RESOLVED
 }
 
 internal data class ControlJournalEntry(
@@ -77,10 +80,13 @@ internal class ControlJournalStore(
         expectedCreatedAt: String,
         status: ControlJournalStatus,
         detail: String? = null,
+        expectedCommandId: String? = null,
     ): ControlJournalEntry? {
         ensureLoaded()
         val key = pinKey(actionId, expectedCreatedAt)
         val existing = records[key] ?: return null
+        if (expectedCommandId != null && existing.commandId != expectedCommandId) return null
+        if (existing.status.isTerminal && status == ControlJournalStatus.UNKNOWN) return null
         val updated = existing.copy(status = status, updatedAtEpochMs = clock(), detail = detail ?: existing.detail)
         records.remove(key)
         records[key] = updated

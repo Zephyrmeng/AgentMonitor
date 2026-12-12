@@ -10,6 +10,11 @@ import okio.Buffer
 internal const val MAX_OBSERVATION_RESPONSE_BYTES = 4L * 1024L * 1024L
 internal const val MAX_OBSERVATION_WS_FRAME_BYTES = 4L * 1024L * 1024L
 
+internal class OversizedObservationException(message: String) : IOException(message)
+
+internal fun shouldResetReconnectBackoff(hadConnection: Boolean, exit: AttemptExit): Boolean =
+    hadConnection && exit != AttemptExit.OVERSIZED
+
 /**
  * Stream-read an observation HTTP response body with a hard byte ceiling (default 4 MiB).
  * Aborts immediately on Content-Length or chunked stream overflow before full AST parsing.
@@ -22,7 +27,9 @@ internal fun readBoundedObservationBody(
     if (maxBytes < 0L) throw IOException("Invalid observation byte limit: $maxBytes")
     val declaredLength = body.contentLength()
     if (declaredLength > maxBytes) {
-        throw IOException("Observation HTTP response exceeds $maxBytes bytes limit ($declaredLength bytes)")
+        throw OversizedObservationException(
+            "Observation HTTP response exceeds $maxBytes bytes limit ($declaredLength bytes)",
+        )
     }
     val charset = body.contentType()?.charset(StandardCharsets.UTF_8) ?: StandardCharsets.UTF_8
     val source = body.source()
@@ -35,7 +42,7 @@ internal fun readBoundedObservationBody(
         totalBytes += read
         if (totalBytes > maxBytes) {
             buffer.clear()
-            throw IOException("Observation HTTP response exceeds $maxBytes bytes limit")
+            throw OversizedObservationException("Observation HTTP response exceeds $maxBytes bytes limit")
         }
     }
     if (charset == StandardCharsets.UTF_8 &&
@@ -92,7 +99,7 @@ internal fun deliverBoundedWsTextFrame(
     maxBytes: Long = MAX_OBSERVATION_WS_FRAME_BYTES,
 ): Boolean {
     if (exceedsUtf8ByteLimit(text, maxBytes)) {
-        messages.close(IOException("Observation WS frame exceeds $maxBytes bytes limit"))
+        messages.close(OversizedObservationException("Observation WS frame exceeds $maxBytes bytes limit"))
         webSocket.cancel()
         return false
     }

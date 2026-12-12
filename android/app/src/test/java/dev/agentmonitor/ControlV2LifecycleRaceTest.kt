@@ -174,7 +174,7 @@ class ControlV2LifecycleRaceTest {
             val secondResult = coordinator.submitAction(actionFor(), ControlKind.APPROVE)
             val uncertain = assertIs<ControlSubmitResult.Uncertain>(secondResult)
             assertEquals("cmd-1", uncertain.commandId)
-            assertTrue(uncertain.message.contains("未送达桌面端"))
+            assertTrue(uncertain.message.contains("未查到此前命令记录"))
             assertEquals("404 reconcile must not auto-reissue POST", 1, transport.submitCount.get())
             assertEquals(listOf("cmd-1"), transport.queried.toList())
             assertNull("404 must unlock in-memory journal", journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT))

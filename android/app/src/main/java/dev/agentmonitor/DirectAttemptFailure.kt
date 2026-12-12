@@ -4,6 +4,7 @@ import java.io.IOException
 
 internal sealed interface AttemptExit {
     data object DISCONNECTED : AttemptExit
+    data object OVERSIZED : AttemptExit
     data object RETRY_ALTERNATE : AttemptExit
     data object NETWORK_CHANGE : AttemptExit
     data object MANUAL_RETRY : AttemptExit
@@ -69,5 +70,5 @@ internal suspend fun directAttemptFailure(
         cooldowns.markFailed(selected)
         if (hasReadyAlternate()) return AttemptExit.RETRY_ALTERNATE
     }
-    return AttemptExit.DISCONNECTED
+    return if (failure is OversizedObservationException) AttemptExit.OVERSIZED else AttemptExit.DISCONNECTED
 }

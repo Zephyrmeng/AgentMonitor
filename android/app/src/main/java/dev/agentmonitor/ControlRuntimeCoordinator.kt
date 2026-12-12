@@ -8,7 +8,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal data class ControlFeedback(val id: Long, val message: String, val isError: Boolean = false)
@@ -33,6 +32,7 @@ internal class ControlRuntimeCoordinator(
     private val stateLock = Any()
     private var connectionGeneration = 0L
     private var currentSession: ControlSession? = null
+    private val inFlightTokens = LinkedHashSet<Pair<Long, String>>()
     private var refreshJob: Job? = null
     private var cleanupJob: Job? = null
 
@@ -52,6 +52,8 @@ internal class ControlRuntimeCoordinator(
     val feedback: StateFlow<ControlFeedback?> = feedbackValue.asStateFlow()
 
     private val feedbackSeq = AtomicLong(0)
+
+    fun currentConnectionGeneration(): Long = synchronized(stateLock) { connectionGeneration }
 
     fun setQuickApprovalEnabled(enabled: Boolean) {
         quickApprovalValue.value = enabled
@@ -73,6 +75,7 @@ internal class ControlRuntimeCoordinator(
             val nextGen = ++connectionGeneration
             currentSession = ControlSession(nextGen, endpoint)
             endpointValue.value = endpoint
+            clearInFlightLocked()
             staleRefresh = refreshJob
             refreshJob = null
             staleCleanup = cleanupJob
@@ -114,6 +117,7 @@ internal class ControlRuntimeCoordinator(
             ++connectionGeneration
             currentSession = null
             endpointValue.value = null
+            clearInFlightLocked()
             stateValue.value = stateValue.value.copy(
                 onlineControllableClients = 0,
                 inResumeGrace = false,
@@ -220,7 +224,7 @@ internal class ControlRuntimeCoordinator(
             journal.releaseUnissuedClaim(action.actionId, action.createdAt, claimed.commandId)
             return ControlSubmitResult.NotAllowed("直连端点不可用，未发送控制命令")
         }
-        markInFlight(action.actionId, active = true)
+        markInFlight(session.generation, action.actionId, active = true)
         return try {
             val submitted = try {
                 transport.submitCommand(request)
@@ -230,6 +234,7 @@ internal class ControlRuntimeCoordinator(
                     claimed.expectedCreatedAt,
                     ControlJournalStatus.UNKNOWN,
                     "cancelled_before_response",
+                    expectedCommandId = claimed.commandId,
                 )
                 throw cancelled
             }
@@ -239,7 +244,7 @@ internal class ControlRuntimeCoordinator(
             ControlSubmitResult.NotAllowed("控制命令不合法，未发送")
         } finally {
             transport.close()
-            markInFlight(action.actionId, active = false)
+            markInFlight(session.generation, action.actionId, active = false)
         }
     }
 
@@ -257,10 +262,16 @@ internal class ControlRuntimeCoordinator(
         is ControlSubmitResult.Rejected ->
             settle(claimed, ControlJournalStatus.REJECTED, result.message, true, result, session)
         is ControlSubmitResult.Uncertain -> {
-            journal.recordOutcome(claimed.actionId, claimed.expectedCreatedAt, ControlJournalStatus.UNKNOWN, result.message)
-            onRecord("远程控制结果待确认：${claimed.kind.label}")
-            if (isCurrentSession(session)) {
-                emitFeedback("操作结果待确认，请稍后刷新", isError = true)
+            val updated = journal.recordOutcome(
+                claimed.actionId,
+                claimed.expectedCreatedAt,
+                ControlJournalStatus.UNKNOWN,
+                result.message,
+                expectedCommandId = claimed.commandId,
+            )
+            if (updated != null) {
+                onRecord("远程控制结果待确认：${claimed.kind.label}")
+                if (isCurrentSession(session)) emitFeedback("操作结果待确认，请稍后刷新", isError = true)
             }
             result
         }
@@ -277,9 +288,7 @@ internal class ControlRuntimeCoordinator(
         is ControlSubmitResult.DuplicateInFlight -> result
         is ControlSubmitResult.NotAllowed -> {
             journal.releaseUnissuedClaim(claimed.actionId, claimed.expectedCreatedAt, claimed.commandId)
-            if (isCurrentSession(session)) {
-                emitFeedback(result.message, isError = true)
-            }
+            if (isCurrentSession(session)) emitFeedback(result.message, isError = true)
             result
         }
     }
@@ -292,8 +301,14 @@ internal class ControlRuntimeCoordinator(
         result: ControlSubmitResult,
         session: ControlSession,
     ): ControlSubmitResult {
-        journal.recordOutcome(claimed.actionId, claimed.expectedCreatedAt, status, message)
-        onRecord("远程控制${claimed.kind.label}：${status.name.lowercase()}")
+        val updated = journal.recordOutcome(
+            claimed.actionId,
+            claimed.expectedCreatedAt,
+            status,
+            message,
+            expectedCommandId = claimed.commandId,
+        ) ?: return result
+        onRecord("远程控制${updated.kind.label}：${status.name.lowercase()}")
         val shouldCleanup = synchronized(stateLock) {
             if (!isCurrentSessionLocked(session)) return@synchronized false
             removePendingLocked(claimed.actionId)
@@ -323,7 +338,7 @@ internal class ControlRuntimeCoordinator(
         } catch (_: IllegalArgumentException) {
             return ControlSubmitResult.NotAllowed("直连端点不可用，无法核验控制命令")
         }
-        markInFlight(entry.actionId, active = true)
+        markInFlight(session.generation, entry.actionId, active = true)
         return try {
             when (val query = transport.queryCommand(entry.commandId)) {
                 is ControlQueryResult.Found -> reconcileFound(entry, query.record, session)
@@ -333,7 +348,7 @@ internal class ControlRuntimeCoordinator(
             }
         } finally {
             transport.close()
-            markInFlight(entry.actionId, active = false)
+            markInFlight(session.generation, entry.actionId, active = false)
         }
     }
 
@@ -344,8 +359,14 @@ internal class ControlRuntimeCoordinator(
     ): ControlSubmitResult {
         val status = journalStatus(record.status)
             ?: return ControlSubmitResult.Uncertain(entry.commandId, "此前的操作结果尚未确认", record)
-        journal.recordOutcome(entry.actionId, entry.expectedCreatedAt, status, record.reason)
-        onRecord(entry.commandId)
+        val updated = journal.recordOutcome(
+            entry.actionId,
+            entry.expectedCreatedAt,
+            status,
+            record.reason,
+            expectedCommandId = entry.commandId,
+        ) ?: return ControlSubmitResult.Uncertain(entry.commandId, "此前的操作已被新命令更新")
+        onRecord(updated.commandId)
         val applied = status == ControlJournalStatus.APPLIED
         val shouldCleanup = synchronized(stateLock) {
             if (!isCurrentSessionLocked(session)) return@synchronized false
@@ -358,18 +379,24 @@ internal class ControlRuntimeCoordinator(
     }
 
     private fun releaseUnreceived(entry: ControlJournalEntry, session: ControlSession): ControlSubmitResult {
-        val message = "此前的操作未送达桌面端，请重新点击确认"
-        journal.releaseUnreceivedUnknown(entry.actionId, entry.expectedCreatedAt, entry.commandId)
-        onRecord("远程控制未送达已解锁：${entry.commandId}")
-        if (isCurrentSession(session)) {
-            emitFeedback(message, isError = true)
+        val message = UNRECEIVED_COMMAND_MESSAGE
+        val released = journal.releaseUnreceivedUnknown(entry.actionId, entry.expectedCreatedAt, entry.commandId)
+        if (released) {
+            onRecord("远程控制未查到记录已解锁：${entry.commandId}")
+            if (isCurrentSession(session)) emitFeedback(message, isError = true)
         }
         return ControlSubmitResult.Uncertain(entry.commandId, message)
     }
 
     private fun uncertain(entry: ControlJournalEntry, message: String, session: ControlSession): ControlSubmitResult {
-        journal.recordOutcome(entry.actionId, entry.expectedCreatedAt, ControlJournalStatus.UNKNOWN, message)
-        if (isCurrentSession(session)) {
+        val updated = journal.recordOutcome(
+            entry.actionId,
+            entry.expectedCreatedAt,
+            ControlJournalStatus.UNKNOWN,
+            message,
+            expectedCommandId = entry.commandId,
+        )
+        if (updated != null && isCurrentSession(session)) {
             emitFeedback(message, isError = true)
         }
         return ControlSubmitResult.Uncertain(entry.commandId, message)
@@ -412,8 +439,21 @@ internal class ControlRuntimeCoordinator(
     private fun isCurrentSession(session: ControlSession): Boolean =
         synchronized(stateLock) { isCurrentSessionLocked(session) }
 
-    private fun markInFlight(actionId: String, active: Boolean) {
-        inFlightValue.update { if (active) it + actionId else it - actionId }
+    private fun clearInFlightLocked() {
+        inFlightTokens.clear()
+        inFlightValue.value = emptySet()
+    }
+
+    private fun markInFlight(generation: Long, actionId: String, active: Boolean) {
+        synchronized(stateLock) {
+            if (active) {
+                if (connectionGeneration != generation || currentSession == null) return
+                inFlightTokens.add(generation to actionId)
+            } else {
+                if (!inFlightTokens.remove(generation to actionId)) return
+            }
+            inFlightValue.value = inFlightTokens.mapTo(LinkedHashSet()) { it.second }
+        }
     }
 
     private fun launchSessionRefresh(session: ControlSession) {
@@ -448,8 +488,9 @@ internal class ControlRuntimeCoordinator(
         previous?.cancel()
     }
 
-    private companion object {
+    internal companion object {
         const val QUICK_APPROVAL_KEY = "quick_approval_enabled"
         const val TERMINAL_CLEANUP_DELAY_MS = 1_500L
+        const val UNRECEIVED_COMMAND_MESSAGE = "桌面端未查到此前命令记录，请确认状态后重试"
     }
 }

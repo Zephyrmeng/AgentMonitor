@@ -413,7 +413,7 @@ class ControlV2NotificationTest {
         assertEquals(NotificationControlOutcome.UNCERTAIN, handler.quickApprove())
         assertEquals(1, submits)
         assertNull(journal.entryFor(CONTROL_ACTION_ID, CONTROL_CREATED_AT))
-        assertTrue(feedbacks.last().first.contains("未送达桌面端"))
+        assertTrue(feedbacks.last().first.contains("未查到此前命令记录"))
 
         assertEquals(NotificationControlOutcome.APPLIED, handler.quickApprove())
         assertEquals(2, submits)

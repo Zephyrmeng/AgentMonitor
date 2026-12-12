@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -125,6 +126,24 @@ internal fun PendingControlActionCard(
     }
 }
 
+internal fun shouldDismissControlSheetAfterSubmit(
+    result: ControlSubmitResult,
+    submittedGeneration: Long,
+    currentGeneration: Long,
+    submittedActionId: String,
+    submittedCreatedAt: String,
+    currentSelectedActionId: String?,
+    currentPendingActions: List<PendingControlAction>,
+): Boolean {
+    val terminal = result is ControlSubmitResult.Applied ||
+        result is ControlSubmitResult.AlreadyResolved ||
+        result is ControlSubmitResult.Expired
+    if (!terminal || submittedGeneration != currentGeneration) return false
+    if (currentSelectedActionId != submittedActionId) return false
+    val currentSelected = currentPendingActions.firstOrNull { it.actionId == currentSelectedActionId }
+    return currentSelected == null || currentSelected.createdAt == submittedCreatedAt
+}
+
 @Composable
 internal fun ControlSheetHost(
     control: ControlRuntimeCoordinator,
@@ -138,6 +157,8 @@ internal fun ControlSheetHost(
     val inFlight by control.inFlightActionIds.collectAsState()
     val feedback by control.feedback.collectAsState()
     val scope = rememberCoroutineScope()
+    val latestSelectedId by rememberUpdatedState(selectedActionId)
+    val latestDismiss by rememberUpdatedState(onDismissSheet)
     val selected = selectedActionId?.let { id -> controlState.pendingActions.firstOrNull { it.actionId == id } }
 
     LaunchedEffect(selectedActionId, controlState.pendingActions) {
@@ -159,13 +180,22 @@ internal fun ControlSheetHost(
                 isDirectLan = isDirectLan,
                 submitting = action.actionId in inFlight,
                 onSubmit = { kind, answerText, reason ->
+                    val submittedGeneration = control.currentConnectionGeneration()
+                    val submittedActionId = action.actionId
+                    val submittedCreatedAt = action.createdAt
                     scope.launch {
                         val result = control.submitAction(action, kind, answerText, reason)
-                        when (result) {
-                            is ControlSubmitResult.Applied,
-                            is ControlSubmitResult.AlreadyResolved,
-                            is ControlSubmitResult.Expired -> onDismissSheet()
-                            else -> Unit
+                        if (shouldDismissControlSheetAfterSubmit(
+                                result = result,
+                                submittedGeneration = submittedGeneration,
+                                currentGeneration = control.currentConnectionGeneration(),
+                                submittedActionId = submittedActionId,
+                                submittedCreatedAt = submittedCreatedAt,
+                                currentSelectedActionId = latestSelectedId,
+                                currentPendingActions = control.state.value.pendingActions,
+                            )
+                        ) {
+                            latestDismiss()
                         }
                     }
                 },

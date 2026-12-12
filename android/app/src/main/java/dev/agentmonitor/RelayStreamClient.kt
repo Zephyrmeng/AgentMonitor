@@ -107,12 +107,13 @@ internal class RelayStreamClient(
                     }
                     if (exit != AttemptExit.RESET) runtime.setConnection(TransportState.DISCONNECTED)
                     when (exit) {
-                        AttemptExit.DISCONNECTED, is AttemptExit.ServerBackoff -> runtime.setPhase(unreachablePhase(
-                            profile.mode,
-                            runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
-                            leftLan = lan && !hasLocalTransport(),
-                            hasTailscale = profile.hasTailscaleCandidate,
-                        ))
+                        AttemptExit.DISCONNECTED, AttemptExit.OVERSIZED, is AttemptExit.ServerBackoff ->
+                            runtime.setPhase(unreachablePhase(
+                                profile.mode,
+                                runtime.profiles.value.profiles.any { it.mode == ConnectionMode.REMOTE },
+                                leftLan = lan && !hasLocalTransport(),
+                                hasTailscale = profile.hasTailscaleCandidate,
+                            ))
                         AttemptExit.NETWORK_CHANGE, AttemptExit.MANUAL_RETRY, AttemptExit.RETRY_ALTERNATE ->
                             runtime.setPhase(ConnectionPhase.RECONNECTING)
                         else -> Unit
@@ -122,7 +123,7 @@ internal class RelayStreamClient(
                         waitMillis = 1_000L
                         continue
                     }
-                    if (hadConnection) waitMillis = 1_000L
+                    if (shouldResetReconnectBackoff(hadConnection, exit)) waitMillis = 1_000L
                     val wokenEarly = if (exit is AttemptExit.ServerBackoff) {
                         delay(exit.waitMillis(waitMillis))
                         false
@@ -231,6 +232,8 @@ internal class RelayStreamClient(
                 return exit
             } else if (failure is HttpStatusException && failure.requiresServerBackoff) {
                 return AttemptExit.ServerBackoff(failure.retryAfterSeconds)
+            } else if (failure is OversizedObservationException) {
+                return AttemptExit.OVERSIZED
             }
         } catch (_: IllegalArgumentException) {
             runtime.record("收到无法解析的 V1 响应")

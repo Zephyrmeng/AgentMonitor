@@ -22,7 +22,7 @@ import okhttp3.WebSocket
 import okio.Buffer
 import okio.BufferedSource
 import okio.ByteString
-import okio.Source
+import okio.Source as OkioSource
 import okio.Timeout
 import okio.buffer
 import org.junit.Assert.assertEquals
@@ -41,7 +41,7 @@ class BoundedObservationReadTest {
     ) : ResponseBody() {
         override fun contentType(): MediaType? = mediaType
         override fun contentLength(): Long = declaredLength
-        override fun source(): BufferedSource = object : Source {
+        override fun source(): BufferedSource = object : OkioSource {
             override fun read(sink: Buffer, byteCount: Long): Long = onReadChunk(sink, byteCount)
             override fun timeout(): Timeout = Timeout.NONE
             override fun close() = Unit
@@ -150,7 +150,7 @@ class BoundedObservationReadTest {
         // Multi-byte CJK frame exceeding 64 UTF-8 bytes must fail channel FIRST, then cancel WebSocket.
         val oversized = "中".repeat(25)
         assertFalse(deliverBoundedWsTextFrame(ws, channel, oversized, maxBytes = 64L))
-        assertEquals(listOf("messages.close(IOException)", "webSocket.cancel"), orderLog)
+        assertEquals(listOf("messages.close(OversizedObservationException)", "webSocket.cancel"), orderLog)
 
         val closedResult = channel.delegate.receiveCatching()
         assertTrue(closedResult.isClosed)
