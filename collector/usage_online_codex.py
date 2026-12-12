@@ -236,7 +236,7 @@ def default_codex_rpc_runner(
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {"clientInfo": {"name": "agent-monitor", "version": "1.3.3"}, "capabilities": {}},
+            "params": {"clientInfo": {"name": "agent-monitor", "version": "1.3.4"}, "capabilities": {}},
         }) + "\n"
         proc.stdin.write(init_req.encode("utf-8"))
         proc.stdin.flush()

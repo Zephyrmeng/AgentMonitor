@@ -365,7 +365,7 @@ class V110OverviewAndQuotaTest {
         assertEquals(30_000L, nextReconnectWaitMillis(16_000L, interruptedEarly = false))
         assertEquals(1_000L, nextReconnectWaitMillis(16_000L, interruptedEarly = true))
         assertEquals(1_000L, nextReconnectWaitMillis(30_000L, interruptedEarly = true))
-        assertEquals("1.3.3", BuildConfig.VERSION_NAME)
-        assertEquals(29, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
+        assertEquals(30, BuildConfig.VERSION_CODE)
     }
 }

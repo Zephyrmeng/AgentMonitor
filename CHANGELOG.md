@@ -2,6 +2,19 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.4] - 2026-12-12
+
+Reliability and state-accuracy patch fixing stuck `awaiting_reply` waits on non-interactive `codex exec` runs, stuck `running` subagents resuming without `turn.started`, and bounded replay-history safety across upgrades.
+
+### Collector, Protocol Reducer & Desktop IPC (`shared/protocol/`, `collector/`, `desktop_runtime/`, `docs/`)
+- **Automatic terminal wait settlement (`collector/_hook_waits.py`, `_unkeyed_waits.py`, `desktop_runtime/_hook_ipc_fallback.py`, `_core_ipc.py`, `shared/protocol/reducer.py`, `docs/event-contract.md`)**: Settled open `hook_waits` automatically on turn/run terminal transitions across direct hook, sandbox IPC, and background reconciler paths using isolated `desktop-hook-settlement` companion events without mutating turn state or stream watermarks; cleared residual run `pending` entries in the V1 `Reducer` on accepted run-level terminals (`run.completed`, `run.failed`, `run.cancelled`) while preserving exact turn-level semantics and `closed_at` protection against stale turns.
+- **Non-interactive `codex exec` detection (`collector/local_titles.py`, `collector/adapters/codex_hook.py`)**: Identified headless `codex exec` sessions (`source="exec"` / `originator="codex_exec"`) while prioritizing explicit interactive host signals so non-interactive tool calls stay normal tool events instead of opening unanswerable `awaiting_reply` waits.
+- **Unified hook/IPC session projection (`collector/_hook_session_sync.py`, `shared/protocol/_ordering.py`)**: Aligned direct and IPC session projection event-by-event with `Reducer` ordering and telemetry rules so closed subagents resuming on a new turn without `turn.started` are tracked and reaped cleanly by liveness reconciliation instead of remaining stuck in `running`.
+- **Replay conflict isolation & upgrade backfill (`collector/_outbox_identity.py`, `collector/outbox.py`, `collector/_hook_migration.py`)**: Added disjoint interval tracking (`hook_pruned_ranges`, saturated at `2^63 - 1`) to preserve evicted/ACKed position ownership across 4,096-event pruning without blocking V1 lower-sequence gap backfills; protected queued items and permanently blocked conflict IDs from pruning; backfilled missing queued positions, `hook_turn_work`, and wait openings on SQLite schema upgrade.
+
+### Android & Packaging (`versionCode = 30`, `versionName = "1.3.4"`)
+- **Version sync**: Bumped desktop, macOS, Windows, and Android metadata to `1.3.4` (`versionCode = 30`) while keeping the 10 merged Android permissions unchanged.
+
 ## [1.3.3] - 2026-12-10
 
 Reliability, multi-agent state accuracy, Android sync/notification isolation, desktop layout, and CI/packaging hardening release.

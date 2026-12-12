@@ -17,7 +17,7 @@ from collector.redactor import sanitize_display_text
 from platform_adapters._shell_path import resolve_agent_binary
 from platform_adapters.atomic_fs import atomic_write
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 SCHEMA_VERSION = 2
 _RELEASES = "https://github.com/Zephyrmeng/AgentMonitor/releases"
 _LATEST = "/repos/Zephyrmeng/AgentMonitor/releases/latest"
