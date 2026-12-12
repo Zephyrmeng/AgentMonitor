@@ -305,9 +305,9 @@ def test_reconciler_antigravity_killed_idle_kimi_lock_and_cli_process_failsafe(t
         ps_mode[0] = "none_alive"
         sender.monotonic = lambda: 180.0
         assert sender.tick() is True
-        assert len(delivered) == 1
-        assert delivered[0]["payload"]["run_id"] == ev_claude_dead["payload"]["run_id"]
-        assert delivered[0]["event_type"] == "run.cancelled"
+        assert [e["event_type"] for e in delivered] == ["approval.resolved", "run.cancelled"]
+        assert all(e["payload"]["run_id"] == ev_claude_dead["payload"]["run_id"] for e in delivered)
+        assert delivered[0]["payload"]["request_id"] == ev_claude_dead["payload"]["request_id"]
 
 
 def test_ps_parser_and_python310_compat_and_desktop_profile_enables_telemetry(tmp_path, monkeypatch):

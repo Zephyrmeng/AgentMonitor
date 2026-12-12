@@ -28,7 +28,7 @@ _IGNORED_CODEX_SUBAGENTS = frozenset({"review", "compact", "memory_consolidation
 
 _CLI_SOURCES = {"cli", "exec"}
 _CLI_ORIGINATORS = {"codex_exec", "codex_cli_rs", "codex_cli"}
-_DESKTOP_ORIGINATORS = {"Codex Desktop", "codex_work_desktop", "codex_bar_account", "codex_bar_activity"}
+_DESKTOP_ORIGINATORS = {"codex desktop", "codex_work_desktop", "codex_bar_account", "codex_bar_activity"}
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,7 @@ class CodexLocalMetadata:
     catalog_title: str | None = None
     fallback_title: str | None = None
     ignored: bool = False
+    non_interactive: bool = False
 
 
 def _safe_id(value):
@@ -273,10 +274,7 @@ def lookup_antigravity_metadata(conversation_id, *, antigravity_dir=None, artifa
 def lookup_antigravity_title(conversation_id, *, antigravity_dir=None, artifact_dir=None, transcript_path=None):
     """Best-effort read-only title lookup from Antigravity annotations and summary DB."""
     return lookup_antigravity_metadata(
-        conversation_id,
-        antigravity_dir=antigravity_dir,
-        artifact_dir=artifact_dir,
-        transcript_path=transcript_path,
+        conversation_id, antigravity_dir=antigravity_dir, artifact_dir=artifact_dir, transcript_path=transcript_path,
     ).title
 
 
@@ -297,21 +295,26 @@ def _is_ignored_codex_source(source_value):
     return False
 
 
+def is_codex_exec_session(source_value, originator):
+    return ((isinstance(source_value, str) and source_value.strip().lower() == "exec")
+            or (isinstance(originator, str) and originator.strip().lower() == "codex_exec"))
+
+
 def classify_codex_source(source_value, originator, *, has_tui_marker=False, source_kind=None, thread_source=None):
     """Classify local Codex host as codex_cli / codex_desktop, or None when internal/unknown."""
     if _is_ignored_codex_source(source_value):
         return None
     if has_tui_marker:
         return "codex_cli"
-    if isinstance(source_value, str) and source_value.strip() in _CLI_SOURCES:
+    if isinstance(source_value, str) and source_value.strip().lower() in _CLI_SOURCES:
         return "codex_cli"
     if isinstance(originator, str):
-        orig = originator.strip()
+        orig = originator.strip().lower()
         if orig in _CLI_ORIGINATORS:
             return "codex_cli"
         if orig in _DESKTOP_ORIGINATORS:
             return "codex_desktop"
-    if isinstance(source_value, str) and source_value.strip() == "vscode":
+    if isinstance(source_value, str) and source_value.strip().lower() in {"vscode", "codex_desktop", "codex desktop"}:
         return "codex_desktop"
     if isinstance(source_kind, str):
         kind = source_kind.strip().lower()
@@ -377,9 +380,7 @@ def lookup_codex_metadata(session_id, *, codex_dir=None):
     has_tui = marker is not None and marker.is_file()
 
     detected_source = "codex_cli" if has_tui else None
-    curated = None
-    catalog_title = None
-    fallback = None
+    curated = catalog_title = fallback = non_interactive = None
 
     allow_env_sqlite = codex_dir is None and "AGENT_MONITOR_CODEX_DIR" not in os.environ
     found_state = False
@@ -403,8 +404,10 @@ def lookup_codex_metadata(session_id, *, codex_dir=None):
                     src_val, orig_val, name_val, title_val, first_msg = row
                     if _is_ignored_codex_source(src_val):
                         return CodexLocalMetadata(ignored=True)
-                    if detected_source is None:
-                        detected_source = classify_codex_source(src_val, orig_val, has_tui_marker=has_tui)
+                    state_source = classify_codex_source(src_val, orig_val)
+                    detected_source = detected_source or state_source
+                    if state_source is not None or is_codex_exec_session(src_val, orig_val):
+                        non_interactive = is_codex_exec_session(src_val, orig_val)
                     curated = sanitize_display_text(name_val, max_len=80)
                     fallback = extract_prompt_title(title_val) or extract_prompt_title(first_msg)
                     found_state = True
@@ -416,7 +419,7 @@ def lookup_codex_metadata(session_id, *, codex_dir=None):
                     con.close()
 
     remaining = deadline - time.monotonic()
-    if remaining > 0 and (detected_source is None or curated is None):
+    if remaining > 0 and (detected_source is None or curated is None or non_interactive is None):
         con = None
         try:
             con = _open_readonly_sqlite(base, "sqlite", "codex.db", timeout=min(_SQLITE_TIMEOUT, remaining))
@@ -428,6 +431,8 @@ def lookup_codex_metadata(session_id, *, codex_dir=None):
                 ).fetchone()
                 if row:
                     skind, tsrc, dtitle = row
+                    if non_interactive is None:
+                        non_interactive = is_codex_exec_session(skind, None)
                     if detected_source is None:
                         detected_source = classify_codex_source(
                             None, None, has_tui_marker=has_tui, source_kind=skind, thread_source=tsrc,
@@ -440,10 +445,8 @@ def lookup_codex_metadata(session_id, *, codex_dir=None):
                 con.close()
 
     return CodexLocalMetadata(
-        source=detected_source,
-        curated_title=curated,
-        catalog_title=catalog_title,
-        fallback_title=fallback,
+        source=detected_source, curated_title=curated, catalog_title=catalog_title,
+        fallback_title=fallback, non_interactive=bool(non_interactive),
     )
 
 

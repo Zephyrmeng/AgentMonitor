@@ -185,6 +185,7 @@ def test_lookup_codex_metadata_marker_guardian_symlinks_and_locked_db(tmp_path):
         ("sess-cli-daemon", "vscode", "user", "检查当前仓库状态", "不应外传的未确认标题"),
         ("sess-guardian", "vscode", "user", "绝不能复活guardian", None),
         ("sess-catalog-only", "vscode", "user", "", "不应外传的未确认标题"),
+        ("catalog-exec", "exec", "user", "", None),
     ])
 
     assert lookup_codex_metadata("sess-cli-daemon", codex_dir=codex_dir) == CodexLocalMetadata(
@@ -194,7 +195,10 @@ def test_lookup_codex_metadata_marker_guardian_symlinks_and_locked_db(tmp_path):
         source="codex_desktop", curated_title="排查浅色玻璃透度", catalog_title=None, fallback_title=None,
     )
     assert lookup_codex_metadata("sess-exec", codex_dir=codex_dir) == CodexLocalMetadata(
-        source="codex_cli", curated_title=None, catalog_title=None, fallback_title="检查 git status 状态",
+        source="codex_cli", curated_title=None, catalog_title=None, fallback_title="检查 git status 状态", non_interactive=True,
+    )
+    assert lookup_codex_metadata("catalog-exec", codex_dir=codex_dir) == CodexLocalMetadata(
+        source="codex_cli", non_interactive=True,
     )
     # Guardian must be explicitly ignored and NOT resurrected by codex.db
     assert lookup_codex_metadata("sess-guardian", codex_dir=codex_dir) == CodexLocalMetadata(ignored=True)
@@ -482,3 +486,20 @@ def test_lookup_qoder_title_auto_detects_cn_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     assert lookup_qoder_title("qd-cn-1", transcript_path=cn_tx) == "Qoder CN 国内版标题"
     assert lookup_qoder_title("qd-cn-1") == "Qoder CN 国内版标题"
+
+
+def test_codex_catalog_supplies_only_missing_state_mode(tmp_path):
+    _make_codex_state_db(tmp_path / "state_5.sqlite", [
+        ("missing", " ", None, "curated", None, None),
+        ("present", "cli", None, "curated", None, None),
+        ("unknown", "unrecognized", "other", "curated", None, None),
+    ])
+    tui = tmp_path / "tui-thread-reference-capabilities"
+    tui.mkdir()
+    (tui / "missing").touch()
+    _make_codex_catalog_db(tmp_path / "sqlite" / "codex.db", [
+        (session, " ExEc ", "user", None, None) for session in ("missing", "present", "unknown")
+    ])
+    assert lookup_codex_metadata("missing", codex_dir=tmp_path).non_interactive
+    assert lookup_codex_metadata("unknown", codex_dir=tmp_path).non_interactive
+    assert not lookup_codex_metadata("present", codex_dir=tmp_path).non_interactive

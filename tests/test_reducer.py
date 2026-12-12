@@ -223,8 +223,11 @@ def test_duplicate_old_turn_and_new_epoch():
     assert reducer.build_snapshot(NOW)["cursor_seq"] == reducer.timeline[-1]["cursor_seq"]
 
 
-@pytest.mark.parametrize("terminal", ["run.completed", "turn.failed", "run.cancelled", "turn.ended"])
-def test_terminal_seals_turn_and_only_matching_binding_is_removed(terminal):
+@pytest.mark.parametrize(("terminal", "remaining"), [
+    ("run.completed", []), ("run.cancelled", []), ("run.failed", []),
+    ("turn.ended", ["b"]), ("turn.failed", ["b"]), ("stop_failure", ["b"]),
+])
+def test_terminal_seals_turn_and_settles_its_scope(terminal, remaining):
     a, b = events("bound_waits")[:2]
     reducer, _ = reduce_all([a, b])
     reducer.apply_event(step(a, 3, terminal))
@@ -233,10 +236,10 @@ def test_terminal_seals_turn_and_only_matching_binding_is_removed(terminal):
         result = reducer.apply_event(step(a, n, kind, request_id="late"))
         assert not result.applied and not result.should_alert
         assert state(reducer) == before
-    assert [i["request_id"] for i in reducer.build_snapshot(NOW)["pending_items"]] == ["b"]
-    reducer.apply_event(step(a, 7, "turn.started", turn_id="next"))
+    assert [i["request_id"] for i in reducer.build_snapshot(NOW)["pending_items"]] == remaining
+    reducer.apply_event(dict(step(a, 7, "turn.started", turn_id="next"), observed_at=NOW))
     assert state(reducer) == "running"
-    assert [i["request_id"] for i in reducer.build_snapshot(NOW)["pending_items"]] == ["b"]
+    assert [i["request_id"] for i in reducer.build_snapshot(NOW)["pending_items"]] == remaining
 
 
 def test_independent_streams_partial_order_and_sequence_collision():
@@ -496,11 +499,42 @@ def test_activity_confirmed_selects_exact_wait_type_on_live_and_replay():
     ])
 
 
+@pytest.mark.parametrize(("terminal", "outcome"), [
+    ("run.completed", "completed"), ("run.failed", "failed"), ("run.cancelled", "cancelled"),
+])
+def test_active_run_terminal_clears_all_turns_and_fences_delayed_requests(terminal, outcome):
+    a = events("bound_waits")[0]
+    approval, reply = "approval_requested", "awaiting_reply"
+    keyed = step(a, 1, "approval.requested")
+    unkeyed = step(a, 2, "reply.requested", request_id=None)
+    samples = [
+        keyed, unkeyed, step(a, 4, "reply.requested", turn_id="next"),
+        step(a, 5, terminal, turn_id="next", request_id=None),
+        step(a, 6, "approval.requested"),  # Same keyed wait with a fresh ID and sequence.
+        dict(unkeyed, event_id="late-unkeyed", seq=3),
+    ]
+    reducer = assert_live_and_replayed_waits(samples, [[approval], [approval, reply], [approval, reply, reply],
+                                                      [], [], []])
+    assert state(reducer) == outcome
+
+
+def test_late_run_terminal_clears_only_the_retired_turn():
+    a = events("bound_waits")[0]
+    approval, reply = "approval_requested", "awaiting_reply"
+    samples = [
+        a, step(a, 4, "reply.requested", turn_id="next"), step(a, 3, "run.completed", request_id=None),
+    ]
+    reducer = assert_live_and_replayed_waits(samples, [[approval], [approval, reply], [reply]])
+    snapshot = reducer.build_snapshot(NOW)
+    assert snapshot["pending_items"][0]["turn_id"] == "next"
+    assert snapshot["runs"][0]["work_state"] == reply
+
+
 def test_conflicting_terminal_preserves_original_wait_on_live_and_replay():
     a = events("bound_waits")[0]
-    samples = [a, step(a, 2, "run.completed", request_id="other"), step(a, 3, "run.failed")]
+    samples = [a, step(a, 2, "turn.failed", request_id="other"), step(a, 3, "run.completed")]
     reducer = assert_live_and_replayed_waits(samples, [["approval_requested"]] * 3)
-    assert state(reducer) == "completed"
+    assert state(reducer) == "failed"
     conflict = reducer.timeline[-1]
     assert not conflict["applied"] and not conflict["should_alert"]
 
@@ -574,3 +608,98 @@ def test_wire_signed_int64_boundaries():
     with pytest.raises(ValueError, match="exhausted"):
         reducer.build_snapshot(NOW)
     assert reducer.snapshot_version == limit
+
+
+def _unkeyed_step(seq, second, kind, *, producer="hooks", **fields):
+    event = step(events("bound_waits")[0], seq, kind, request_id=None, **fields)
+    return dict(event, producer_id=producer, observed_at=f"2026-12-04T04:00:{second:02d}Z")
+
+
+@pytest.mark.parametrize("producer", ["desktop-hook-settlement", "another-hook"])
+def test_delayed_unkeyed_resolution_cannot_clear_reopened_wait(producer):
+    reducer, _ = reduce_all([
+        _unkeyed_step(1, 1, "reply.requested"), _unkeyed_step(2, 2, "reply.received"),
+        _unkeyed_step(4, 4, "reply.requested"),
+    ])
+    delayed = _unkeyed_step(3, 3, "reply.received", producer=producer)
+    assert not reducer.apply_event(delayed).applied
+    pending, = reducer.build_snapshot(NOW)["pending_items"]
+    assert pending["waiting_since"] == "2026-12-04T04:00:04Z"
+    # An explicit higher sequence from the opening stream takes precedence over clock skew.
+    assert reducer.apply_event(_unkeyed_step(5, 3, "reply.received")).applied
+    assert reducer.build_snapshot(NOW)["pending_items"] == []
+
+
+def test_companion_preserves_idle_time_activity_and_work_watermark():
+    reducer, _ = reduce_all([_unkeyed_step(1, 1, "run.idle"), _unkeyed_step(2, 2, "reply.requested")])
+    event = _unkeyed_step(4, 4, "reply.received", producer="desktop-hook-settlement", activity="thinking")
+    assert reducer.apply_event(event).applied
+    snapshot = reducer.build_snapshot(NOW)
+    run, = snapshot["runs"]
+    assert snapshot["pending_items"] == [] and "activity" not in run
+    assert (run["work_state"], run["state_observed_at"]) == ("idle", "2026-12-04T04:00:01Z")
+    assert reducer.apply_event(_unkeyed_step(3, 3, "turn.started", turn_id="C", producer="other")).applied
+    assert reducer.build_snapshot(NOW)["runs"][0]["turn_id"] == "C"
+
+
+@pytest.mark.parametrize("replay", [True, False])
+def test_run_closure_seals_first_late_wait_even_after_new_turn(replay):
+    reducer = Reducer()
+    def apply(seq, second, kind, turn):
+        return reducer.apply_event(_unkeyed_step(seq, second, kind, turn_id=turn), is_replay=replay)
+    apply(1, 1, "turn.started", "A")
+    apply(2, 2, "turn.started", "B")
+    apply(3, 3, "run.completed", "B")
+    assert not apply(4, 4, "reply.requested", "A").applied
+    assert reducer.build_snapshot(NOW)["pending_items"] == []
+    apply(5, 5, "turn.started", "C")
+    apply(6, 6, "approval.requested", "C")
+    for turn, second in [("A", 7), ("never-seen", 2)]:
+        assert not apply(6 + second, second, "reply.requested", turn).applied
+    pending, = reducer.build_snapshot(NOW)["pending_items"]
+    assert pending["turn_id"] == "C"
+
+
+def test_companion_before_first_observation_only_records_resolution():
+    base = events("bound_waits")[0]
+    companion = dict(step(base, 3, "reply.received"), producer_id="desktop-hook-settlement")
+    reducer, _ = reduce_all([companion])
+    assert reducer.build_snapshot(NOW)["runs"] == []
+    assert not reducer.apply_event(step(base, 2, "reply.requested")).applied
+    assert reducer.build_snapshot(NOW)["pending_items"] == []
+    assert reducer.apply_event(step(base, 4, "run.idle")).applied
+    assert state(reducer) == "idle"
+
+
+def test_resolution_arriving_between_two_unkeyed_open_observations():
+    reducer, _ = reduce_all([_unkeyed_step(1, 1, "reply.requested"), _unkeyed_step(4, 4, "reply.requested")])
+    assert reducer.build_snapshot(NOW)["pending_items"][0]["waiting_since"].endswith("01Z")
+    reducer.apply_event(_unkeyed_step(2, 2, "reply.received"))
+    pending, = reducer.build_snapshot(NOW)["pending_items"]
+    assert pending["waiting_since"].endswith("04Z")
+
+
+@pytest.mark.parametrize("kind", ["turn.started", "run.started", "reply.requested"])
+@pytest.mark.parametrize("at", [7, 8])
+def test_run_refinement_seals_earlier_or_equal_turn_and_allows_a_future_start(kind, at):
+    reducer, _ = reduce_all([_unkeyed_step(2, 2, "turn.ended"), _unkeyed_step(8, 8, "run.completed")])
+    assert not reducer.apply_event(_unkeyed_step(9, at, kind, turn_id="late")).applied
+    # Later clock time alone cannot undo retirement or bypass the refinement's stream sequence.
+    assert not reducer.apply_event(_unkeyed_step(10, 10, "turn.started", turn_id="late")).applied
+    assert not reducer.apply_event(_unkeyed_step(6, 11, "turn.started", turn_id="stale-seq")).applied
+    assert state(reducer) == "completed"
+    assert reducer.apply_event(_unkeyed_step(11, 11, "turn.started", turn_id="future")).applied
+    assert state(reducer) == "running"
+
+
+@pytest.mark.parametrize("producer", ["hooks", "another", "desktop-hook-settlement"])
+def test_repeated_unkeyed_wait_starts_at_earliest_surviving_open(producer):
+    reducer, _ = reduce_all([_unkeyed_step(n * 2, n, "reply.requested") for n in (1, 4, 3)])
+    for seq, expected in [(2, "03Z"), (3, "04Z"), (5, None)]:
+        event = _unkeyed_step(seq * 2 + 1, seq, "reply.received", producer=producer)
+        reducer.apply_event(event)
+        pending = reducer.build_snapshot(NOW)["pending_items"]
+        if expected:
+            assert len(pending) == 1 and pending[0]["waiting_since"].endswith(expected)
+        else:
+            assert pending == []

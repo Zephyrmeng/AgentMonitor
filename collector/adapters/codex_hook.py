@@ -5,7 +5,7 @@ import inspect
 
 from collector._hook_waits import observe_with_waits
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
-from collector.local_titles import CodexLocalMetadata, classify_codex_source
+from collector.local_titles import CodexLocalMetadata, classify_codex_source, is_codex_exec_session
 from collector.redactor import alias, extract_prompt_title, sanitize_display_text
 from shared.protocol.telemetry import classify_failure_reason
 
@@ -115,6 +115,7 @@ def observe(record, source, redactor, queue, *, metadata_lookup=None, activity_c
                 meta = CodexLocalMetadata()
         return meta
 
+    raw_source, originator = record.get("source"), record.get("originator")
     if source == "codex":
         # A shared global registration cannot distinguish hosts from cwd or binary version.
         source = redactor.codex_source(session)
@@ -122,9 +123,9 @@ def observe(record, source, redactor, queue, *, metadata_lookup=None, activity_c
             looked = local_meta()
             if looked.ignored:
                 return None
-            raw_source = record.get("source")
-            host_source = None if (name == "SessionStart" or raw_source in _SESSION_START_SOURCES) else raw_source
-            source = looked.source or classify_codex_source(host_source, record.get("originator"))
+            start_reason = isinstance(raw_source, str) and raw_source in _SESSION_START_SOURCES
+            host_source = None if name == "SessionStart" or start_reason else raw_source
+            source = looked.source or classify_codex_source(host_source, originator)
     if source not in ("codex_cli", "codex_desktop"):
         return None
 
@@ -153,8 +154,14 @@ def observe(record, source, redactor, queue, *, metadata_lookup=None, activity_c
         identity["run_title"] = title
 
     tool_name = record.get("tool_name")
-    if name == "PreToolUse" and tool_name in (_BLOCKING_INPUT_TOOL, _ASYNC_INPUT_TOOL):
-        kind = "reply.requested"
+    if name == "PreToolUse":
+        if tool_name == _BLOCKING_INPUT_TOOL:
+            kind = "reply.requested"
+        elif tool_name == _ASYNC_INPUT_TOOL and not is_codex_exec_session(raw_source, originator):
+            interactive = (source == "codex_desktop"
+                           or classify_codex_source(raw_source, originator) is not None)
+            if interactive or not local_meta().non_interactive:
+                kind = "reply.requested"
 
     error = tool_error(record) if name == "PostToolUse" else None
     if error:

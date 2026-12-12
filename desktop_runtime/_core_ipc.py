@@ -306,7 +306,7 @@ def create_ipc_app(core, port, bearer, *, hook_bearer=None):
         except HookRouteChanged:
             raise IPCError(409, "hook_route_changed", "The collecting profile or route generation changed.",
                            "Discard this stale hook submission.", False) from None
-        if result["accepted"] != len(data["events"]):
+        if result["accepted"] < len(data["events"]):  # Terminal batches also count core-generated settlements.
             raise IPCError(503, "hook_queue_full", "The hook queue could not accept the full batch.",
                            "Allow the current batch to drain.", True)
         return result

@@ -8,11 +8,13 @@ import re
 import sqlite3
 
 from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
-from collector._outbox_identity import (
-    _parse_utc_epoch, can_admit_hook_turn, freeze_imported_payload, remember_hook_turn, store_hook_session,
+from collector._hook_session_sync import SessionSync
+from collector._outbox_identity import freeze_imported_payload, seen_event
+from collector._hook_waits import (
+    TERMINALS, TRACKED_SOURCES, WAIT_EVENTS, WaitContext, _RUN_TERMINALS, import_terminal, requested_hints,
+    terminal_rejected, validate_hints,
 )
-from collector._hook_waits import TRACKED_SOURCES, WaitContext, requested_hints, validate_hints, waiting_state
-from collector.outbox import Outbox, _TERMINAL_STATES, profile_outbox_path
+from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
 from platform_adapters.process import is_pid_alive
 from shared.protocol import run_identity, validate_event
@@ -22,14 +24,9 @@ from .profiles import _read_json, read_runtime_state, routing_lock
 
 _MAX_INGEST_EVENTS = 32
 _MAX_INGEST_SESSIONS = 32
-_WAIT_EVENTS = {
-    "approval_requested": ("approval.requested", "approval.resolved"),
-    "awaiting_reply": ("reply.requested", "reply.received"),
-}
-_KEYED_WAIT_EVENTS = frozenset(kind for pair in _WAIT_EVENTS.values() for kind in pair)
 _ALLOWED_HOOK_STATES = frozenset({
     "running", "idle", "approval_requested", "awaiting_reply",
-    "turn_ended", "completed", "failed", "cancelled", "deferred",
+    "turn_ended", "completed", "failed", "cancelled", "deferred", "unknown",
 })
 _SAFE_RAW_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SAFE_TOKEN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
@@ -43,7 +40,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
     if not outbox_file.is_file():
         return
     base_uri = outbox_file.resolve().as_uri()
-    rows, waits = None, []
+    rows, waits, orders = None, [], []
     for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
         try:
             with closing(sqlite3.connect(base_uri + suffix, uri=True, timeout=0.08)) as ro_db:
@@ -51,11 +48,15 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
                     "SELECT run,identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions"
                 ).fetchall()
                 if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_waits'").fetchone():
-                    waits = ro_db.execute("SELECT run,turn,kind,request,keys,tool,resolved FROM hook_waits").fetchall()
+                    columns = {row[1] for row in ro_db.execute("PRAGMA table_info(hook_waits)")}
+                    opening = "opened" if "opened" in columns else "NULL"
+                    waits = ro_db.execute(f"SELECT run,turn,kind,request,keys,tool,resolved,{opening} FROM hook_waits").fetchall()
+                if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_unkeyed_order'").fetchone():
+                    orders = ro_db.execute("SELECT run,turn,kind,producer,epoch,seq,observed_at FROM hook_unkeyed_order").fetchall()
             break
         except Exception:
             continue
-    if not rows:
+    if rows is None:
         return
     with mem_queue.transaction():
         mem_queue.db.executemany(
@@ -63,7 +64,9 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
             "(run,identity,turn,closed,last_active_at,state,raw_session_id) VALUES(?,?,?,?,?,?,?)",
             rows,
         )
-        mem_queue.db.executemany("INSERT OR IGNORE INTO hook_waits VALUES(?,?,?,?,?,?,?)", waits)
+        mem_queue.db.executemany("INSERT OR IGNORE INTO hook_waits(run,turn,kind,request,keys,tool,resolved,opened) "
+                                 "VALUES(?,?,?,?,?,?,?,?)", waits)
+        mem_queue.db.executemany("INSERT INTO hook_unkeyed_order VALUES(?,?,?,?,?,?,?)", orders)
 
 
 def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
@@ -141,6 +144,7 @@ def deliver_hook_via_ipc(
     outbox_file = profile_outbox_path(state.profiles_root, state.active_profile_id)
     with Outbox(
         ":memory:", redactor.config.get("max_queue_size", 4096), producer_id="desktop-collector",
+        defer_terminal_waits=True,  # Only the core can expand a terminal against authoritative waits.
     ) as mem_queue:
         _preload_readonly_hook_sessions(outbox_file, mem_queue)
         before_sessions = _dump_hook_sessions(mem_queue)
@@ -210,46 +214,51 @@ def _observe_lan_queue(core, profile_id, events):
         mirror.observe_batch(events, profile_id=profile_id)
 
 
-def _merge_hook_session(queue, session, starts, resolved_waits):
-    run, identity, turn, closed, active_at, state, raw_sid = session
-    current = queue.db.execute(
-        "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?", (run,),
-    ).fetchone()
-    current_turn = current[1] if current else None
-    start_time = None if closed else starts.get((run, turn))
-    if not can_admit_hook_turn(queue.db, run, current, turn, start_time=start_time):
-        return
+def _terminal_batch(events):
+    """Hold contiguous pre-expanded resolutions until their terminal is checked against live authority."""
+    companions = {}
+    run_group, contiguous = None, []
+    for index, ev in enumerate(events):
+        kind, p = ev["event_type"], ev["payload"]
+        group = (p.get("run_id"), ev["observed_at"])
+        if kind in ("approval.resolved", "reply.received"):
+            contiguous = [*contiguous, index] if group == run_group else [index]
+            run_group = group
+        elif kind in TERMINALS:
+            if group == run_group:
+                if kind in _RUN_TERMINALS:
+                    companions[index] = contiguous
+                else:
+                    # A turn-level terminal can only pre-expand resolutions for its own turn.
+                    tail = []
+                    for pos in reversed(contiguous):
+                        if events[pos]["payload"].get("turn_id") != p.get("turn_id"):
+                            break
+                        tail.append(pos)
+                    companions[index] = list(reversed(tail))
+            else:
+                companions[index] = []
+            run_group, contiguous = None, []
+        else:
+            run_group, contiguous = None, []
+    deferred = {index for prefix in companions.values() for index in prefix}
+    for index, ev in enumerate(events):
+        if index in deferred:
+            continue
+        # The host re-expands companions against its own pending requests.
+        yield ev, len(companions.get(index, ()))
 
-    ident = json.loads(current[0] if current else identity)
-    ident.update(queue.import_identity(run) or {})
-    if current:
-        raw_sid = current[5] or raw_sid
-    if turn == current_turn:
-        _, _, current_closed, current_active_at, current_state, _ = current
-        old_time = _parse_utc_epoch(current_active_at)
-        new_time = _parse_utc_epoch(active_at)
-        if old_time is not None and (new_time is None or new_time < old_time):
-            active_at = current_active_at
-            if not closed or (current_closed and current_state in _TERMINAL_STATES):
-                state = current_state
-        if current_closed:
-            if not closed or state not in _TERMINAL_STATES:
-                state = current_state if current_state in _TERMINAL_STATES else "turn_ended"
-            closed = 1
-    if not closed:
-        active_wait = waiting_state(queue.db, run, turn)
-        if active_wait:
-            state = active_wait
-        elif state in _WAIT_EVENTS and ident["source"] in TRACKED_SOURCES:
-            state = "running"
-        elif state in _WAIT_EVENTS:
-            wait_kind, resolution = _WAIT_EVENTS[state]
-            if (run, turn, resolution) in resolved_waits or queue.db.execute(
-                "SELECT 1 FROM hook_waits WHERE run=? AND turn=? AND kind=? AND resolved>0 LIMIT 1",
-                (run, turn, wait_kind),
-            ).fetchone():
-                state = "running"
-    store_hook_session(queue.db, (run, json.dumps(ident), turn, closed, active_at, state, raw_sid), current_turn)
+
+def _check_queued_import(queue, event):
+    """A retry can carry either the wire payload or its original, pre-freeze identity."""
+    body, = queue.db.execute("SELECT body FROM queue WHERE id=?", (event["event_id"],)).fetchone()
+    queued = json.loads(body)
+    if queued == event:
+        return
+    payload = event["payload"]
+    frozen = queue.import_identity(payload.get("run_id"))
+    if not frozen or queued != {**event, "payload": freeze_imported_payload(payload, frozen)}:
+        raise ValueError("Conflicting event ID")
 
 
 def ingest_sandbox_hook_payload(core, data: dict) -> dict:
@@ -267,6 +276,13 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
             raise ValueError("Hook event must be a JSON object.")
         validate_event(ev)
     validated_sessions = [_validate_hook_session_entry(item) for item in raw_sessions]
+    raw_sids = {}
+    deferred = set()
+    for run, _, turn, _, at, state, sid in validated_sessions:
+        if sid:
+            raw_sids.setdefault(run, sid)
+        if state == "deferred":
+            deferred.add((run, turn, at))
     hints = data.get("hook_wait_hints", {})
     requests = {ev["event_id"]: ev["payload"]["request_id"] for ev in events
                 if ev["event_type"] in ("approval.requested", "reply.requested")}
@@ -292,51 +308,73 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
         outbox_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with Outbox(outbox_path, capacity, producer_id="desktop-collector", timeout=0.25) as queue:
             with queue.transaction():
+                terminal_batch = any(ev["event_type"] in TERMINALS for ev in events)
+                conflicted_ids = set()
+                supplied_resolutions = set()
+                acknowledged = 0
                 rejected_runs = set()
-                starts = {}
-                resolved_waits = set()
-                for ev in events:
+                for ev, skipped in _terminal_batch(events):
                     payload = ev["payload"]
-                    frozen = queue.import_identity(payload.get("run_id"))
-                    if frozen:
-                        ev = {**ev, "payload": freeze_imported_payload(payload, frozen)}
-                    hint = None
-                    kind = ev["event_type"]
-                    request = payload.get("request_id")
-                    if ev["payload"].get("source") in TRACKED_SOURCES or (request and kind in _KEYED_WAIT_EVENTS):
-                        hint = validated_hints.get(ev["event_id"]) or WaitContext(
-                            (request,) if request else (), None, explicit_request=bool(request),
-                        )
-                    new_start = kind == "turn.started" and queue.db.execute(
-                        "SELECT 1 FROM queue WHERE id=?", (ev["event_id"],),
-                    ).fetchone() is None
-                    if queue.insert_imported(ev, hook_wait_hints=hint):
-                        accepted.append(ev)
-                        if hint is not None and kind in ("approval.resolved", "reply.received"):
-                            resolved_waits.add((payload["run_id"], payload["turn_id"], kind))
-                        if new_start:
-                            key = (payload["run_id"], payload["turn_id"])
-                            at = _parse_utc_epoch(ev["observed_at"])
-                            starts[key] = max(at, starts.get(key, at))
+                    run, turn = payload.get("run_id"), payload.get("turn_id")
+                    eid, kind = ev["event_id"], ev["event_type"]
+                    status = queue.import_status(ev)
+                    if status == "queued":
+                        _check_queued_import(queue, ev)
+                    if status in ("queued", "seen", "blocked") or seen_event(queue.db, eid):
+                        acknowledged += 1 + skipped
+                        continue
+                    resolution = kind in ("approval.resolved", "reply.received")
+                    if status == "conflict":
+                        # Preserve the original envelope when space permits, never evicting real work.
+                        queue._insert(ev, conflict=True, clash=True)
+                        acknowledged += 1 + skipped
+                        continue
+                    else:
+                        frozen = queue.import_identity(run)
+                        if frozen:
+                            ev = {**ev, "payload": freeze_imported_payload(payload, frozen)}
+                        hint = None
+                        request = payload.get("request_id")
+                        if ev["payload"].get("source") in TRACKED_SOURCES or kind in WAIT_EVENTS:
+                            hint = validated_hints.get(eid) or WaitContext(
+                                (request,) if request else (), None, explicit_request=bool(request),
+                            )
+                        session = SessionSync(raw_sids.get(run), (run, turn, ev["observed_at"]) in deferred)
+                        if kind in TERMINALS:
+                            if terminal_rejected(queue.db, kind, run, turn):
+                                conflicted_ids.add(eid)
+                            _, written = import_terminal(queue, ev, hint, session=session, reserved=len(supplied_resolutions))
+                        else:
+                            written = [ev] if queue.insert_imported(ev, hook_wait_hints=hint, session=session) else []
+                    if written:
+                        accepted.extend(written)
+                        if skipped:
+                            acknowledged += max(0, skipped - max(0, len(written) - 1))
+                        if terminal_batch and resolution:
+                            supplied_resolutions.add(ev["event_id"])
+                    elif terminal_batch:
+                        # The subprocess may already have supplied some of this terminal's resolutions.
+                        queue.db.rollback()
+                        queue._count("rejected_hook_settlement")
+                        return {"accepted": 0, "monitoring": True}
                     else:
                         rejected_runs.add(payload.get("run_id"))
-                for session in validated_sessions:
-                    if session[0] not in rejected_runs:
-                        _merge_hook_session(queue, session, starts, resolved_waits)
-                # A sandbox batch can carry multiple starts but only its final session snapshot.
-                for run, turn in starts:
-                    if run not in rejected_runs:
-                        remember_hook_turn(queue.db, run, turn)
+                projected_runs = {ev["payload"].get("run_id") for ev in accepted}
+                for run, sid in raw_sids.items():
+                    if run not in rejected_runs and (not events or run in projected_runs):
+                        queue.db.execute("UPDATE hook_sessions SET raw_session_id=? "
+                                         "WHERE run=? AND raw_session_id IS NULL", (sid, run))
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except sqlite3.Error:
                 pass
 
     _observe_lan_queue(core, st.active_profile_id, accepted)
-    if accepted:
+    local_events = [ev for ev in accepted if ev["event_id"] not in conflicted_ids]
+    if local_events:
         from ._core_control_ops import core_observe_local_resolution
-        core_observe_local_resolution(core, accepted)
-    return {"accepted": len(accepted), "monitoring": True}
+        core_observe_local_resolution(core, local_events)
+    return {"accepted": acknowledged + len(accepted), "monitoring": True}
 
 
 _RAW_ALLOWED_SOURCES = frozenset({

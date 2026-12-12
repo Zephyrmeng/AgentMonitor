@@ -6,35 +6,47 @@ from collector.adapters import claude_hook, kimi_hook
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
 from desktop_runtime._hook_ipc_fallback import ingest_sandbox_hook_payload
-from test_batch2_desktop_recovery import _submit_adapter_hook, sandbox_route
+from hook_ipc_support import _submit_adapter_hook, assert_hook_projection, sandbox_route
+from shared.protocol import Reducer
 
 
-def test_late_direct_tool_finish_settles_wait_without_rewinding_turn():
+def test_same_stream_tool_finish_and_new_turn_follow_sequence_despite_clock_rollback():
     ident = Redactor().independent("claude_code", "late-tool", None)
-    latest = at = "2026-12-01T10:00:20Z"
+    reducer = Reducer()
+    at = "2026-12-01T10:00:20Z"
     with Outbox(":memory:", clock=lambda: at) as host:
-        host.observe_hook(ident, "turn.started", turn="B")
-        host.observe_hook(ident, "approval.requested", turn="B", wait_context=WaitContext((), None))
+        start = host.observe_hook(ident, "turn.started", turn="B")
+        assert_hook_projection(host.db, reducer, start)
+        wait = host.observe_hook(ident, "approval.requested", turn="B", wait_context=WaitContext((), None))
+        assert_hook_projection(host.db, reducer, wait)
         assert host.open_hook_sessions()[ident["run_id"]]["work_state"] == "approval_requested"
         at = "2026-12-01T10:00:00Z"
         progress = WaitContext((), None, settle=("approval.resolved",), unkeyed_progress=True)
         host.observe_hook(ident, "tool.finished", turn="B", wait_context=progress)
+        assert_hook_projection(host.db, reducer, *host.peek_batch(8)[0][2:])
         at = "2026-12-01T10:00:10Z"
-        assert host.observe_hook(ident, "turn.started", turn="A")
+        assert_hook_projection(host.db, reducer, host.observe_hook(ident, "turn.started", turn="A"))
         session = host.open_hook_sessions()[ident["run_id"]]
-        assert (session["turn_id"], session["last_seen_at"], session["work_state"]) == ("B", latest, "running")
+        assert (session["turn_id"], session["last_seen_at"], session["work_state"]) == ("A", at, "running")
         assert waiting_state(host.db, ident["run_id"], "B") is None
 
 
-def test_rejected_direct_turn_start_is_remembered_on_later_repeat():
+@pytest.mark.parametrize("cross_stream", [True, False])
+def test_direct_turn_start_remembers_order_decision_on_later_repeat(cross_stream):
     ident = Redactor().independent("kimi_code", "repeated-start", None)
     at = "2026-12-01T10:00:20Z"
+    reducer = Reducer()
     with Outbox(":memory:", clock=lambda: at) as host:
-        host.observe_hook(ident, "turn.started", turn="B")
+        assert_hook_projection(host.db, reducer, host.observe_hook(ident, "turn.started", turn="B"))
         before = host.open_hook_sessions()[ident["run_id"]]
+        if cross_stream:
+            host.epoch = "other"
         for at in ("2026-12-01T10:00:10Z", "2026-12-01T10:00:30Z"):
-            assert host.observe_hook(ident, "turn.started", turn="A")
-            assert host.open_hook_sessions()[ident["run_id"]] == before
+            assert_hook_projection(host.db, reducer, host.observe_hook(ident, "turn.started", turn="A"))
+            if cross_stream:
+                assert host.open_hook_sessions()[ident["run_id"]] == before
+            else:
+                assert host.open_hook_sessions()[ident["run_id"]]["turn_id"] == "A"
             assert host.db.execute("SELECT 1 FROM hook_seen_turns WHERE run=? AND turn='A'",
                                    (ident["run_id"],)).fetchone() == (1,)
 

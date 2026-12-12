@@ -7,23 +7,14 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from ._ordering import IPC_SETTLEMENT_PRODUCER, _DisplayField, _Order, _Stamp, _UnkeyedResolutions
 from .telemetry import (
-    DISPLAY_FIELDS,
-    TELEMETRY_FIELDS,
-    _DEFS,
-    _parse_iso_utc,
-    _utc,
-    _valid,
-    _validate,
-    _wire_time,
-    validate_event,
+    DISPLAY_FIELDS, TELEMETRY_FIELDS, _DEFS, _parse_iso_utc, _utc, _valid, _validate, _wire_time, validate_event,
 )
 
-_TERMINAL = {
-    "turn.ended": "turn_ended", "run.completed": "completed",
-    "run.failed": "failed", "turn.failed": "failed", "stop_failure": "failed",
-    "run.cancelled": "cancelled",
-}
+_TURN_TERMINALS = {"turn.ended": "turn_ended", "turn.failed": "failed", "stop_failure": "failed"}
+_RUN_TERMINALS = {"run.completed": "completed", "run.failed": "failed", "run.cancelled": "cancelled"}
+_TERMINAL = {**_TURN_TERMINALS, **_RUN_TERMINALS}
 _ACTIVITY = {
     "run.started": "running", "turn.started": "running", "tool.started": "running",
     "tool.finished": "running", "tool.failed": "running", "run.idle": "idle",
@@ -52,12 +43,16 @@ def requested_wait(event):
     return _WAIT.get(event["event_type"])
 
 
+def terminal_rejected(terminal, kind):
+    return bool(terminal and (terminal != "turn_ended" or kind == "turn.ended"))
+
+
 def wait_effects(event, terminal, open_states):
     """Return the accepted terminal transition and types closed at this exact request key."""
     kind, payload = event["event_type"], event["payload"]
     if kind in _TERMINAL:
         target = _TERMINAL[kind]
-        if terminal and (terminal != "turn_ended" or target == "turn_ended"):
+        if terminal_rejected(terminal, kind):
             return None, ()
         return target, _WAIT.values()
     if kind == "activity.confirmed":
@@ -106,52 +101,10 @@ class ApplyResult:
     out_of_order: bool
 
 
-@dataclass(frozen=True)
-class _Stamp:
-    stream: tuple[str, str]
-    seq: int
-    at: datetime
-
-
-@dataclass
-class _Order:
-    """Local sequences fence each stream. Time breaks ties between incomparable streams."""
-
-    seq: dict = field(default_factory=dict)
-    last: _Stamp | None = None
-
-    def allows(self, stamp):
-        if stamp.seq <= self.seq.get(stamp.stream, 0):
-            return False
-        return self.last is None or self.last.stream == stamp.stream or stamp.at > self.last.at
-
-    def record(self, stamp):
-        self.seq[stamp.stream] = stamp.seq
-        self.last = stamp
-
-
-@dataclass
-class _DisplayField:
-    value: str | None = None
-    applied: _Stamp | None = None
-    seen_seq: dict[tuple[str, str], int] = field(default_factory=dict)
-
-    def observe(self, value, stamp, *, group_label):
-        previous = self.seen_seq.get(stamp.stream, 0)
-        self.seen_seq[stamp.stream] = max(previous, stamp.seq)
-        changed = True
-        if self.applied is not None:
-            if stamp.seq <= previous or (stamp.stream != self.applied.stream and stamp.at <= self.applied.at):
-                return False
-            # Refreshing an identical group label can change which run supplies it.
-            changed = self.value != value or (group_label and self.applied.at != stamp.at)
-        self.value, self.applied = value, stamp
-        return changed
-
-
 @dataclass
 class _Turn:
     retired: bool = False
+    sealed: bool = False
     state: str = "unknown"
     order: _Order = field(default_factory=_Order)
     state_at: datetime | None = None
@@ -172,11 +125,13 @@ class _Run:
         self.display = defaultdict(_DisplayField)
         self.capabilities = payload["capabilities"].copy()
         self.current = None
+        self.closed_at: datetime | None = None
         self.turns = {}
         self.order = _Order()
         self.pending = {}
         self.resolved = set()
-        self.resolved_unkeyed = defaultdict(_Order)
+        self.resolved_unkeyed = defaultdict(_UnkeyedResolutions)
+        self.repeated_open = {}
         self.error_order = _Order()
         self.last_tool_error = None
         self.error_healed = False
@@ -194,12 +149,39 @@ class _Run:
         p = event["payload"]
         if any(p[k] != v for k, v in self.identity.items()):
             return False, False
+        kind = event["event_type"]
+        if stamp.stream[0] == IPC_SETTLEMENT_PRODUCER and kind in ("approval.resolved", "reply.received"):
+            key = (p["turn_id"], p["request_id"])
+            return self._resolve(((*key, state) for state in _RESOLVES[kind]), stamp, companion=True), False
         changed, alert = self._apply_work(event, stamp)
         for name in DISPLAY_FIELDS:
             value = p.get(name)
             if value is not None and self.display[name].observe(value, stamp, group_label=name != "run_title"):
                 changed = True
         return changed, alert
+
+    def _resolve(self, bindings, stamp, *, companion=False, run_terminal=False):
+        changed = False
+        for binding in bindings:
+            wait_turn, request, state = binding
+            if request is not None:
+                self.resolved.add(binding)
+            else:
+                self.resolved_unkeyed[(wait_turn, state)].record(stamp)
+                opened = self.pending.get(binding)
+                opens = self.repeated_open.pop(binding, ())
+                if opened and not run_terminal:
+                    remaining = [s for s in (opens or (opened,)) if not stamp.settles(s, companion=companion)]
+                    if remaining:
+                        self.pending[binding] = remaining[0]
+                        if len(remaining) > 1:
+                            self.repeated_open[binding] = remaining
+                        changed |= remaining[0] != opened
+                        continue
+            if self.pending.pop(binding, None) is not None:
+                changed = True
+
+        return changed
 
     def _apply_work(self, event, stamp):
         p = event["payload"]
@@ -223,8 +205,11 @@ class _Run:
         was_ended = turn.ended
         if self.current is None:
             self.current = tid
-        elif tid != self.current and not turn.retired and not was_ended and kind not in _RESOLVES:
-            if newer:
+        elif (tid != self.current and not turn.retired and not turn.sealed and not was_ended
+              and kind not in _RESOLVES and kind not in _RUN_TERMINALS):
+            if self.closed_at is not None and stamp.at <= self.closed_at:
+                turn.retired = turn.sealed = True
+            elif newer:
                 self.turns[self.current].retired = True
                 self.current = tid
             else:
@@ -232,7 +217,6 @@ class _Run:
         switched = previous != self.current
         active = self.current == tid
         fresh = turn.order.allows(stamp)
-        advanced = active and newer and fresh
         if turn.state_at is None:
             turn.state_at = stamp.at
 
@@ -248,34 +232,37 @@ class _Run:
                 return False, False
             turn.state, turn.state_at = target, stamp.at
             if active:
+                if kind in _RUN_TERMINALS:
+                    self.closed_at = max(self.closed_at or stamp.at, stamp.at)
+                    for known in self.turns.values():
+                        known.sealed = True
                 self._clear_telemetry()
                 self.failure_reason = p.get("failure_reason") if target == "failed" else None
                 if self.error_healed:
                     self.last_tool_error = None
                 self.error_healed = False
             changed, alert = True, active and fresh
-        for state in resolves:
-            binding = (*key, state)
-            if p["request_id"] is not None:
-                self.resolved.add(binding)
-            else:
-                order = self.resolved_unkeyed[(tid, state)]
-                if order.allows(stamp):
-                    order.record(stamp)
-            if self.pending.pop(binding, None) is not None:
-                changed = True
+        bindings = {(*key, state) for state in resolves}
+        if kind in _RUN_TERMINALS:
+            bindings.update(item for item in self.pending if active or item[0] == tid)
+        changed = self._resolve(bindings, stamp, run_terminal=kind in _RUN_TERMINALS) or changed
 
         if kind in _WAIT and not turn.ended:
+            if not active and (turn.sealed or self.turns[self.current].sealed
+                               or (self.closed_at is not None and stamp.at <= self.closed_at)):
+                turn.sealed = True
+                return False, False
             state = _WAIT[kind]
             binding = (*key, state)
             if binding not in self.pending:
-                self.pending[binding] = {
-                    "project_id": p["project_id"], "run_id": p["run_id"],
-                    "session_id": p["session_id"], "turn_id": tid,
-                    "request_id": p["request_id"], "work_state": state,
-                    "waiting_since": _wire_time(stamp.at),
-                }
+                self.pending[binding] = stamp
                 changed, alert = True, active
+            elif p["request_id"] is None:
+                # Repeated opens keep the displayed start, but can straddle an in-flight resolution.
+                opens = self.repeated_open.setdefault(binding, [self.pending[binding]])
+                stamp.insert_by_time(opens)
+                changed |= opens[0] != self.pending[binding]
+                self.pending[binding] = opens[0]
         elif active and not turn.ended and fresh:
             target = _ACTIVITY.get(kind)
             if kind in _RESOLVES and changed:
@@ -325,21 +312,28 @@ class _Run:
         # Historical and already-resolved observations must not move the active
         # watermark past a legitimate new turn. Capability-only observations count.
         observation = kind == "run.observed" and not turn.ended
-        if fresh and (changed or switched or observation):
+        advanced = fresh and (changed or switched or observation)
+        if advanced:
             turn.order.record(stamp)
-            if advanced and not was_ended:
-                self.order.record(stamp)
-                if p["capabilities"] != self.capabilities:
-                    self.capabilities = p["capabilities"].copy()
-                    changed = True
+        if active and newer and (kind in _RUN_TERMINALS or (advanced and not was_ended)):
+            self.order.record(stamp)
+            if p["capabilities"] != self.capabilities:
+                self.capabilities = p["capabilities"].copy()
+                changed = True
         return changed or switched, alert
+
+    def pending_items(self, turn=None):
+        for (tid, request, state), opened in self.pending.items():
+            if turn is None or turn == tid:
+                yield {"project_id": self.identity["project_id"], "run_id": self.identity["run_id"],
+                       "session_id": self.identity["session_id"], "turn_id": tid, "request_id": request,
+                       "work_state": state, "waiting_since": _wire_time(opened.at)}
 
     def view(self):
         turn = self.turns[self.current]
         state, at = turn.state, turn.state_at
         if not turn.ended:
-            items = (v for (tid, _, _), v in self.pending.items() if tid == self.current)
-            first = min(items, key=_priority, default=None)
+            first = min(self.pending_items(self.current), key=_priority, default=None)
             if first:
                 state, at = first["work_state"], _utc(first["waiting_since"])
         labels = {key: item.value for key, item in self.display.items()}
@@ -450,8 +444,8 @@ class Reducer:
     def build_snapshot(self, now_utc) -> dict:
         """Emit a new authoritative version, including heartbeat-only time transitions."""
         now = _utc(now_utc)
-        runs = [self._runs[k].view() for k in sorted(self._runs)]
-        pending = sorted((deepcopy(v) for r in self._runs.values() for v in r.pending.values()),
+        runs = [self._runs[k].view() for k in sorted(self._runs) if self._runs[k].current is not None]
+        pending = sorted((v for r in self._runs.values() for v in r.pending_items()),
                          key=_priority)
         groups = defaultdict(lambda: {"run_ids": [], "tasks": defaultdict(list),
                                       "independent_sessions": defaultdict(list)})

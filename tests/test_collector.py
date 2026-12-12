@@ -107,8 +107,8 @@ def test_antigravity_protojson_turns_across_processes(tmp_path):
 
 
 def test_outbox_bounds_validation_and_duplicates():
-    with Outbox(":memory:", 2) as q:
-        first = codex(q, "PermissionRequest")
+    with Outbox(":memory:", 3) as q:
+        first = codex(q, "PermissionRequest", request_id="approval")
         old = codex(q, "PreToolUse")
         latest = codex(q, "Stop")
         assert q.stats() == {"evicted_normal": 1}
@@ -121,6 +121,9 @@ def test_outbox_bounds_validation_and_duplicates():
             q.enqueue({**first, "seq": 999})
         assert q.peek() == first
         q.acknowledge(first["event_id"])
+        settlement = q.peek()
+        assert settlement["event_type"] == "approval.resolved"
+        q.acknowledge(settlement["event_id"])
         assert q.peek() == latest and q.peek() != old
 
 

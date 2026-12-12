@@ -2,12 +2,11 @@
 import asyncio
 import json
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from collector._hook_waits import WaitContext, requested_hints, waiting_state
+from collector._hook_waits import WaitContext, waiting_state
 from collector.adapters import claude_hook, kimi_hook
 from collector.outbox import Outbox, profile_outbox_path
 from collector.redactor import Redactor
@@ -18,13 +17,9 @@ from desktop_runtime._hook_ipc_fallback import (
 from desktop_runtime._status_board import build_board_summary
 from desktop_runtime.profiles import Profile
 from shared.protocol import Reducer
+from hook_ipc_support import _route, _sandbox_submission, _submit_adapter_hook, assert_hook_projection, sandbox_route
 from test_desktop_core_ipc import _core, _running, _until
 from test_status_board_dismiss import _event
-
-
-def _route(core):
-    state = core.controller.state
-    return {"profile_id": state.active_profile_id, "launch_id": state.launch_id, "generation": state.generation}
 
 
 def test_sandbox_route_requires_all_fields_after_restart_at_same_generation(tmp_path):
@@ -44,25 +39,6 @@ def test_sandbox_route_requires_all_fields_after_restart_at_same_generation(tmp_
             assert (await ipc.post("hooks/ingest", json=previous)).status_code == 409
             assert (await ipc.post("hooks/ingest", json=current)).status_code == 200
     asyncio.run(exercise())
-
-
-@pytest.fixture
-def sandbox_route(tmp_path):
-    mapping = tmp_path / "mapping.json"
-    mapping.write_text("{}", encoding="utf-8")
-    state = SimpleNamespace(active_profile_id=str(uuid4()), launch_id=str(uuid4()), generation=1,
-                            mapping_path=mapping, profiles_root=tmp_path, collection_enabled=True)
-    core = SimpleNamespace(monitoring=True, controller=SimpleNamespace(state=state, state_path=tmp_path / "state"))
-    path = profile_outbox_path(tmp_path, state.active_profile_id)
-    path.parent.mkdir(parents=True)
-    with Outbox(path, clock=lambda: "2026-12-01T10:00:00Z") as host:
-        yield core, host
-
-
-def _sandbox_submission(core, ident, kind="turn.started", *, turn="A", at="2026-12-01T09:00:00Z", request=None):
-    with Outbox(":memory:", clock=lambda: at) as sandbox:
-        event = sandbox.observe_hook(ident, kind, turn=turn, request=request)
-        return {**_route(core), "events": [event], "hook_sessions": list(_dump_hook_sessions(sandbox).values())}
 
 
 @pytest.mark.parametrize(("terminal", "state"), [
@@ -91,7 +67,7 @@ def test_late_sandbox_start_and_duplicate_preserve_terminal_through_liveness(san
     assert _dump_hook_sessions(host)[ident["run_id"]] == before
 
 
-def test_same_turn_terminal_snapshots_merge_by_instant(sandbox_route):
+def test_conflicting_terminal_snapshots_preserve_activity_instant(sandbox_route):
     core, host = sandbox_route
     ident = Redactor().independent("claude_code", "failed", None)
     host.observe_hook(ident, "run.failed", turn="A")
@@ -105,7 +81,7 @@ def test_same_turn_terminal_snapshots_merge_by_instant(sandbox_route):
     later = _sandbox_submission(core, ident, "run.completed", at="2026-12-01T10:05:00Z")
     ingest_sandbox_hook_payload(core, later)
     session = _dump_hook_sessions(host)[ident["run_id"]]
-    assert (session["closed"], session["state"], session["last_active_at"]) == (True, "completed", "2026-12-01T10:05:00Z")
+    assert (session["closed"], session["state"], session["last_active_at"]) == (True, "failed", "2026-12-01T10:00:00Z")
 
 
 @pytest.mark.parametrize(("kind", "expected", "at"), [
@@ -139,23 +115,28 @@ def test_new_sandbox_turn_reopens_with_frozen_identity_and_raw_session(sandbox_r
 @pytest.mark.parametrize("replay", [True, False], ids=["replayed-start", "delayed-first-start"])
 def test_sandbox_start_cannot_restore_superseded_turn(sandbox_route, replay):
     core, host = sandbox_route
+    reducer = Reducer()
     ident = Redactor().independent("claude_code", "reordered", None)
     first = _sandbox_submission(core, ident)
     if replay:
         assert ingest_sandbox_hook_payload(core, first)["accepted"] == 1
-    # Equal clocks isolate duplicate detection. A delayed first delivery needs the clock guard.
+        assert_hook_projection(host.db, reducer, *first["events"])
+    # An equal-time start from a separate sandbox epoch retires the incoming turn.
     at = first["events"][0]["observed_at"] if replay else "2026-12-01T09:00:10Z"
     second = _sandbox_submission(core, ident, turn="B", at=at)
     assert ingest_sandbox_hook_payload(core, second)["accepted"] == 1
+    assert_hook_projection(host.db, reducer, *second["events"])
     before = _dump_hook_sessions(host)[ident["run_id"]]
-    assert before["turn"] == "B"
+    assert before["turn"] == ("A" if replay else "B")
     assert ingest_sandbox_hook_payload(core, first)["accepted"] == 1
+    assert_hook_projection(host.db, reducer, *first["events"])
     assert _dump_hook_sessions(host)[ident["run_id"]] == before
 
 
 @pytest.mark.parametrize("direct", [False, True], ids=["sandbox", "direct"])
 def test_acknowledged_start_cannot_restore_equal_timestamp_turn(sandbox_route, direct):
     core, host = sandbox_route
+    reducer = Reducer()
     ident = Redactor().independent("claude_code", "acked-start", None)
     submissions = []
     for turn in ("A", "B"):
@@ -165,6 +146,7 @@ def test_acknowledged_start_cannot_restore_equal_timestamp_turn(sandbox_route, d
         else:
             submission = _sandbox_submission(core, ident, turn=turn)
             assert ingest_sandbox_hook_payload(core, submission)["accepted"] == 1
+        assert_hook_projection(host.db, reducer, *submission["events"])
         submissions.append(submission)
     first, second = submissions
     assert first["events"][0]["observed_at"] == second["events"][0]["observed_at"]
@@ -172,34 +154,25 @@ def test_acknowledged_start_cannot_restore_equal_timestamp_turn(sandbox_route, d
     host.acknowledge(event_id)
     assert host.db.execute("SELECT 1 FROM queue WHERE id=?", (event_id,)).fetchone() is None
     current = _dump_hook_sessions(host)[ident["run_id"]]
-    assert current["turn"] == "B"
+    assert current["turn"] == ("B" if direct else "A")
     assert ingest_sandbox_hook_payload(core, first)["accepted"] == 1
+    assert_hook_projection(host.db, reducer, *first["events"])
     assert _dump_hook_sessions(host)[ident["run_id"]] == current
-
-
-def _submit_adapter_hook(core, adapter, name, at, **fields):
-    state = core.controller.state
-    path = profile_outbox_path(state.profiles_root, state.active_profile_id)
-    with Outbox(":memory:", clock=lambda: at) as sandbox:
-        _preload_readonly_hook_sessions(path, sandbox)
-        record = {"session_id": "hooks", "turn_id": "A", "hook_event_name": name, **fields}
-        event = adapter.observe(record, Redactor(), sandbox)
-        data = {**_route(core), "events": [event], "hook_sessions": list(_dump_hook_sessions(sandbox).values()),
-                "hook_wait_hints": requested_hints(sandbox.db, [event])}
-    assert ingest_sandbox_hook_payload(core, data)["accepted"] == 1
-    return data
 
 
 @pytest.mark.parametrize("replay", [True, False], ids=["acknowledged-replay", "older-first-delivery"])
 def test_direct_kimi_start_preserves_newer_ipc_turn(sandbox_route, replay):
     core, host = sandbox_route
+    reducer = Reducer()
     at = "2026-12-01T10:00:00Z"
     if replay:
         first = _submit_adapter_hook(core, kimi_hook, "TurnStarted", at)
+        assert_hook_projection(host.db, reducer, *first["events"])
     second = _submit_adapter_hook(core, kimi_hook, "TurnStarted", at if replay else "2026-12-01T10:00:01Z", turn_id="B")
     run = second["events"][0]["payload"]["run_id"]
     current = _dump_hook_sessions(host)[run]
-    assert current["turn"] == second["events"][0]["payload"]["turn_id"]
+    assert_hook_projection(host.db, reducer, *second["events"])
+    assert current["turn"] == (first if replay else second)["events"][0]["payload"]["turn_id"]
     if replay:
         event_id = first["events"][0]["event_id"]
         host.acknowledge(event_id)
@@ -207,7 +180,9 @@ def test_direct_kimi_start_preserves_newer_ipc_turn(sandbox_route, replay):
     else:
         host.db.execute("DELETE FROM hook_seen_turns")  # Simulate a pre-upgrade session.
     record = {"session_id": "hooks", "turn_id": "A", "hook_event_name": "TurnStarted"}
-    assert kimi_hook.observe(record, Redactor(), host)["observed_at"] == at
+    event = kimi_hook.observe(record, Redactor(), host)
+    assert event["observed_at"] == at
+    assert_hook_projection(host.db, reducer, event)
     assert _dump_hook_sessions(host)[run] == current
     assert host.db.execute("SELECT 1 FROM hook_seen_turns WHERE run=? AND turn=?", (run, current["turn"])).fetchone()
 

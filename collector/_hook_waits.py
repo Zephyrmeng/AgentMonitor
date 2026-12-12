@@ -7,13 +7,21 @@ import re
 from time import time_ns
 from uuid import uuid4
 
+from collector._hook_session_sync import SessionSync, wait_closed, waiting_state as waiting_state
+from collector._outbox_identity import OUTBOX_IDENTITY_SCHEMA, _parse_utc_epoch, remember_hook_turn
 from collector.redactor import alias
+from collector import _hook_migration, _unkeyed_waits
+from shared.protocol.reducer import IPC_SETTLEMENT_PRODUCER, terminal_rejected as rejects_state, wait_effects
 
 SCHEMA = (
+    _unkeyed_waits.SCHEMA,
     """CREATE TABLE IF NOT EXISTS hook_waits (
         run TEXT NOT NULL, turn TEXT NOT NULL, kind TEXT NOT NULL,
         request TEXT NOT NULL, keys TEXT NOT NULL, tool TEXT, resolved INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (run, turn, kind, request))""",
+    # Keep terminal evidence after ACK and after the current session advances to a different turn.
+    "CREATE TABLE IF NOT EXISTS hook_closed_turns (run TEXT, turn TEXT, kind TEXT, closed_at REAL, PRIMARY KEY(run,turn)) WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS hook_run_closures ON hook_closed_turns(run,closed_at) WHERE closed_at IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS hook_waits_pending ON hook_waits(run,kind) WHERE resolved=0",
     "CREATE INDEX IF NOT EXISTS hook_waits_history ON hook_waits(resolved) WHERE resolved > 0",
     "CREATE TABLE IF NOT EXISTS hook_wait_events (event_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL) WITHOUT ROWID",
@@ -29,6 +37,9 @@ _WAIT_TO_RESOLUTION = {
 _RESOLUTION_TO_WAIT = {value: key for key, value in _WAIT_TO_RESOLUTION.items()}
 _RUN_TERMINALS = frozenset({"run.completed", "run.failed", "run.cancelled"})
 _TURN_TERMINALS = frozenset({"turn.ended", "turn.failed", "stop_failure"})
+TERMINALS = _TURN_TERMINALS | _RUN_TERMINALS
+WAIT_EVENTS = frozenset(_WAIT_TO_RESOLUTION) | _RESOLUTION_TO_WAIT.keys()
+TRACKED_EVENTS = WAIT_EVENTS | TERMINALS | {"activity.confirmed"}
 _HASH_ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
@@ -99,12 +110,48 @@ def _matching_wait(rows, kind, context, turn, *, direct):
     return []
 
 
+def _session(db, run):
+    return db.execute("SELECT turn,closed,state FROM hook_sessions WHERE run=?", (run,)).fetchone()
+
+
+def terminal_rejected(db, kind, run, turn):
+    row = _session(db, run)
+    if row and row[0] == turn and row[1] and rejects_state(row[2], kind):
+        return True
+    prior = db.execute("SELECT kind FROM hook_closed_turns WHERE run=? AND turn=?", (run, turn)).fetchone()
+    return bool(prior and prior[0] and (prior[0] != "turn.ended" or kind == "turn.ended"))
+
+
+def _terminal_scope(db, kind, run, turn):
+    if kind in _RUN_TERMINALS:
+        row = _session(db, run)
+        if row and row[0] == turn:
+            return "run=? AND (turn=? OR turn IN (SELECT turn FROM hook_seen_turns WHERE run=?))", (run, turn, run), True
+    return "run=? AND turn=?", (run, turn), False
+
+
+def terminal_settlements(db, event):
+    payload = event["payload"]
+    turn, request = payload["turn_id"], payload["request_id"]
+    kind, run = event["event_type"], payload["run_id"]
+    if terminal_rejected(db, kind, run, turn):
+        return []
+    scope, args, _ = _terminal_scope(db, kind, run, turn)
+    rows = db.execute(f"SELECT turn, kind, request FROM hook_waits WHERE {scope} AND resolved=0 "
+                      "ORDER BY turn, kind, request", args)
+    # The original envelope settles both types at its own binding, including a null key.
+    return [(_WAIT_TO_RESOLUTION[kind], tid, key or None) for tid, kind, key in rows
+            if (tid, key) != (turn, request or "")]
+
+
 def hook_settlements(db, event, context, previous_state):
-    """Resolve only a matched request. Keyed results without turn metadata may arrive late."""
+    """Match ordinary results by key and complete the known waits in a terminal scope."""
     kind, payload = event["event_type"], event["payload"]
     run, turn, request = payload["run_id"], payload["turn_id"], payload["request_id"]
     direct_kind = _RESOLUTION_TO_WAIT.get(kind)
-    if not context.settle and direct_kind is None:
+    if kind in TERMINALS:
+        return terminal_settlements(db, event), turn, request
+    if not context or (not context.settle and direct_kind is None):
         return [], turn, request
     all_turns = context.keys and not context.explicit_turn
     rows = read_waits(db, run, None if all_turns else turn, include_resolved=bool(context.keys))
@@ -125,19 +172,22 @@ def hook_settlements(db, event, context, previous_state):
             return resolves, matches[0][0], matches[0][2] or None
         if len(matches) > 1:
             return resolves, None, None  # Ambiguous results must not settle even an unkeyed wait.
-    return resolves, turn, request
+    return list(dict.fromkeys(resolves)), turn, request
 
 
 def _prune_history(db):
-    # Older settlements still disambiguate tool-only results while a parallel wait is open.
+    # Protect the whole run, including aliases shared with any parallel wait.
     db.execute("""
         DELETE FROM hook_waits WHERE rowid IN (
             SELECT old.rowid FROM (
-                SELECT rowid, run, kind, keys FROM hook_waits WHERE resolved > 0
+                SELECT rowid, run FROM hook_waits WHERE resolved > 0
                 ORDER BY resolved DESC, rowid DESC LIMIT -1 OFFSET ?
             ) old WHERE NOT EXISTS (
-                SELECT 1 FROM hook_waits live, json_each(live.keys) lk, json_each(old.keys) ok
-                WHERE live.resolved=0 AND live.run=old.run AND live.kind=old.kind AND lk.value=ok.value
+                SELECT 1 FROM hook_sessions WHERE run=old.run AND closed=0
+            ) AND NOT EXISTS (
+                SELECT 1 FROM hook_waits WHERE run=old.run AND resolved=0
+            ) AND NOT EXISTS (
+                SELECT 1 FROM queue WHERE json_valid(body) AND CAST(json_extract(body,'$.payload.run_id') AS TEXT)=old.run
             )
         )
     """, (_HISTORY_LIMIT,))
@@ -145,17 +195,28 @@ def _prune_history(db):
 
 def init_schema(db):
     """Migrate the queue marker and replay history in the same writer transaction."""
-    had_wait_events = bool(db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_wait_events'",
-    ).fetchone())
+    existing = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    # executescript would implicitly commit the migration before its backfill.
+    for statement in OUTBOX_IDENTITY_SCHEMA.strip().rstrip(";").split(";"):
+        db.execute(statement)
+    work_columns = {row[1] for row in db.execute("PRAGMA table_info(hook_turn_work)")}
+    work_migrated = not {"activity", "activity_detail"} <= work_columns
+    for name in ("activity", "activity_detail"):
+        if name not in work_columns:
+            db.execute(f"ALTER TABLE hook_turn_work ADD COLUMN {name} TEXT")
     for statement in SCHEMA:
         db.execute(statement)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(hook_waits)")}
+    if "hint_event" not in columns:
+        db.execute("ALTER TABLE hook_waits ADD COLUMN hint_event TEXT")
+    if "opened" not in columns:
+        db.execute("ALTER TABLE hook_waits ADD COLUMN opened TEXT")
     had_wait_applied = any(row[1] == "wait_applied" for row in db.execute("PRAGMA table_info(queue)"))
     if not had_wait_applied:
         db.execute("ALTER TABLE queue ADD COLUMN wait_applied INTEGER NOT NULL DEFAULT 0")
         # Mark only queued rows that already belong to tracked hook wait/session state so plain
         # enqueue(ev) rows without wait metadata can still accept first-time hints after upgrade.
-        kinds = (*_WAIT_TO_RESOLUTION, *_RESOLUTION_TO_WAIT, *_RUN_TERMINALS, *_TURN_TERMINALS)
+        kinds = tuple(TRACKED_EVENTS)
         placeholders = ",".join("?" for _ in kinds)
         db.execute(
             "UPDATE queue SET wait_applied=1 WHERE "
@@ -165,13 +226,13 @@ def init_schema(db):
             "SELECT run FROM hook_sessions UNION SELECT run FROM hook_waits))",
             kinds,
         )
-    if not had_wait_events or not had_wait_applied:
+    _hook_migration.backfill(db, existing, work_migrated=work_migrated)
+    if "hook_wait_events" not in existing or not had_wait_applied:
         backfill_wait_events(db)
 
 
 def backfill_wait_events(db):
     """Populate replay history from queued wait/resolution envelopes on schema upgrade."""
-    eligible = (*_WAIT_TO_RESOLUTION, *_RESOLUTION_TO_WAIT)
     rows = db.execute(
         "SELECT id, body FROM queue WHERE wait_applied=1 ORDER BY position DESC LIMIT ?",
         (_HISTORY_LIMIT * 4,),
@@ -182,7 +243,7 @@ def backfill_wait_events(db):
             ev = json.loads(raw)
         except (TypeError, ValueError):
             continue
-        if isinstance(ev, dict) and ev.get("event_type") in eligible:
+        if isinstance(ev, dict) and ev.get("event_type") in TRACKED_EVENTS:
             seen.append((event_id, base - idx))
             if len(seen) >= _HISTORY_LIMIT:
                 break
@@ -192,48 +253,106 @@ def backfill_wait_events(db):
                    "ORDER BY seen_at DESC, event_id DESC LIMIT -1 OFFSET ?)", (_HISTORY_LIMIT,))
 
 
-def apply_queued_wait(db, event, context):
+def tracks_plain_import(db, event):
+    kind = event["event_type"]
+    if kind in TERMINALS or kind in _RESOLUTION_TO_WAIT:
+        return True
+    if kind not in _WAIT_TO_RESOLUTION:
+        return False
+    run = event["payload"]["run_id"]
+    return db.execute("SELECT 1 FROM hook_sessions WHERE run=? UNION ALL SELECT 1 FROM hook_waits WHERE run=? "
+                      "UNION ALL SELECT 1 FROM hook_unkeyed_order WHERE run=? LIMIT 1", (run, run, run)).fetchone() is not None
+
+
+def apply_queued_wait(db, event, context, session=None):
     key = (event["event_id"],)
     row = db.execute("SELECT wait_applied FROM queue WHERE id=?", key).fetchone()
     if row is not None and not row[0]:
         db.execute("UPDATE queue SET wait_applied=1 WHERE id=?", key)
-        apply_imported_wait(db, event, context)
+        apply_imported_wait(db, event, context, session)
+    if context is not None and event["event_type"] in _WAIT_TO_RESOLUTION:
+        p = event["payload"]
+        db.execute("UPDATE hook_waits SET keys=?,tool=?,hint_event=NULL WHERE run=? AND turn=? AND kind=? "
+                   "AND request=? AND resolved=0 AND hint_event=?",
+                   (json.dumps(context.keys), context.tool, p["run_id"], p["turn_id"], event["event_type"],
+                    p["request_id"] or "", event["event_id"]))
 
 
-def apply_imported_wait(db, event, context):
-    # After ACK removes the queue row, request/resolution replay protection is bounded to _HISTORY_LIMIT.
+def apply_imported_wait(db, event, context, session):
+    # Retain separate wait history for legacy imports and late hints on plain queue entries.
     kind = event["event_type"]
-    if kind in _WAIT_TO_RESOLUTION or kind in _RESOLUTION_TO_WAIT:
+    if kind in TRACKED_EVENTS:
         inserted = db.execute("INSERT OR IGNORE INTO hook_wait_events(event_id,seen_at) VALUES(?,?)",
                               (event["event_id"], time_ns()))
         if inserted.rowcount != 1:
             return
         db.execute("DELETE FROM hook_wait_events WHERE event_id IN (SELECT event_id FROM hook_wait_events "
                    "ORDER BY seen_at DESC, event_id DESC LIMIT -1 OFFSET ?)", (_HISTORY_LIMIT,))
-    update_wait(db, event, context)
+    changed = update_wait(db, event, context, session=session)
+    if session and kind not in TERMINALS and changed is not None:
+        session.apply(db, event, wait_changed=changed)
 
 
-def update_wait(db, event, context=None):
+def update_wait(db, event, context=None, *, session=None):
+    """Return whether pending work changed, or None for a suppressed opening."""
     kind = event["event_type"]
     payload = event["payload"]
     run, turn, request = payload["run_id"], payload["turn_id"], payload["request_id"] or ""
     if kind in _WAIT_TO_RESOLUTION:
+        binding = (run, turn, kind)
+        if request:
+            if db.execute("SELECT 1 FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=? AND resolved>0",
+                          (*binding, request)).fetchone():
+                return None
+        elif not _unkeyed_waits.allows(db, binding, event):
+            return None
+        if wait_closed(db, event, project=session is not None):
+            return None
         keys = context.keys if context else ((request,) if request else ())
         tool = context.tool if context else None
-        db.execute("INSERT OR IGNORE INTO hook_waits (run,turn,kind,request,keys,tool) VALUES(?,?,?,?,?,?)",
-                   (run, turn, kind, request, json.dumps(keys), tool))
-        return
-    if kind in _RUN_TERMINALS or kind in _TURN_TERMINALS:
-        kinds = _WAIT_TO_RESOLUTION.keys()
+        opened = None if request else _unkeyed_waits.add_opening(event)[0]
+        hint_event = event["event_id"] if context is None else None
+        inserted = db.execute("INSERT OR IGNORE INTO hook_waits (run,turn,kind,request,keys,tool,opened,hint_event) "
+                              "VALUES(?,?,?,?,?,?,?,?)", (run, turn, kind, request, json.dumps(keys), tool, opened, hint_event))
+        if opened and not inserted.rowcount:
+            previous, = db.execute("SELECT opened FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=''",
+                                   binding).fetchone()
+            opened, earlier = _unkeyed_waits.add_opening(event, previous)
+            db.execute("UPDATE hook_waits SET opened=?,hint_event=? WHERE run=? AND turn=? AND kind=? AND request=''",
+                       (opened, hint_event, *binding))
+            return earlier
+        return bool(inserted.rowcount)
+    if kind in TERMINALS:
+        if terminal_rejected(db, kind, run, turn):
+            return
+        scope, args, covers_retired = _terminal_scope(db, kind, run, turn)
+        record_closure = kind in _RUN_TERMINALS and (covers_retired or _session(db, run) is None)
+        closed_at = _parse_utc_epoch(event["observed_at"]) if record_closure else None
+        (session or SessionSync()).apply(db, event)
+        if covers_retired:
+            db.execute("INSERT OR IGNORE INTO hook_closed_turns(run,turn) "
+                       "SELECT run,turn FROM hook_seen_turns WHERE run=? UNION ALL "
+                       "SELECT run,turn FROM hook_turn_work WHERE run=?", (run, run))
+        db.execute("INSERT OR REPLACE INTO hook_closed_turns VALUES(?,?,?,?)", (run, turn, kind, closed_at))
+        remember_hook_turn(db, run, turn)
+        kinds = _WAIT_TO_RESOLUTION
     elif kind in _RESOLUTION_TO_WAIT:
         kinds = (_RESOLUTION_TO_WAIT[kind],)
+    elif kind == "activity.confirmed":
+        states = {"approval_requested": "approval.requested", "awaiting_reply": "reply.requested"}
+        open_kinds = {r[1] for r in read_waits(db, run, turn) if r[2] == request}
+        pending = [state for state, name in states.items() if name in open_kinds]
+        _, resolves = wait_effects(event, None, pending)
+        kinds = [states[state] for state in resolves]
     else:
-        return
+        return False
+    changed = False
     for wait_kind in kinds:
         if request:
             binding = (run, turn, wait_kind, request)
             previous = db.execute("SELECT keys,resolved FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=?",
                                   binding).fetchone()
+            changed |= bool(previous and not previous[1])
             keys = json.loads(previous[0]) if previous else []
             if context and (not previous or not previous[1]):
                 keys = list(dict.fromkeys([*keys, *context.keys]))
@@ -241,19 +360,16 @@ def update_wait(db, event, context=None):
             db.execute("INSERT INTO hook_waits (run,turn,kind,request,keys,resolved) VALUES(?,?,?,?,?,?) "
                        "ON CONFLICT(run,turn,kind,request) DO UPDATE SET resolved=excluded.resolved, keys=excluded.keys",
                        (*binding, json.dumps(keys), time_ns()))
-            _prune_history(db)
         else:
-            db.execute("DELETE FROM hook_waits WHERE run=? AND turn=? AND kind=? AND request=''",
-                       (run, turn, wait_kind))
+            changed |= _unkeyed_waits.resolve(db, (run, turn, wait_kind), event)
 
-
-def waiting_state(db, run, turn):
-    kinds = {row[1] for row in read_waits(db, run, turn)}
-    if "approval.requested" in kinds:
-        return "approval_requested"
-    if "reply.requested" in kinds:
-        return "awaiting_reply"
-    return None
+    if kind in TERMINALS and (not request or kind in _RUN_TERMINALS):
+        if kind in _RUN_TERMINALS:
+            db.execute(f"DELETE FROM hook_waits WHERE {scope} AND request=''", args)
+        db.execute(f"UPDATE hook_waits SET resolved=? WHERE {scope} AND request!='' AND resolved=0", (time_ns(), *args))
+    if request or kind in TERMINALS:
+        _prune_history(db)
+    return changed
 
 
 def requested_hints(db, events):
@@ -286,38 +402,61 @@ def _is_alias(value, prefix):
             and _HASH_ID.fullmatch(value[len(prefix):]) is not None)
 
 
-def persist_hook_events(queue, event, context, previous_state):
+def persist_hook_events(queue, event, context, previous_state, session=SessionSync()):
     settlements, turn, request = hook_settlements(queue.db, event, context, previous_state)
     if turn is None:
         return None
     payload = event["payload"]
     if (turn, request) != (payload["turn_id"], payload["request_id"]):
         event = {**event, "payload": {**payload, "turn_id": turn, "request_id": request}}
+    accepted, _ = _write_settled_events(queue, event, settlements, context, session)
+    return accepted
+
+
+def import_terminal(queue, event, context, *, session, reserved=0):
+    """Import the original envelope once, expanding against the locked core database."""
+    settlements = terminal_settlements(queue.db, event)
+    return _write_settled_events(queue, event, settlements, context, session, imported=True, reserved=reserved)
+
+
+def _write_settled_events(queue, event, settlements, context, session, *, imported=False, reserved=0):
+    kind = event["event_type"]
+    slots = queue.capacity - reserved
+    if slots <= 0:
+        return None, []
     if not settlements:
         if not queue._insert(event):
-            return None
-        apply_queued_wait(queue.db, event, context)
-        return event
+            return None, []
+        apply_queued_wait(queue.db, event, context, session)
+        return event, [event]
+    if kind in TERMINALS:
+        settlements = settlements[:slots - 1]
     queue.db.execute("SAVEPOINT hook_settlement")
+    written = []
+    clean = {k: v for k, v in event["payload"].items() if k not in ("error_code", "failure_reason")}
     for kind, turn, key in settlements:
-        clean = {k: v for k, v in payload.items() if k not in ("error_code", "failure_reason")}
         extra = queue._make_envelope(kind, dict(clean, turn_id=turn, request_id=key))
         extra["observed_at"] = event["observed_at"]
+        if imported:
+            extra["producer_id"] = IPC_SETTLEMENT_PRODUCER
         if not queue._insert(extra):
             break
-        apply_queued_wait(queue.db, extra, context)
+        # A terminal's request aliases do not identify other waits in its scope.
+        apply_queued_wait(queue.db, extra, None if event["event_type"] in TERMINALS else context, session)
+        written.append(extra)
     else:
-        queue.seq += 1
-        event["seq"] = queue.seq
+        if written and not imported:
+            queue.seq += 1
+            event["seq"] = queue.seq
         if queue._insert(event):
-            apply_queued_wait(queue.db, event, context)
+            apply_queued_wait(queue.db, event, context, session)
             queue.db.execute("RELEASE hook_settlement")
-            return event
+            return event, [*written, event]
         if event["event_type"] in ("tool.started", "tool.finished", "tool.failed"):
             # The exact settlement takes precedence over tool telemetry when the queue is full.
             queue.db.execute("RELEASE hook_settlement")
-            return extra
+            return written[-1], written
     queue.db.execute("ROLLBACK TO hook_settlement")
     queue.db.execute("RELEASE hook_settlement")
     queue._count("rejected_hook_settlement")
-    return None
+    return None, []

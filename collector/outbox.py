@@ -7,10 +7,11 @@ import sqlite3
 from uuid import uuid4
 
 from collector import _hook_waits
+from collector._hook_session_sync import SessionSync
 from collector._relay_sources import migrate_legacy_attempts
 from collector._outbox_identity import (
-    OUTBOX_IDENTITY_SCHEMA, _parse_utc_epoch, can_admit_hook_turn, passive_identity, resolve_hook_payload,
-    remember_hook_turn, resolve_passive_identity, store_hook_session, store_passive_identity,
+    _parse_utc_epoch, is_blocked_event, mark_positions_evicted, owner_evicted, passive_identity, position_conflict,
+    remember_event, resolve_hook_payload, seen_event, resolve_passive_identity, store_passive_identity,
 )
 from desktop_runtime.outbox_paths import profile_outbox_path
 from shared.protocol import DISPLAY_FIELDS, FAILURE_REASONS, run_identity, validate_event
@@ -18,21 +19,11 @@ from shared.protocol import DISPLAY_FIELDS, FAILURE_REASONS, run_identity, valid
 # Preserve both sides of waits and all terminal outcomes, including cancellation.
 EVICTABLE = {"collector.heartbeat", "run.observed", "tool.started", "tool.finished",
              "tool.failed", "run.started", "turn.started", "run.idle"}
-_TERMINAL_EVENTS = {"turn.ended", "run.completed", "run.failed", "turn.failed",
-                    "stop_failure", "run.cancelled"}
+_TERMINAL_EVENTS = _hook_waits.TERMINALS
 _FAILED_EVENTS = {"run.failed", "turn.failed", "stop_failure"}
 _ACTIVE_TELEMETRY_FIELDS = ("activity", "activity_detail")
 _RECONCILE_EVENTS = {"run.cancelled", "turn.ended", "run.idle"}
 _TERMINAL_STATES = {"turn_ended", "completed", "failed", "cancelled"}
-_HOOK_STATE_BY_KIND = {
-    "run.started": "running", "turn.started": "running", "tool.started": "running",
-    "tool.finished": "running", "tool.failed": "running", "run.observed": "running",
-    "run.idle": "idle", "approval.requested": "approval_requested",
-    "approval.resolved": "running", "reply.requested": "awaiting_reply",
-    "reply.received": "running", "activity.confirmed": "running",
-    "turn.ended": "turn_ended", "run.completed": "completed", "run.failed": "failed",
-    "turn.failed": "failed", "stop_failure": "failed", "run.cancelled": "cancelled",
-}
 _HOOK_SESSION_EXTRA_COLS = (
     ("last_active_at", "TEXT"),
     ("state", "TEXT"),
@@ -46,7 +37,8 @@ def now_utc():
 
 
 class Outbox:
-    def __init__(self, path, max_queue_size=4096, producer_id="mac-collector", *, timeout=0.15, clock=None):
+    def __init__(self, path, max_queue_size=4096, producer_id="mac-collector", *, timeout=0.15, clock=None,
+                 defer_terminal_waits=False):
         if type(max_queue_size) is not int or max_queue_size < 1:
             raise ValueError("Invalid queue capacity")
         self.capacity = max_queue_size
@@ -54,6 +46,7 @@ class Outbox:
         self._now = now_utc if clock is None else clock
         self.epoch = uuid4().hex
         self.seq = 0
+        self._defer_terminal_waits = defer_terminal_waits
         self._peek_cache = None
         self.db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -80,20 +73,13 @@ class Outbox:
         """)
 
         with self.transaction():
+            # Old collectors INSERT explicit columns. Their rows are checked on first read.
+            if not self._has_validation_column():
+                self.db.execute("ALTER TABLE queue ADD COLUMN validated_v1 INTEGER NOT NULL DEFAULT 0")
+            for col, decl in self._missing_hook_session_columns():
+                self.db.execute(f"ALTER TABLE hook_sessions ADD COLUMN {col} {decl}")
             _hook_waits.init_schema(self.db)
-        self.db.executescript(OUTBOX_IDENTITY_SCHEMA)
         migrate_legacy_attempts(self)
-
-        # Old collectors INSERT explicit columns. Their rows, including ones
-        # appended after upgrade, keep the default and are checked on first read.
-        if not self._has_validation_column():
-            with self.transaction():
-                if not self._has_validation_column():
-                    self.db.execute("ALTER TABLE queue ADD COLUMN validated_v1 INTEGER NOT NULL DEFAULT 0")
-        if self._missing_hook_session_columns():
-            with self.transaction():
-                for col, decl in self._missing_hook_session_columns():
-                    self.db.execute(f"ALTER TABLE hook_sessions ADD COLUMN {col} {decl}")
 
         self.db.execute("""
             CREATE TRIGGER IF NOT EXISTS revalidate_queue_edit AFTER UPDATE OF body,id ON queue
@@ -136,7 +122,7 @@ class Outbox:
         validate_event(event)
         return json.dumps(event, separators=(",", ":"), sort_keys=True)
 
-    def _insert(self, event, body=None):
+    def _insert(self, event, body=None, *, conflict=False, clash=False):
         if body is None:
             body = self._prepare_event(event)
         existing = self.db.execute("SELECT body FROM queue WHERE id=?", (event["event_id"],)).fetchone()
@@ -151,31 +137,47 @@ class Outbox:
                 if existing[0] == json.dumps(legacy, separators=(",", ":"), sort_keys=True):
                     return True
             raise ValueError("Conflicting event ID")
+        if clash:
+            if owner_evicted(self.db, event):
+                # The position owner never reached the relay; forwarding an orphan clash would apply it.
+                remember_event(self.db, event, conflict=True, blocked=True)
+                self._count("rejected_normal")
+                return False
+            # Lock any queued owner at the same producer position so Relay always observes it first.
+            pos = (event["producer_id"], event["producer_epoch"], event["seq"])
+            self.db.execute(
+                "UPDATE queue SET evictable=0 WHERE json_valid(body) AND json_extract(body,'$.producer_id')=? "
+                "AND json_extract(body,'$.producer_epoch')=? AND json_extract(body,'$.seq')=?", pos,
+            )
         excess = self.db.execute("SELECT count(*) FROM queue").fetchone()[0] + 1 - self.capacity
         if excess > 0:
             flight = self.db.execute("SELECT last_position FROM in_flight").fetchone()
             protected = flight[0] if flight else 0
-            # A periodic heartbeat must never push a business observation out of
-            # a full queue. Under pressure it may supersede an older heartbeat.
-            if event["event_type"] == "collector.heartbeat":
+            # A periodic heartbeat or conflicting envelope must never push a business observation out.
+            if event["event_type"] == "collector.heartbeat" or clash:
                 victims = self.db.execute(
-                    "SELECT position FROM queue INDEXED BY heartbeat_eviction_order "
+                    "SELECT position,id FROM queue INDEXED BY heartbeat_eviction_order "
                     "WHERE evictable=1 AND position>? AND CASE WHEN json_valid(body) THEN "
                     "json_extract(body,'$.event_type') END='collector.heartbeat' ORDER BY position LIMIT ?",
                     (protected, excess)
                 ).fetchall()
             else:
                 victims = self.db.execute(
-                    "SELECT position FROM queue WHERE evictable=1 AND position>? ORDER BY position LIMIT ?",
+                    "SELECT position,id FROM queue WHERE evictable=1 AND position>? ORDER BY position LIMIT ?",
                     (protected, excess)
                 ).fetchall()
             if len(victims) < excess:
-                self._count("rejected_normal" if event["event_type"] in EVICTABLE else "rejected_critical")
+                if clash:
+                    remember_event(self.db, event, conflict=True, blocked=True)
+                self._count("rejected_normal" if (event["event_type"] in EVICTABLE or clash) else "rejected_critical")
                 return False
-            self.db.executemany("DELETE FROM queue WHERE position=?", victims)
+            self.db.executemany("DELETE FROM queue WHERE position=?", [(pos,) for pos, _ in victims])
+            mark_positions_evicted(self.db, [vid for _, vid in victims])
             self._count("evicted_normal", excess)
-        self.db.execute("INSERT INTO queue(id,evictable,body,validated_v1) VALUES(?,?,?,1)",
-                        (event["event_id"], event["event_type"] in EVICTABLE, body))
+        # Mark conflicts consumed and evictable so they cannot project locally or evict real events.
+        self.db.execute("INSERT INTO queue(id,evictable,body,validated_v1,wait_applied) VALUES(?,?,?,1,?)",
+                        (event["event_id"], (event["event_type"] in EVICTABLE) or clash, body, int(conflict)))
+        remember_event(self.db, event, conflict=conflict)
         return True
 
     def enqueue(self, event, *, hook_wait_hints=None):
@@ -184,12 +186,36 @@ class Outbox:
         with self.transaction():
             return self.insert_imported(event, body, hook_wait_hints=hook_wait_hints)
 
-    def insert_imported(self, event, body=None, *, hook_wait_hints=None):
+    def import_status(self, event):
+        """Check under the FIFO writer lock, before any hook effects or terminal expansion."""
+        eid = event["event_id"]
+        if self.db.execute("SELECT 1 FROM queue WHERE id=?", (eid,)).fetchone():
+            return "queued"
+        if is_blocked_event(self.db, eid):
+            return "blocked"
+        if position_conflict(self.db, event):
+            return "conflict"
+        if seen_event(self.db, eid):
+            return "seen"
+        return None
+
+    def insert_imported(self, event, body=None, *, hook_wait_hints=None, session=None):
         """Insert a validated import and its wait inside the caller's transaction."""
+        status = self.import_status(event)
+        if status == "blocked":
+            self._count("rejected_normal")
+            return False
+        if status in ("seen", "conflict"):
+            return self._insert(event, body, conflict=True, clash=status == "conflict")
         if not self._insert(event, body):
             return False
-        if hook_wait_hints is not None:
-            _hook_waits.apply_queued_wait(self.db, event, hook_wait_hints)
+        # Only a plain import may enrich a queued request with first-time hints.
+        if status == "queued" and session:
+            return True
+        if session and event["event_type"] not in _hook_waits.TRACKED_EVENTS:
+            session.apply(self.db, event)
+        elif session or hook_wait_hints is not None or _hook_waits.tracks_plain_import(self.db, event):
+            _hook_waits.apply_queued_wait(self.db, event, hook_wait_hints, session)
         return True
 
     def import_identity(self, run_id):
@@ -210,10 +236,6 @@ class Outbox:
                     producer_epoch=self.epoch, seq=self.seq, observed_at=self._now(),
                     event_type=kind, payload=payload)
 
-    def _emit(self, kind, payload):
-        event = self._make_envelope(kind, payload)
-        return event if self._insert(event) else None
-
     def emit(self, kind, payload):
         event = self._make_envelope(kind, payload)
         body = self._prepare_event(event)
@@ -232,6 +254,9 @@ class Outbox:
                      new_turn=False, raw_session_id=None, wait_context=None):
         """Serialize fallback turn boundaries and freeze first-seen identity across CLI calls."""
         run = identity["run_id"]
+        if wait_context is None and kind in _hook_waits.WAIT_EVENTS:
+            wait_context = _hook_waits.WaitContext((request,) if request else (), None,
+                                                   explicit_turn=turn is not None, explicit_request=bool(request))
         display = {k: identity[k] for k in DISPLAY_FIELDS if identity.get(k) is not None}
         eff_reason = failure_reason if failure_reason is not None else identity.get("failure_reason")
         if kind in _FAILED_EVENTS:
@@ -242,11 +267,8 @@ class Outbox:
             telemetry = {k: identity[k] for k in _ACTIVE_TELEMETRY_FIELDS if identity.get(k) is not None}
             if "activity" not in telemetry:
                 telemetry.pop("activity_detail", None)
-        clean_raw_sid = (
-            raw_session_id
-            if isinstance(raw_session_id, str) and _SAFE_RAW_SESSION_ID.fullmatch(raw_session_id)
-            else None
-        )
+        valid_sid = isinstance(raw_session_id, str) and _SAFE_RAW_SESSION_ID.fullmatch(raw_session_id)
+        clean_raw_sid = raw_session_id if valid_sid else None
         ownership = run_identity(identity)
         base_identity = {**ownership, "capabilities": identity["capabilities"]}
 
@@ -255,7 +277,7 @@ class Outbox:
             "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?",
             (run,),
         ).fetchone()
-        pre_ident, pre_turn, pre_raw_sid, pre_payload = resolve_hook_payload(
+        _, pre_turn, pre_raw_sid, pre_payload = resolve_hook_payload(
             base_identity, ownership, display, telemetry, clean_raw_sid,
             pre_row, kind, turn, request, error, new_turn,
         )
@@ -270,48 +292,26 @@ class Outbox:
             passive = (passive_identity(self.db, run)
                        if row is None and identity["source"] == "deepseek_harness" else None)
             if row == pre_row and passive is None:
-                ident, resolved_turn, eff_raw_sid = pre_ident, pre_turn, pre_raw_sid
+                resolved_turn, eff_raw_sid = pre_turn, pre_raw_sid
                 event, body = pre_event, pre_body
             else:
-                ident, resolved_turn, eff_raw_sid, payload = resolve_hook_payload(
+                _, resolved_turn, eff_raw_sid, payload = resolve_hook_payload(
                     {**base_identity, **(passive or {})}, passive or ownership, display, telemetry, clean_raw_sid,
                     row, kind, turn, request, error, new_turn,
                 )
                 event, body = dict(pre_event, payload=payload), None
-            if wait_context is not None:
-                previous_state = row[4] if row and row[1] == resolved_turn and not row[2] else None
-                event = _hook_waits.persist_hook_events(self, event, wait_context, previous_state)
-                if event is not None:
-                    resolved_turn = event["payload"]["turn_id"]
+            session = SessionSync(eff_raw_sid)
+            if kind in _TERMINAL_EVENTS:
+                track_waits = not self._defer_terminal_waits
             else:
-                event = event if self._insert(event, body) else None
-            if event is not None and can_admit_hook_turn(
-                self.db, run, row, resolved_turn,
-                start_time=_parse_utc_epoch(event["observed_at"]) if kind == "turn.started" else None,
-            ):
-                already_closed_same_turn = bool(row and resolved_turn == row[1] and row[2])
-                closed = kind in _TERMINAL_EVENTS or already_closed_same_turn
-                if already_closed_same_turn and kind not in _TERMINAL_EVENTS:
-                    state = row[4] or "turn_ended"
-                else:
-                    state = _HOOK_STATE_BY_KIND.get(kind, row[4] if row and row[4] else "running")
-                if wait_context is not None and not closed:
-                    if kind in ("approval.requested", "reply.requested"):
-                        state = "running"  # A replay of a settled request has no open wait.
-                    state = _hook_waits.waiting_state(self.db, run, resolved_turn) or state
-                active_at = event["observed_at"]
-                if row is not None and resolved_turn == row[1]:
-                    previous = _parse_utc_epoch(row[3])
-                    observed = _parse_utc_epoch(active_at)
-                    if previous is not None and (observed is None or observed < previous):
-                        active_at = row[3]
-                stored_raw_sid = (row[5] if row and row[5] else eff_raw_sid)
-                store_hook_session(
-                    self.db, (run, json.dumps(ident), resolved_turn, int(closed), active_at, state, stored_raw_sid),
-                    row[1] if row else None,
-                )
-            elif event is not None and kind == "turn.started":
-                remember_hook_turn(self.db, run, resolved_turn)
+                track_waits = wait_context is not None or kind == "activity.confirmed"
+            if track_waits:
+                previous_state = row[4] if row and row[1] == resolved_turn and not row[2] else None
+                return _hook_waits.persist_hook_events(self, event, wait_context, previous_state, session)
+            if not self._insert(event, body):
+                return None
+            if kind not in _TERMINAL_EVENTS or not _hook_waits.terminal_rejected(self.db, kind, run, resolved_turn):
+                session.apply(self.db, event)
             return event
 
     def open_hook_sessions(self, *, sources=None):
@@ -354,7 +354,7 @@ class Outbox:
             ).fetchone()
             if not row or row[2] or row[4] in _TERMINAL_STATES:
                 return None
-            raw_identity, turn, _, last_active_at, state, raw_sid = row
+            raw_identity, turn, _, last_active_at, state, _ = row
             if kind == "run.idle" and (state or "running") != "running":
                 return None
             if cutoff_epoch is not None:
@@ -367,13 +367,8 @@ class Outbox:
                 return None
             if not isinstance(frozen, dict) or (allowed is not None and frozen.get("source") not in allowed):
                 return None
-            event = self._emit(kind, dict(frozen, turn_id=turn, request_id=None, activity=None))
-            if event is not None:
-                self.db.execute(
-                    "UPDATE hook_sessions SET closed=?, state=?, last_active_at=?, raw_session_id=? WHERE run=?",
-                    (int(kind in _TERMINAL_EVENTS), _HOOK_STATE_BY_KIND[kind], event["observed_at"], raw_sid, run_id),
-                )
-            return event
+            event = self._make_envelope(kind, dict(frozen, turn_id=turn, request_id=None, activity=None))
+            return _hook_waits.persist_hook_events(self, event, None, state)
 
     def cancel_stale_session(self, run_id, *, cutoff_epoch=None):
         return self.reconcile_hook_session(
@@ -495,4 +490,5 @@ class Outbox:
         """Remove a delivered prefix inside the caller's acknowledgement transaction."""
         self.db.executemany("DELETE FROM queue WHERE id=?", ((eid,) for eid in event_ids))
         self._refresh_flight()
+        _hook_waits._prune_history(self.db)
         self.defer(0, 0)
