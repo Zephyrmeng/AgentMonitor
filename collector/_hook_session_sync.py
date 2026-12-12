@@ -1,4 +1,6 @@
 """Project accepted hook envelopes inside the same SQLite transaction as the FIFO."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -91,12 +93,25 @@ def waiting_state(db, run, turn):
     return None
 
 
+_PROJECTION_OBSERVER: ContextVar = ContextVar("hook_session_projection_observer", default=None)
+
+
+@contextmanager
+def observe_session_projections(callback):
+    token = _PROJECTION_OBSERVER.set(callback)
+    try:
+        yield
+    finally:
+        _PROJECTION_OBSERVER.reset(token)
+
+
 @dataclass(frozen=True)
 class SessionSync:
     """Only local metadata can come from the sandbox. Work state comes from envelopes."""
 
     raw_sid: str | None = None
     deferred: bool = False
+    on_apply: object = None
 
     def apply(self, db, event, *, wait_changed=False):
         p, kind = event["payload"], event["event_type"]
@@ -169,3 +184,10 @@ class SessionSync:
             raw_sid = self.raw_sid
         store_hook_session(db, (run, identity, turn, int(closed), active_at, state, raw_sid),
                            current[1] if current else None)
+        advanced_turn_order = bool(advance_run or not current)
+        info = (db, run, identity, turn, bool(closed), bool(switched), advanced_turn_order)
+        if callable(self.on_apply):
+            self.on_apply(*info)
+        observer = _PROJECTION_OBSERVER.get()
+        if callable(observer):
+            observer(*info)

@@ -441,7 +441,8 @@ class ApprovalGate:
             else:
                 entry = self._entries.get(cmd["action_id"])
                 if entry is not None and entry.state == "pending" and self._is_blocked_locked(entry):
-                    _, extra = self._handback_locked([(cmd["action_id"], entry)], "agent_opted_out")
+                    hb, extra = self._handback_locked([(cmd["action_id"], entry)], "agent_opted_out")
+                    expired.extend(hb)
                     waiters.extend(extra)
                     entry = None
                 failure = check_command_target(entry, cmd, self._resolved_actions)
@@ -462,10 +463,11 @@ class ApprovalGate:
                     entry.waiters.clear()
         if failure is not None:
             code, error_code, message, status, reason = failure
-            final_cmd = self._finalize(cmd, audit_id, phone_id, status=status, delivered="none", reason=reason)
-            wake_waiters(waiters)
-            if waiters or expired:
-                self._notify()
+            try:
+                final_cmd = self._finalize(cmd, audit_id, phone_id, status=status, delivered="none", reason=reason)
+            finally:
+                wake_waiters(waiters)
+                if waiters or expired: self._notify()
             raise ControlGateError(code, error_code, message, command=final_cmd)
         if dispatch_hook is not None:
             try:

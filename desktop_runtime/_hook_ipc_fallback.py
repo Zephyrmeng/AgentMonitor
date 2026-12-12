@@ -331,6 +331,14 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                 supplied_resolutions = set()
                 acknowledged = 0
                 rejected_runs = set(opted_out_runs)
+                advanced_turns: dict[str, str] = {}
+
+                def _on_projected(_db, p_run, _ident, p_turn, p_closed, _sw, p_advanced):
+                    if p_closed:
+                        advanced_turns.pop(p_run, None)
+                    elif p_advanced and isinstance(p_run, str) and isinstance(p_turn, str) and p_turn:
+                        advanced_turns[p_run] = p_turn
+
                 for ev, skipped in _terminal_batch(events):
                     payload = ev["payload"]
                     run, turn = payload.get("run_id"), payload.get("turn_id")
@@ -361,7 +369,9 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                             hint = validated_hints.get(eid) or WaitContext(
                                 (request,) if request else (), None, explicit_request=bool(request),
                             )
-                        session = SessionSync(raw_sids.get(run), (run, turn, ev["observed_at"]) in deferred)
+                        session = SessionSync(
+                            raw_sids.get(run), (run, turn, ev["observed_at"]) in deferred, _on_projected,
+                        )
                         if kind in TERMINALS:
                             if terminal_rejected(queue.db, kind, run, turn):
                                 conflicted_ids.add(eid)
@@ -386,15 +396,10 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                     if run not in rejected_runs and (not events or run in projected_runs):
                         queue.db.execute("UPDATE hook_sessions SET raw_session_id=? "
                                          "WHERE run=? AND raw_session_id IS NULL", (sid, run))
-                accepted_turns = {
-                    r: t for ev in accepted if ev["event_id"] not in conflicted_ids
-                    and isinstance(r := ev["payload"].get("run_id"), str)
-                    and isinstance(t := ev["payload"].get("turn_id"), str) and t
-                }
                 if events:
-                    allowed_lease_runs = set(accepted_turns)
-                    expected_turns = accepted_turns
-                    replace_runs = set(accepted_turns)
+                    allowed_lease_runs = set(advanced_turns)
+                    expected_turns = advanced_turns
+                    replace_runs = set(advanced_turns)
                 else:
                     allowed_lease_runs, expected_turns, replace_runs = set(), {}, set()
                     for run, (s_turn, s_at) in session_meta.items():

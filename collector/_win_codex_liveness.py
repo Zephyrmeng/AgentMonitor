@@ -10,6 +10,8 @@ import re
 import sqlite3
 import time
 
+from collector._hook_session_sync import observe_session_projections
+
 CODEX_HOST_EXE_RE = re.compile(r"^codex(?:-[a-z0-9_]+)*\.exe$", re.IGNORECASE)
 CODEX_HOOK_SOURCES = frozenset({"codex", "codex_cli", "codex_desktop"})
 CODEX_CANONICAL_SOURCES = frozenset({"codex_cli", "codex_desktop"})
@@ -125,7 +127,7 @@ def observe_record_with_lease(
     observe_fn, record: dict, source: str, redactor, queue, *,
     lease: tuple[int, str] | None = None,
 ):
-    """Run observe_fn and persist/clean companion host-process leases for Windows Codex hooks."""
+    """Run observe_fn and persist/clean this invocation's own Codex host lease inside the same SQLite write tx."""
     src = source.strip().lower() if isinstance(source, str) else ""
     if src not in CODEX_HOOK_SOURCES or getattr(queue, "db", None) is None:
         return observe_fn(record, source, redactor, queue)
@@ -133,46 +135,35 @@ def observe_record_with_lease(
     effective_lease = lease if lease is not None else capture_codex_host_lease(src)
     if effective_lease is not None and not is_valid_host_lease(*effective_lease):
         effective_lease = None
+    target_db = queue.db
 
-    before_open = {
-        run_id: (turn, active_at, state)
-        for run_id, turn, active_at, state in queue.db.execute(
-            "SELECT run, turn, last_active_at, state FROM hook_sessions WHERE closed=0"
-        ).fetchall()
-    }
-    result = observe_fn(record, source, redactor, queue)
-    after_rows = queue.db.execute(
-        "SELECT run, identity, turn, last_active_at, state FROM hook_sessions WHERE closed=0"
-    ).fetchall()
-    touched_turns: list[tuple[str, str]] = []
-    advanced_without_lease: list[str] = []
-    for run_id, raw_ident, turn, active_at, state in after_rows:
-        prev = before_open.get(run_id)
-        if prev == (turn, active_at, state):
-            continue
+    def _sync_in_tx(db, run_id, raw_ident, turn, closed, _switched, advanced_turn_order):
+        if db is not target_db or not isinstance(run_id, str) or not run_id:
+            return
         try:
             ident = json.loads(raw_ident)
-        except ValueError:
-            continue
-        if isinstance(ident, dict) and ident.get("source") in CODEX_CANONICAL_SOURCES:
-            if isinstance(turn, str) and turn:
-                touched_turns.append((run_id, turn))
-            if effective_lease is None and prev is not None and prev[0] != turn:
-                advanced_without_lease.append(run_id)
-
-    has_table = has_lease_table(queue.db)
-    if (effective_lease is not None and touched_turns) or has_table:
-        with queue.transaction():
-            if effective_lease is not None and touched_turns:
-                ensure_lease_table(queue.db)
-                queue.db.executemany(
+        except (TypeError, ValueError):
+            return
+        if not isinstance(ident, dict) or ident.get("source") not in CODEX_CANONICAL_SOURCES:
+            return
+        if closed:
+            if has_lease_table(db):
+                db.execute("DELETE FROM hook_host_leases WHERE run = ?", (run_id,))
+            return
+        if not isinstance(turn, str) or not turn:
+            return
+        if effective_lease is not None:
+            if advanced_turn_order:
+                ensure_lease_table(db)
+                db.execute(
                     "INSERT OR REPLACE INTO hook_host_leases(run, turn, host_pid, host_start_key) VALUES (?, ?, ?, ?)",
-                    [(rid, t, effective_lease[0], effective_lease[1]) for rid, t in touched_turns],
+                    (run_id, turn, effective_lease[0], effective_lease[1]),
                 )
-            elif has_table and advanced_without_lease:
-                queue.db.executemany("DELETE FROM hook_host_leases WHERE run = ?", [(rid,) for rid in advanced_without_lease])
-            cleanup_closed_host_leases(queue.db)
-    return result
+        elif has_lease_table(db):
+            db.execute("DELETE FROM hook_host_leases WHERE run = ? AND (turn = '' OR turn != ?)", (run_id, turn))
+
+    with observe_session_projections(_sync_in_tx):
+        return observe_fn(record, source, redactor, queue)
 
 
 def build_ipc_host_leases(
