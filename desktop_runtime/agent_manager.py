@@ -34,7 +34,7 @@ from ._route_config import mirror_private_backup
 
 class AgentManager:
     def __init__(self, data_dir, helper_executable, state_file, *, home_dir=None, env=None,
-                 platform=None, last_signal=None, control_enabled_provider=None):
+                 platform=None, last_signal=None, control_enabled_provider=None, on_agent_disabled=None):
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.manifest = self.data_dir / "managed-hooks.json"
@@ -49,6 +49,7 @@ class AgentManager:
         self.state_file = Path(state_file).resolve()
         self.last_signal = last_signal if last_signal is not None else self._last_signal
         self._control_enabled_provider = control_enabled_provider
+        self._on_agent_disabled = on_agent_disabled
         self.paths = {
             "claude": config_dir(self.home, self.env.get("CLAUDE_CONFIG_DIR"), ".claude", self.env) / "settings.json",
             "codex": config_dir(self.home, self.env.get("CODEX_HOME"), ".codex", self.env) / "hooks.json",
@@ -479,5 +480,10 @@ class AgentManager:
     def enable(self, agent_id): return self._apply(self._agent_id(agent_id), "enable")
     def check(self, agent_id): return self._apply(self._agent_id(agent_id), "check")
     def repair(self, agent_id): return self._apply(self._agent_id(agent_id), "repair")
-    def disable(self, agent_id): return self._apply(self._agent_id(agent_id), "disable")
+    def disable(self, agent_id):
+        agent = self._agent_id(agent_id)
+        res = self._apply(agent, "disable")
+        if self._on_agent_disabled is not None and (res.get("opted_out") is True or res.get("status") in ("not_enabled", "not_installed")):
+            self._on_agent_disabled(agent)
+        return res
     def cleanup_all(self): return {agent: self.disable(agent) for agent in NAMES}

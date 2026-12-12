@@ -299,13 +299,14 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     data_dir = getattr(core, "data_dir", None) or controller.state_path.parent
     raw_sids = {}
     deferred = set()
-    active_session_runs: set[str] = set()
+    session_meta: dict[str, tuple[str, str | None]] = {}
     opted_out_runs: set[str] = set()
-    for run, ident_json, turn, _, at, state, sid in validated_sessions:
+    for run, ident_json, turn, closed_flag, at, state, sid in validated_sessions:
         if is_source_opted_out(data_dir, json.loads(ident_json).get("source")):
             opted_out_runs.add(run)
             continue
-        active_session_runs.add(run)
+        if not closed_flag:
+            session_meta[run] = (turn, at)
         if sid:
             raw_sids.setdefault(run, sid)
         if state == "deferred":
@@ -385,10 +386,28 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                     if run not in rejected_runs and (not events or run in projected_runs):
                         queue.db.execute("UPDATE hook_sessions SET raw_session_id=? "
                                          "WHERE run=? AND raw_session_id IS NULL", (sid, run))
-                allowed_lease_runs = {r for r in projected_runs if isinstance(r, str)} | active_session_runs
+                accepted_turns = {
+                    r: t for ev in accepted if ev["event_id"] not in conflicted_ids
+                    and isinstance(r := ev["payload"].get("run_id"), str)
+                    and isinstance(t := ev["payload"].get("turn_id"), str) and t
+                }
+                if events:
+                    allowed_lease_runs = set(accepted_turns)
+                    expected_turns = accepted_turns
+                    replace_runs = set(accepted_turns)
+                else:
+                    allowed_lease_runs, expected_turns, replace_runs = set(), {}, set()
+                    for run, (s_turn, s_at) in session_meta.items():
+                        row = queue.db.execute(
+                            "SELECT turn, last_active_at FROM hook_sessions WHERE run=? AND closed=0", (run,)
+                        ).fetchone()
+                        if row and row[0] == s_turn and (not row[1] or (s_at is not None and s_at >= row[1])):
+                            allowed_lease_runs.add(run)
+                            expected_turns[run] = s_turn
                 effective_leases = {} if is_source_opted_out(data_dir, "codex") else validated_leases
                 apply_ipc_host_leases_in_tx(
-                    queue.db, effective_leases, rejected_runs=rejected_runs, allowed_runs=allowed_lease_runs,
+                    queue.db, effective_leases, rejected_runs=rejected_runs,
+                    allowed_runs=allowed_lease_runs, expected_turns=expected_turns, replace_runs=replace_runs,
                 )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")

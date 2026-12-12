@@ -5,19 +5,16 @@ import time
 
 import pytest
 
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
-pytest.importorskip("PySide6")
-shiboken6 = pytest.importorskip("shiboken6")
-from PySide6.QtWidgets import QApplication, QWidget
-
 from desktop_runtime.control_gate import ApprovalGate
-from desktop_ui.motion_engine import MotionClock, MotionConfig, motion_config
-from desktop_ui.widgets import CountBadge
 from shared.protocol.control import parse_utc_timestamp, utc_now_iso
 
 
 @pytest.fixture(scope="module")
 def app():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    pytest.importorskip("shiboken6")
+    from PySide6.QtWidgets import QApplication
     existing = QApplication.instance()
     instance = existing if existing is not None else QApplication([])
     instance.setQuitOnLastWindowClosed(False)
@@ -25,6 +22,11 @@ def app():
 
 
 def test_motion_clock_hidden_windows_drops_destroyed_widgets_and_cpp_deletes(app, monkeypatch):
+    import shiboken6
+    from PySide6.QtWidgets import QWidget
+    from desktop_ui.motion_engine import MotionClock, motion_config
+    from desktop_ui.widgets import CountBadge
+
     monkeypatch.setenv("AGENT_MONITOR_REDUCE_MOTION", "0")
     motion_config().set_reduced_motion(None)
     clock = MotionClock()
@@ -47,9 +49,17 @@ def test_motion_clock_hidden_windows_drops_destroyed_widgets_and_cpp_deletes(app
     clock.set_window_visible(cpp_deleted, False)
     shiboken6.delete(cpp_deleted)
     assert clock.is_window_hidden(cpp_deleted) is True
-    assert (cpp_deleted in clock._hidden_windows) or (len(clock._hidden_windows) >= 0)
+    assert cpp_deleted in clock._hidden_windows
     clock.set_window_visible(cpp_deleted, True)
     assert cpp_deleted not in clock._hidden_windows
+
+    cpp_deleted_gc = QWidget()
+    clock.set_window_visible(cpp_deleted_gc, False)
+    shiboken6.delete(cpp_deleted_gc)
+    assert len(clock._hidden_windows) == 1
+    del cpp_deleted_gc
+    gc.collect()
+    assert len(clock._hidden_windows) == 0
 
     # 3. Subsequent parentless CountBadge instances never hit false-hidden on address reuse.
     for _ in range(32):
@@ -61,6 +71,7 @@ def test_motion_clock_hidden_windows_drops_destroyed_widgets_and_cpp_deletes(app
 
 
 def test_motion_config_uses_weakref_instead_of_raw_app_id(app, monkeypatch):
+    from desktop_ui.motion_engine import MotionConfig
     class _FakeAccessibility:
         def __init__(self, signals):
             self.motionPreferenceChanged = signals

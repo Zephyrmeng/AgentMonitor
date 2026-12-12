@@ -20,7 +20,7 @@ from ._agent_hooks import json_bytes
 from ._core_autostart import DesktopAutostart
 from ._core_ipc import IPCError, create_ipc_app
 from ._core_control_ops import (
-    core_control_audit, core_control_state, core_observe_local_resolution,
+    core_agent_action, core_control_audit, core_control_state, core_observe_local_resolution,
     core_revoke_phone, core_set_device_scope, core_toggle_control, init_core_control)
 from ._core_remote import build_remote_profile_qr, delete_remote_profile, serialize_profiles, upsert_remote_profile
 from ._core_status import inspect_activity
@@ -161,7 +161,8 @@ class DesktopCore:
         self.agents = AgentManager(self.data_dir, self.helper, self.controller.state_path,
                                    home_dir=self.home, env=self.env,
                                    last_signal=lambda agent: self._signals.get(agent, (None, False)),
-                                   control_enabled_provider=self.control_gate.is_enabled)
+                                   control_enabled_provider=self.control_gate.is_enabled,
+                                   on_agent_disabled=lambda aid: self.control_gate.handback_agent(aid, reason="agent_opted_out"))
 
     def _bind_board(self, mirror):
         self._board_mirror = mirror
@@ -293,9 +294,7 @@ class DesktopCore:
         self._activity()
         return self.agents.detect_all()
 
-    def agent_action(self, agent_id, action):
-        self._activity()
-        return getattr(self.agents, action)(agent_id)
+    def agent_action(self, agent_id, action): return core_agent_action(self, agent_id, action)
 
     def enable_all_agents(self): return core_enable_all_agents(self)
     def dismiss_failed_runs(self, run_ids=None): return dismiss_board_failed_runs(self, run_ids=run_ids)

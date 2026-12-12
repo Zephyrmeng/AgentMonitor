@@ -11,10 +11,9 @@ from shared.protocol.control import (
     CONTROL_SCOPES, allowed_kinds_for_action, parse_utc_timestamp, scope_allows_kind,
     utc_now_iso, validate_control_command, validate_pending_action, validate_scope)
 from ._control_gate_helpers import (
-    PendingEntry, action_fingerprint, admission_result, device_pending_actions,
-    redact_action_display, remember_limited, remember_set_limited, target_matches,
-    unclaimed_phone_targets, valid_duration, wake_waiters,
-)
+    PendingEntry, action_fingerprint, admission_result, agent_opt_out_targets, check_command_target,
+    device_pending_actions, redact_action_display, remember_limited, remember_set_limited,
+    renew_entry_locked, select_local_resolution_targets, unclaimed_phone_targets, valid_duration, wake_waiters)
 from .control_audit import AuditUnavailableError, ControlAuditLog
 from .control_dispatch import ControlCommandStore
 
@@ -37,9 +36,11 @@ class ApprovalGate:
     def __init__(self, data_dir: Path | str, *, audit_log: ControlAuditLog | None = None,
                  command_store: ControlCommandStore | None = None, enabled: bool = False,
                  clock=time.time, monotonic=time.monotonic,
-                 resume_wait_seconds: float = RESUME_WAIT_SECONDS) -> None:
+                 resume_wait_seconds: float = RESUME_WAIT_SECONDS,
+                 source_blocked: Callable[[str], bool] | None = None) -> None:
         self.data_dir = Path(data_dir)
         self._clock, self._monotonic = clock, monotonic
+        self._source_blocked = source_blocked
         self._resume_wait_seconds = max(0.0, float(resume_wait_seconds))
         self._enabled = bool(enabled)
         self.control_epoch = 1
@@ -72,6 +73,8 @@ class ApprovalGate:
         return unsubscribe
     def _remember_expired_locked(self, action_id: str) -> None:
         remember_set_limited(_MEMORY_LIMIT, self._expired_actions, action_id)
+    def _is_blocked_locked(self, entry: PendingEntry) -> bool:
+        return bool(self._source_blocked is not None and self._source_blocked(entry.action.get("source", "")))
     def _cleanup_expired_locked(self, now: float):
         waiters, expired = [], []
         for action_id, entry in list(self._entries.items()):
@@ -184,13 +187,13 @@ class ApprovalGate:
             self._notify()
     def revoke_phone(self, phone_id: str, *, reason: str = "device_revoked") -> list[str]:
         with self._lock:
-            had_ctrl = any(self._clients.pop(cid)[1] in _CONTROLLABLE
-                           for cid, (pid, _) in list(self._clients.items()) if pid == str(phone_id))
+            popped = [self._clients.pop(cid)[1] for cid, (pid, _) in list(self._clients.items()) if pid == str(phone_id)]
+            had_ctrl = any(scope in _CONTROLLABLE for scope in popped)
             removed, waiters = self._handback_locked(unclaimed_phone_targets(self._decided_actions, phone_id), reason)
             if had_ctrl:
                 self._maybe_start_grace_locked()
         wake_waiters(waiters)
-        if had_ctrl or removed:
+        if popped or removed:
             self._notify()
         return removed
     def has_online_controllable_client(self) -> bool: return self.online_controllable_count() > 0
@@ -204,6 +207,8 @@ class ApprovalGate:
             if not self._enabled:
                 return {"admitted": False, "decision": "handback", "reason": "control_disabled"}
         validated = validate_pending_action(action)
+        if self._source_blocked is not None and self._source_blocked(validated.get("source", "")):
+            return {"admitted": False, "decision": "handback", "reason": "agent_opted_out"}
         fingerprint = action_fingerprint(validated)
         redact_action_display(validated)
         self._sweep()
@@ -240,21 +245,11 @@ class ApprovalGate:
             raise ValueError("Invalid renew ttl")
         self._sweep()
         with self._lock:
-            entry = self._entries.get(action_id)
-            if entry is None:
-                decided = self._decided_actions.get(action_id)
-                if (self._enabled and decided is not None and decided.state == "decided" and decided.epoch == self.control_epoch
-                        and decided.accepts_binding(control_epoch, admission_id)):
-                    return {"renewed": True, "decided": True, "action_id": action_id}
-            if entry is None or not entry.accepts_binding(control_epoch, admission_id):
-                return {"renewed": False, "action_id": action_id}
-            now = self._monotonic()
-            if now >= entry.expires_mono:
-                return {"renewed": False, "action_id": action_id}
-            entry.expires_mono = max(entry.expires_mono, now + float(ttl_seconds))
-            entry.action["expires_at"] = utc_now_iso(self._clock() + (entry.expires_mono - now))
-            result = {"renewed": True, "action_id": action_id, "expires_at": entry.action["expires_at"]}
-        self._notify()
+            result, waiters, changed = renew_entry_locked(self, action_id, ttl_seconds, control_epoch, admission_id)
+        if waiters:
+            wake_waiters(waiters)
+        if changed:
+            self._notify()
         return result
     async def wait_for_decision(self, action_id: str, timeout_seconds: float = 60.0,
                                 *, control_epoch: int | None = None, admission_id: str | None = None) -> dict:
@@ -263,6 +258,7 @@ class ApprovalGate:
         loop, event = asyncio.get_running_loop(), asyncio.Event()
         waiter, deadline = (loop, event), self._monotonic() + float(timeout_seconds)
         self._sweep()
+        blocked_waiters = []
         with self._lock:
             epoch = self.control_epoch if control_epoch is None else control_epoch
             disabled = {"outcome": "handback", "action_id": action_id, "reason": "control_disabled"}
@@ -275,13 +271,24 @@ class ApprovalGate:
                 return {"outcome": "handback", "action_id": action_id, "reason": reason}
             if not entry.accepts_binding(control_epoch, admission_id):
                 return {"outcome": "handback", "action_id": action_id, "reason": "action_id_conflict"}
-            entry.waiters.append(waiter)
-        expired = False
+            if entry.state in ("pending", "decided") and self._is_blocked_locked(entry):
+                _, blocked_waiters = self._handback_locked([(action_id, entry)], "agent_opted_out")
+            else:
+                entry.waiters.append(waiter)
+        if blocked_waiters or entry.state == "handback" and entry.handback_reason == "agent_opted_out":
+            wake_waiters(blocked_waiters)
+            self._notify()
+            return {"outcome": "handback", "action_id": action_id, "reason": "agent_opted_out"}
+        expired, opted_out = False, False
         try:
             while True:
                 with self._lock:
                     if not self._enabled or entry.epoch != self.control_epoch:
                         return disabled
+                    if entry.state in ("pending", "decided") and self._is_blocked_locked(entry):
+                        _, blocked_waiters = self._handback_locked([(action_id, entry)], "agent_opted_out")
+                        opted_out = True
+                        break
                     if entry.state == "decided" and self._decided_actions.get(action_id) is entry:
                         now = self._monotonic()
                         if now >= entry.expires_mono:
@@ -313,6 +320,10 @@ class ApprovalGate:
         finally:
             with self._lock, suppress(ValueError):
                 entry.waiters.remove(waiter)
+        if opted_out:
+            wake_waiters(blocked_waiters)
+            self._notify()
+            return {"outcome": "handback", "action_id": action_id, "reason": "agent_opted_out"}
         if expired:
             self._notify()
         return {"outcome": "handback", "action_id": action_id, "reason": "expired"}
@@ -339,25 +350,23 @@ class ApprovalGate:
                         terminal: bool = False, request_is_alias: bool = False) -> list[str]:
         if action_id is None and request_id is None and (not terminal or run_id is None):
             return []
-        try:
-            settled_dt = parse_utc_timestamp(settled_at) if settled_at is not None else None
-        except ValueError:
-            if admission_id is None and (request_id is None or action_id is not None):
-                return []
-            settled_dt = None
         self._sweep()
         with self._lock:
-            if control_epoch is not None and self.control_epoch != control_epoch:
-                return []
-            targets = [
-                (aid, entry) for aid, entry in (self._entries | self._decided_actions).items()
-                if (not (from_hook or admission_id is not None) or entry.accepts_binding(control_epoch, admission_id))
-                and target_matches(entry, action_id=action_id, run_id=run_id, request_id=request_id,
-                                   terminal=terminal, settled_at=settled_dt, request_is_alias=request_is_alias)
-            ]
-            if (run_id is None or (settled_at is not None and settled_dt is None)) and len(targets) > 1:
-                return []
+            targets = select_local_resolution_targets(
+                self._entries, self._decided_actions, current_epoch=self.control_epoch,
+                action_id=action_id, run_id=run_id, request_id=request_id, control_epoch=control_epoch,
+                admission_id=admission_id, from_hook=from_hook, settled_at=settled_at,
+                terminal=terminal, request_is_alias=request_is_alias)
             removed, waiters = self._handback_locked(targets, reason)
+        wake_waiters(waiters)
+        if removed:
+            self._notify()
+        return removed
+    def handback_agent(self, agent_id: str, *, reason: str = "agent_opted_out") -> list[str]:
+        self._sweep()
+        with self._lock:
+            removed, waiters = self._handback_locked(
+                agent_opt_out_targets(self._entries, self._decided_actions, agent_id), reason)
         wake_waiters(waiters)
         if removed:
             self._notify()
@@ -431,19 +440,12 @@ class ApprovalGate:
                 failure = (403, "CONTROL_DISABLED", "Remote control is disabled.", "rejected", "control_disabled")
             else:
                 entry = self._entries.get(cmd["action_id"])
-                if entry is None or entry.state != "pending":
-                    if cmd["action_id"] in self._resolved_actions:
-                        failure = (409, "ALREADY_RESOLVED", "Action is already resolved.",
-                                   "already_resolved", self._resolved_actions[cmd["action_id"]])
-                    else:
-                        failure = (410, "EXPIRED", "Action has expired or is unavailable.", "expired", "expired")
-                elif entry.action["created_at"] != cmd["expected_created_at"]:
-                    failure = (409, "STALE_ACTION_PIN", "Action created_at does not match expected_created_at.",
-                               "rejected", "expected_created_at_mismatch")
-                elif cmd["kind"] not in entry.action["allowed_kinds"]:
-                    failure = (400, "UNSUPPORTED_KIND", "Command kind is not allowed for this action.",
-                               "rejected", "kind_not_allowed_for_action")
-                else:
+                if entry is not None and entry.state == "pending" and self._is_blocked_locked(entry):
+                    _, extra = self._handback_locked([(cmd["action_id"], entry)], "agent_opted_out")
+                    waiters.extend(extra)
+                    entry = None
+                failure = check_command_target(entry, cmd, self._resolved_actions)
+                if failure is None:
                     decision = {"action_id": cmd["action_id"], "command_id": cmd["command_id"],
                                 "kind": cmd["kind"], "answer_text": cmd.get("answer_text"),
                                 "reason": cmd.get("reason"), "phone_id": phone_id, "audit_id": audit_id}

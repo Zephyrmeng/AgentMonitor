@@ -342,7 +342,8 @@ class Outbox:
     def open_codex_sessions(self):
         return self.open_hook_sessions(sources=("codex_cli", "codex_desktop"))
 
-    def reconcile_hook_session(self, run_id, kind="run.cancelled", *, cutoff_epoch=None, allowed_sources=None):
+    def reconcile_hook_session(self, run_id, kind="run.cancelled", *, cutoff_epoch=None, allowed_sources=None,
+                               expected_turn=None):
         """Emit run.cancelled / turn.ended / run.idle if the session remains open and stale."""
         if kind not in _RECONCILE_EVENTS:
             raise ValueError("Unsupported reconciliation event")
@@ -355,6 +356,8 @@ class Outbox:
             if not row or row[2] or row[4] in _TERMINAL_STATES:
                 return None
             raw_identity, turn, _, last_active_at, state, _ = row
+            if expected_turn is not None and turn != expected_turn:
+                return None
             if kind == "run.idle" and (state or "running") != "running":
                 return None
             if cutoff_epoch is not None:
@@ -370,9 +373,10 @@ class Outbox:
             event = self._make_envelope(kind, dict(frozen, turn_id=turn, request_id=None, activity=None))
             return _hook_waits.persist_hook_events(self, event, None, state)
 
-    def cancel_stale_session(self, run_id, *, cutoff_epoch=None):
+    def cancel_stale_session(self, run_id, *, cutoff_epoch=None, expected_turn=None):
         return self.reconcile_hook_session(
-            run_id, "run.cancelled", cutoff_epoch=cutoff_epoch, allowed_sources=("codex_cli", "codex_desktop"),
+            run_id, "run.cancelled", cutoff_epoch=cutoff_epoch,
+            allowed_sources=("codex_cli", "codex_desktop"), expected_turn=expected_turn,
         )
 
     def _decode_rows(self, rows):

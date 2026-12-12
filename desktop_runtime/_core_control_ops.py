@@ -7,6 +7,7 @@ from collector.hook_cli import INVALID_HOOK_TIME, RECEIPT_TIME_PRODUCER, hook_ob
 from collector.redactor import alias
 from shared.protocol.control import validate_scope
 
+from ._agent_opt_out import is_source_opted_out
 from ._core_ipc import IPCError
 from ._route_config import write_route_config
 from .control_audit import AuditUnavailableError
@@ -57,8 +58,23 @@ def _dedupe(values: list[str]) -> list[str]:
 
 def init_core_control(core):
     """Attach a disabled-by-default approval gate before the LAN app is built."""
-    core.control_gate = ApprovalGate(core.data_dir, enabled=False)
+    core.control_gate = ApprovalGate(
+        core.data_dir, enabled=False,
+        source_blocked=lambda src: is_source_opted_out(core.data_dir, src),
+    )
     return core.control_gate
+
+
+def core_agent_action(core, agent_id, action):
+    core._activity()
+    res = getattr(core.agents, action)(agent_id)
+    if (
+        action == "disable"
+        and getattr(core, "control_gate", None) is not None
+        and (res.get("opted_out") is True or is_source_opted_out(core.data_dir, agent_id))
+    ):
+        core.control_gate.handback_agent(agent_id, reason="agent_opted_out")
+    return res
 
 
 def sync_route_control_state(core):

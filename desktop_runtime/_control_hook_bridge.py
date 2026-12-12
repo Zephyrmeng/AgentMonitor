@@ -251,6 +251,9 @@ def run_permission_hook_bridge(record: dict, source: str, *, state_path: Path | 
             renew_interval = max(0.05, float(renew_interval_seconds))
             deadline, last_renew = mono() + max_wait, mono()
             while True:
+                if is_source_opted_out(runtime_path.parent, source):
+                    notify_resolve("agent_opted_out")
+                    return {}
                 if ppid() != orig_ppid:
                     notify_resolve("parent_exited")
                     return {}

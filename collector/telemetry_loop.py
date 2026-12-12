@@ -392,6 +392,7 @@ class TelemetryLoop:
                 open_sessions = outbox.open_codex_sessions()
                 if open_sessions:
                     live_paths = self.liveness_probe() if self.liveness_probe is not None else None
+                    lease_turns: dict[str, str] = {}
                     # Fail-safe invariant: None means lsof failed/timed out/errored — never cancel anything.
                     if live_paths is not None:
                         stale_runs = find_stale_codex_sessions(
@@ -402,7 +403,8 @@ class TelemetryLoop:
                             grace_seconds=self.stale_grace_seconds,
                         )
                     elif use_win_leases and getattr(outbox, "db", None) is not None:
-                        leases = load_host_leases(outbox.db, open_sessions.keys())
+                        leases = load_host_leases(outbox.db, open_sessions.keys(), include_turn=True)
+                        lease_turns = {rid: item[2] for rid, item in leases.items() if len(item) == 3}
                         stale_runs = find_stale_windows_codex_sessions(
                             open_sessions,
                             leases,
@@ -413,7 +415,10 @@ class TelemetryLoop:
                     else:
                         stale_runs = []
                     for run_id in stale_runs:
-                        event = outbox.cancel_stale_session(run_id, cutoff_epoch=cutoff)
+                        kw = {"cutoff_epoch": cutoff}
+                        if run_id in lease_turns:
+                            kw["expected_turn"] = lease_turns[run_id]
+                        event = outbox.cancel_stale_session(run_id, **kw)
                         if event is not None:
                             emitted.append(event)
                     if stale_runs and getattr(outbox, "db", None) is not None:
