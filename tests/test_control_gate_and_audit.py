@@ -19,7 +19,7 @@ from desktop_runtime.control_audit import AuditUnavailableError, ControlAuditLog
 from desktop_runtime.control_dispatch import ControlCommandStore
 from desktop_runtime.control_gate import ApprovalGate, ControlGateError
 from desktop_runtime.pairing_store import PairingStore
-from shared.protocol.control import utc_now_iso
+from shared.protocol.control import parse_utc_timestamp, utc_now_iso
 
 SECRETS = (
     "Bearer topsecret999",
@@ -430,7 +430,7 @@ def test_pending_identity_and_one_time_delivery(tmp_path):
         await asyncio.sleep(0)
         assert gate.renew_action("act-1")["renewed"]
         assert gate.admit_and_register(dict(action))["admitted"]
-        for change in ({"summary": SECRETS[1]}, {"created_at": utc_now_iso()}):
+        for change in ({"summary": SECRETS[1]}, {"created_at": utc_now_iso(parse_utc_timestamp(action["created_at"]).timestamp() + 0.001)}):
             assert gate.admit_and_register({**action, **change}) == {
                 "admitted": False, "decision": "handback", "reason": "action_id_conflict"}
         gate.submit_command({"kind": "approve", "command_id": "cmd-1", "action_id": "act-1",

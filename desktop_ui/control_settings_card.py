@@ -15,7 +15,7 @@ PILL_OFF = "○ 已关闭 · 仅只读"
 PILL_ON = "● 已开启"
 DESCRIPTION = (
     "默认关闭，手机保持严格只读。仅支持局域网（LAN）与 Tailscale 直连；远程中继始终只读。"
-    "开启后覆盖 DSH / CodeBuddy CLI / Claude Code / Codex 的批准、拒绝、回复与中止操作；"
+    "开启后支持 DeepSeek Harness 的批准、拒绝与提问回复，以及 CodeBuddy CLI / Claude Code 的工具权限批准与拒绝；"
     "关闭后会立即向全部挂起请求交还本地处理。"
 )
 

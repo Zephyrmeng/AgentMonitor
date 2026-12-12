@@ -1,8 +1,6 @@
 """Physics-based Animate UI spring engine, tokens, tempo, reduced motion, and deterministic clock."""
 from dataclasses import dataclass
-import math
-import os
-import time
+import math, os, time, weakref
 from typing import Callable
 
 from PySide6.QtCore import QEasingCurve, QObject, QPointF, Qt, QTimer, Signal
@@ -144,12 +142,12 @@ class MotionConfig(QObject):
         super().__init__()
         self._tempo_override: float | None = None
         self._reduced_override: bool | None = None
-        self._bound_app_id: int | None = None
+        self._bound_app_ref: weakref.ref[QApplication] | None = None
 
     def ensure_bound(self) -> None:
         app = QApplication.instance()
-        if app is not None and id(app) != self._bound_app_id:
-            self._bound_app_id = id(app)
+        if app is not None and (self._bound_app_ref is None or self._bound_app_ref() is not app):
+            self._bound_app_ref = weakref.ref(app)
             try:
                 app.styleHints().accessibility().motionPreferenceChanged.connect(self.changed.emit)
             except (AttributeError, RuntimeError):
@@ -212,7 +210,8 @@ class MotionClock(QObject):
 
     def __init__(self):
         super().__init__()
-        self._channels, self._paused_loops, self._hidden_windows = set(), set(), set()
+        self._channels, self._paused_loops = set(), set()
+        self._hidden_windows: weakref.WeakSet[QWidget] = weakref.WeakSet()
         self._manual_mode, self._last_ts = False, None
         self._timer = QTimer(self)
         self._timer.setInterval(16)
@@ -226,18 +225,17 @@ class MotionClock(QObject):
 
     def is_window_hidden(self, owner: QWidget | None) -> bool:
         alive, win = _owner_window(owner)
-        return (not alive) or bool(win is not None and (id(win) in self._hidden_windows or win.isMinimized()))
+        return (not alive) or bool(win is not None and (win in self._hidden_windows or win.isMinimized()))
 
     def set_window_visible(self, window: QWidget, visible: bool) -> None:
-        wid = id(window)
         if not visible:
-            self._hidden_windows.add(wid)
+            self._hidden_windows.add(window)
             for ch in list(self._channels):
                 alive, win = _owner_window(getattr(ch, "owner", None))
                 if not alive or win is window:
                     self._pause_or_snap(ch, alive)
         else:
-            self._hidden_windows.discard(wid)
+            self._hidden_windows.discard(window)
             for ch in list(self._paused_loops):
                 alive, win = _owner_window(getattr(ch, "owner", None))
                 if not alive or win is None or win is window:

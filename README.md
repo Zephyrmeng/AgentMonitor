@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor v1.3.4 — strictly read-only mobile companion for watching 9 local AI coding agents on macOS and Windows from your Android phone">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Agent Monitor v1.3.4 — default read-only mobile companion (with opt-in LAN Control v2) for watching 9 local AI coding agents on macOS and Windows from your Android phone">
 </p>
 
 # Agent Monitor
 
-Step away from your desk while long AI coding tasks run, and glance at your Android phone anytime to see whether your agents are actively working, waiting for your approval, finished, or stuck on an error — **no terminal setup required, and strictly read-only from end to end**.
+Step away from your desk while long AI coding tasks run, and glance at your Android phone anytime to see whether your agents are actively working, waiting for your approval, finished, or stuck on an error — **no terminal setup required, and strictly read-only by default** (with optional opt-in LAN Control v2).
 
 ## Why Agent Monitor
 
@@ -16,7 +16,7 @@ Step away from your desk while long AI coding tasks run, and glance at your Andr
 - **Urgency-sorted alerts & 2-tap multi-computer switching**: Projects sort automatically by urgency (waiting for approval / new failures → running → recently ended) with 5 quick filter chips and a 2-tap host switcher; tapping a failed item clears its unread alert badge while keeping the historical failure status honest.
 - **Super Island pills, 4 home-screen widgets & desktop menu-bar popover**: Follow live progress from Android Live Updates / Xiaomi HyperOS 4 Super Island capsules and **2×1, 4×1, 4×2, and 4×3** clean white home-screen widgets (with host short labels), plus a read-only desktop status board and menu-bar / system-tray quick popover with unread alert badges.
 - **9-agent quota overview & lowest-pool warnings**: Check remaining 5-hour / 7-day quota windows or today's usage across agents on both phone and desktop, automatically highlighting the lowest remaining sub-pool with optional low-quota mobile alerts and opt-in low-frequency online quota sync (off by default).
-- **Same-Wi-Fi QR pairing, strictly read-only by design**: Pair over home or office Wi-Fi by scanning one QR code (or connect to your own optional self-hosted relay over 4G/5G when away). Neither the phone nor the desktop app opens any remote execution channel, and your source files and full prompts stay on your computer.
+- **Same-Wi-Fi QR pairing, read-only by default**: Pair over home or office Wi-Fi by scanning one QR code (or connect to your own optional self-hosted relay over 4G/5G when away). Remote Relay and V1 observation stay strictly read-only; optional LAN Control v2 (for DSH / CodeBuddy CLI / Claude Code) is off by default and requires explicit desktop opt-in plus device authorization, and your source files and full prompts stay on your computer.
 
 ---
 
@@ -153,7 +153,7 @@ Before moving `AgentMonitor.app` to Trash on macOS or running the Windows uninst
   <img src="./assets/readme/architecture-en.svg" width="100%" alt="Agent Monitor v1.3.4 one-way read-only architecture diagram">
 </p>
 
-- **Strictly one-way observation**: Local hook helpers return an empty `{}` response on every event — they never approve commands, edit files, or interfere with your coding sessions, and both the desktop LAN service and optional remote relay reject remote control requests at the protocol boundary.
+- **Read-only by default, with opt-in LAN Control v2**: In the default read-only mode, local hook helpers return an empty `{}` response on every event and never interfere with your coding sessions. Both the optional remote relay and V1 `/api/v1/commands` reject control requests (`403 READ_ONLY_V1`). Optional **LAN Control v2** is disabled at every desktop startup and only handles authorized local LAN / Tailscale devices when explicitly enabled (`DSH` approve/deny/reply; `CodeBuddy CLI` / `Claude Code` tool approval/denial).
 - **No source code or raw prompts transmitted**: Only high-level run state (running, waiting for approval, completed, failed), short workspace/branch labels, tool categories, and quota percentages are sent to your phone, with automatic path and secret redaction.
 - **Encrypted pairing & instant revocation**: Direct Wi-Fi traffic is encrypted and pinned to your computer's device certificate using single-use 5-minute pairing QR codes; removing a phone in desktop **`手机与连接` (Devices)** disconnects it immediately.
 - **Minimal mobile permissions**: The Android app includes zero analytics or push SDKs, requests no broad local-network scanning permission, and asks for camera access only when you tap the built-in QR scanner (manual link paste works without camera access).

@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg"
      width="1200" height="400" viewBox="0 0 1200 400"
      role="img" aria-labelledby="title desc">
-  <title id="title">Agent Monitor — Strictly Read-Only Mobile Monitor for Local AI Coding Agents</title>
-  <desc id="desc">Project-native dark obsidian soft-glass hero for Agent Monitor featuring the 84% flat matte pulse icon, macOS and Windows desktop + Android 13–17 read-only mobile positioning, LAN-first zero-CLI highlights, and a live telemetry preview card.</desc>
+  <title id="title">Agent Monitor — Default Read-Only Mobile Monitor for Local AI Coding Agents</title>
+  <desc id="desc">Project-native dark obsidian soft-glass hero for Agent Monitor featuring the 84% flat matte pulse icon, macOS and Windows desktop + Android 13–17 default read-only (with opt-in LAN control) mobile positioning, LAN-first zero-CLI highlights, and a live telemetry preview card.</desc>
 
   <defs>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
@@ -48,7 +48,7 @@
     <g transform="translate(80 13)">
       <rect x="0" y="0" width="316" height="38" rx="19" fill="#132924" stroke="#28664C" stroke-width="1.2"/>
       <circle cx="20" cy="19" r="5" fill="#4BCE8B"/>
-      <text x="35" y="25" fill="#7BE8B3" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="600">v1.3.4 · STRICTLY READ-ONLY</text>
+      <text x="35" y="25" fill="#7BE8B3" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="600">v1.3.4 · READ-ONLY DEFAULT</text>
     </g>
 
     <!-- Project name -->
@@ -66,7 +66,7 @@
 
       <rect x="226" y="0" width="252" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
       <circle cx="246" cy="19" r="4.5" fill="#F6A641"/>
-      <text x="260" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Read-Only · No Control</text>
+      <text x="260" y="25" fill="#E3EBF9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Read-Only · Opt-In LAN</text>
 
       <rect x="0" y="50" width="308" height="38" rx="19" fill="#1A2132" stroke="#2F3E5D" stroke-width="1.2"/>
       <circle cx="20" cy="69" r="4.5" fill="#4BCE8B"/>
@@ -110,7 +110,7 @@
       <rect x="14" y="14" width="5" height="60" rx="2.5" fill="#F6A641"/>
       <text x="30" y="37" fill="#F4F7FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="600">Codex · wt-release</text>
       <text x="418" y="37" text-anchor="end" fill="#F6A641" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="600">▲ Approval</text>
-      <text x="30" y="68" fill="#CBD5E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">Confirm in local session · read-only on phone</text>
+      <text x="30" y="68" fill="#CBD5E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">Default local confirm · opt-in LAN control</text>
     </g>
 
     <!-- Footer capability bar -->

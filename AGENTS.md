@@ -1,6 +1,6 @@
 # Agent Monitor — Contributor & Agent Guidelines
 
-This repository provides a strictly read-only mobile monitor (Android 13+, with Android 17 Live Updates and HyperOS 4 soft-glass/widget polish), a single-authority V1 HTTPS/WSS relay, and a cross-platform desktop collector for local AI coding agents (Antigravity, Codex CLI/Desktop, Claude Code, WorkBuddy, Kimi Code, ZCode, Qwen Code, and Qoder).
+This repository provides a default read-only mobile monitor with optional opt-in LAN Control v2 (Android 13+, with Android 17 Live Updates and HyperOS 4 soft-glass/widget polish), a single-authority V1 HTTPS/WSS relay, and a cross-platform desktop collector for local AI coding agents (Antigravity, Codex CLI/Desktop, Claude Code, CodeBuddy CLI, WorkBuddy, Kimi Code, ZCode, Qwen Code, Qoder, and DeepSeek Harness).
 
 ## 1. Documentation Map
 
@@ -15,7 +15,7 @@ This repository provides a strictly read-only mobile monitor (Android 13+, with 
 
 ## 2. Hard Invariants
 
-- **V1 strictly read-only**: Phone, relay, and collector must never expose remote approval, denial, cancellation, or command execution paths. Collector hooks must return neutral `{}` payloads.
+- **V1 read-only invariant & opt-in LAN Control v2 boundary**: V1 wire observation endpoints, the remote relay (`/api/v1/commands` → `403 READ_ONLY_V1`), and observation-mode collector hooks (`{}`) must never expose remote control paths. Optional LAN Control v2 is disabled by default on every desktop startup (`ApprovalGate(enabled=False)`), restricted to explicitly authorized LAN/Tailscale devices (`control` / `answer_only` scopes), and must fail closed (`{}`) on disable, timeout, or unauthorized state.
 - **Android permissions**: Keep `android/app/src/main/AndroidManifest.xml` at the exact 7 declared source permissions (including `CAMERA` for offline QR pairing; no external storage, 10 merged permissions total).
 - **Deployment & local-environment confirmation**: Never install APKs onto physical phones, replace `/Applications/AgentMonitor.app`, or modify real user agent configs (`~/.codex`, `~/.claude`, `~/.gemini`, `~/.workbuddy`, `~/.kimi-code`, `~/.zcode`, `~/.qwen`, `~/.qoder`, `~/.qoder-cn`) without explicit user approval after local verification. Always pass explicit `-s emulator-XXXX` for emulator ADB operations.
 - **Compose performance & rendering**:
@@ -25,8 +25,8 @@ This repository provides a strictly read-only mobile monitor (Android 13+, with 
   - Never call `RemoteViews.setBoolean(..., "setAutoStart", ...)` (throws `ActionException`); use separate static (`FrameLayout`) vs flipping (`ViewFlipper`) layouts.
   - Never hardcode `RemoteViews.setTextColor(int)` for themed text; use API 31+ `RemoteViews.setColor(..., "setTextColor", @ColorRes)`.
   - Every `appwidget-provider` XML must declare both `android:previewImage` (static WebP for HyperOS picker) and `android:previewLayout` (dynamic preview for AOSP/Android 12+).
-- **Multi-agent read-only hooks**:
-  - All hook entry points must exit `0` with pure JSON `{}` and empty stderr.
+- **Multi-agent hooks**:
+  - Observation hook entry points must exit `0` with pure JSON `{}` and empty stderr; opt-in LAN Control v2 `PermissionRequest` bridges (CodeBuddy CLI / Claude Code) must fail closed (`{}`) when control is disabled, unconfigured, or timed out.
   - Respect host parser quirks: Kimi Code TOML `.strict()` forbids `matcher = "*"` (omit `matcher` for wildcard); Qwen Code & Qoder forbid `async: true` (prevents context injection); Claude Code forbids `WorktreeCreate`/`WorktreeRemove`/`MessageDisplay`; Codex non-trailing uninstall must preserve `{"hooks": []}` placeholder to protect `trusted_hash` indices.
 - **Desktop packaging**: Whenever a new Qt submodule (e.g. `PySide6.QtSvg`) is imported by `desktop_ui/`, declare it in `packaging/agentmonitor.spec` `hiddenimports` and verify with `packaging/smoke_package.py` plus frozen offscreen render before replacing local apps.
 - **Single-authority relay**: Keep `workers=1` and the exclusive SQLite file lock (`relay/store.py`).

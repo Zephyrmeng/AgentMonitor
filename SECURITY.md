@@ -1,13 +1,14 @@
 # Security Policy
 
-## Security Model (V1 Read-Only Invariant)
+## Security Model (Default Read-Only & Opt-In LAN Control v2)
 
-Agent Monitor is architected around a **strictly read-only** observation model:
+Agent Monitor defaults to a **read-only observation model**; the V1 observation protocol and optional remote relay remain strictly read-only at all times:
 
-1. **No remote control plane**:
-   - The relay requires authentication on `/api/v1/commands` (`401` when unauthenticated) and returns `403 READ_ONLY_V1` for every authenticated role (collector or viewer).
+1. **V1 read-only invariant & opt-in LAN Control v2 boundary**:
+   - The remote relay requires authentication on `/api/v1/commands` (`401` when unauthenticated) and returns `403 READ_ONLY_V1` for every authenticated role (collector or viewer).
    - WebSocket streams (`GET /ws/v1/stream`) terminate with policy violation (`1008`) if any client attempts to send frames.
-   - Collector hooks always return neutral observation responses (`{}`) and never approve, deny, interrupt, or mutate running coding agents.
+   - In the default read-only mode (and always for unsupported hosts), collector hooks return neutral observation responses (`{}`) and never approve, deny, interrupt, or mutate running coding agents.
+   - Optional **LAN Control v2** (`ApprovalGate`, disabled at every desktop core startup) operates solely over direct LAN / Tailscale when explicitly enabled by the user, requires per-device `control` or `answer_only` scope authorization (never available via the remote relay), maintains a local audit log, and immediately hands pending requests back to local handling on disable, stop, or disconnect. Currently supported hosts: DeepSeek Harness (approve/deny/reply) and CodeBuddy CLI / Claude Code (`PermissionRequest` approve/deny).
 2. **Role-separated credentials**:
    - Collector write tokens (`amc_*` recommended prefix) and viewer read-only tokens (`amv_*` recommended prefix) must be distinct.
    - Viewer tokens receive `403` on write endpoints (`/api/v1/events`, `/api/v1/heartbeat`).
@@ -15,7 +16,7 @@ Agent Monitor is architected around a **strictly read-only** observation model:
 3. **Minimal public exposure**:
    - Anonymous `GET /healthz` checks relay readiness (returning `503` if recovery is unavailable) and otherwise returns only `{"status":"ok","read_only":true}` with `Cache-Control: no-store` and `Vary: Authorization`, without exposing `authority_id`, cursors, online status, or last heartbeat time. Detailed diagnostics require a valid Bearer token.
    - Android Release builds forbid cleartext HTTP (`network_security_config.xml`) and require trusted HTTPS/WSS origins at root path `/`.
-   - Android uses zero `CAMERA` permission; QR pairing works via the system scanner deep link or clipboard import, always requiring manual host confirmation before saving.
+   - Android declares optional `CAMERA` permission (`android:required="false"`), requested only on demand when the user opens the built-in CameraX/ZXing QR scanner; manual pairing link paste and deep-link import work without camera access, and manual host confirmation is always required before saving.
 4. **Redaction & disclosure scope**:
    - Prompts, file contents, diff bodies, raw command arguments, common API keys/JWTs, Agent Monitor's own `amc_*`/`amv_*` tokens, and absolute paths are stripped on the collector before enqueueing.
    - **Important**: By default, the collector sends sanitized display metadata (directory/project name, task/run title, short activity summary such as file basenames or test runner names, and coarse quota/token aggregates) to the relay and stores them in the relay SQLite log. `X-Agent-Monitor-Features: display_titles` only filters read-side responses for legacy viewers. If project or repository names themselves are confidential, explicitly map those workspaces to neutral aliases in `mapping.json` (and omit explicit titles) before events leave macOS.

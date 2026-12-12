@@ -11,6 +11,8 @@
 | [desktop-lan/verification.md](desktop-lan/verification.md) | Strict evidence-level acceptance ledger (`A01`–`R02`) and external blocker tracker |
 | [desktop-lan/progress.md](desktop-lan/progress.md) | Execution progress, dual-model verification receipts, and frozen GUI↔Core IPC contract |
 | [event-contract.md](event-contract.md) | V1 read-only wire schema, single-authority reducer, pagination, `/healthz` tiers, and `X-Agent-Monitor-Features` negotiation |
+| [v140-relay-retention-spec.md](v140-relay-retention-spec.md) | L3 architecture spec for `v1.4.0` relay event retention, projection checkpoints, run tombstones, and `cursor_pruned` compatibility |
+| [v140-todo.md](v140-todo.md) | `v1.4.0` backlog tracker (F05 L3 retention, optional F02 Phase B `liveness_state`, and Windows/endurance physical verification) |
 | [android-prototype.md](android-prototype.md) | Android 13+ client architecture, build/test matrix, and verification scope |
 | [android-first-scroll-jank-diagnosis.md](android-first-scroll-jank-diagnosis.md) | Dual-model root-cause diagnosis and fix plan for Android cold-start first-scroll jank |
 | [ui-soft-glass-spec.md](ui-soft-glass-spec.md) | HyperOS 4 soft-glass rendering (community Miuix), 4×3 & 4×2 Glance widgets, and Live Updates spec |
