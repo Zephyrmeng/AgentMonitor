@@ -419,6 +419,20 @@ def _classify_tool_activity(tool_name: str | None, tool_input: dict | str | None
             return "browsing", sanitize_activity_detail("检索网页")
         return "browsing", sanitize_activity_detail("获取网页" if ("fetch" in raw_name or "url" in raw_name) else "浏览网页")
     if leaf in _DELEGATE_TOOLS:
+        if leaf == "swarm":
+            act = data.get("action") if isinstance(data, dict) else None
+            act_norm = act.strip().lower() if isinstance(act, str) else ""
+            if act_norm == "add":
+                return "delegating", sanitize_activity_detail("Swarm 派发成员")
+            if act_norm == "kill":
+                return "delegating", sanitize_activity_detail("Swarm 回收成员")
+            return "delegating", sanitize_activity_detail("Swarm 编排管理")
+        if leaf == "post_message":
+            return "delegating", sanitize_activity_detail("Swarm 消息板派单")
+        if leaf == "read_board":
+            return "delegating", sanitize_activity_detail("读取 Swarm 消息板")
+        if leaf == "swarm_wait":
+            return "delegating", sanitize_activity_detail("Swarm 等待成员响应")
         return "delegating", sanitize_activity_detail("委派子任务")
     if leaf in _THINK_TOOLS:
         detail = "更新计划" if any(k in leaf for k in ("plan", "todo", "task", "steps")) else None

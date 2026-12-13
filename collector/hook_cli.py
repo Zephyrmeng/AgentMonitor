@@ -117,10 +117,11 @@ def _observe_record(record, source, redactor, queue):
     transcript = record.get("transcript_path") or record.get("transcriptPath")
     if src == "antigravity":
         artifact_dir = record.get("artifactDirectoryPath")
+        hint_parent = record.get("rootConversationId") or record.get("parentConversationId")
         antigravity_hook.observe(
             record, redactor, queue,
             metadata_lookup=lambda cid: lookup_antigravity_metadata(
-                cid, artifact_dir=artifact_dir, transcript_path=transcript,
+                cid, artifact_dir=artifact_dir, transcript_path=transcript, hint_parent_id=hint_parent,
             ),
             activity_classifier=classify_tool_activity,
         )

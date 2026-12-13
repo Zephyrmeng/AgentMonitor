@@ -164,7 +164,9 @@ def test_reading_searching_browsing_delegating_thinking_and_fallback():
     )
     assert classify_tool_activity("Agent", {"description": "run task"}) == ("delegating", "委派子任务")
     assert classify_tool_activity("Task", {}) == ("delegating", "委派子任务")
-    assert classify_tool_activity("swarm", {"action": "add"}) == ("delegating", "委派子任务")
+    assert classify_tool_activity("swarm", {"action": "add"}) == ("delegating", "Swarm 派发成员")
+    assert classify_tool_activity("swarm", {"action": "kill"}) == ("delegating", "Swarm 回收成员")
+    assert classify_tool_activity("swarm", {"action": "status"}) == ("delegating", "Swarm 编排管理")
 
     assert classify_tool_activity("update_plan", {}) == ("thinking", "更新计划")
     assert classify_tool_activity("unknown_custom_tool", {"secret": "sk-1234567890123456"}) == ("executing", None)
@@ -209,9 +211,9 @@ def test_editing_file_named_with_credential_or_jwt_returns_none_detail():
         ("mcp__custom__unknown_op", {"secret": "sk-1234567890abcdef1234"}, ("executing", "调用 MCP 工具")),
         # Antigravity official tools
         ("manage_subagents", {}, ("delegating", "委派子任务")),
-        ("post_message", {"text": "hello"}, ("delegating", "委派子任务")),
-        ("read_board", {}, ("delegating", "委派子任务")),
-        ("swarm_wait", {"since": 1}, ("delegating", "委派子任务")),
+        ("post_message", {"text": "hello"}, ("delegating", "Swarm 消息板派单")),
+        ("read_board", {}, ("delegating", "读取 Swarm 消息板")),
+        ("swarm_wait", {"since": 1}, ("delegating", "Swarm 等待成员响应")),
         ("manage_task", {"Action": "status"}, ("executing", "管理后台任务")),
         ("schedule", {"DurationSeconds": 60}, ("executing", "安排定时任务")),
         ("call_mcp_tool", {"ServerName": "fs", "ToolName": "read_file", "Arguments": {"path": "/tmp/a.py"}}, ("reading", "阅读 a.py")),

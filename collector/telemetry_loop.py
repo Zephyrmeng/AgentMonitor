@@ -16,9 +16,11 @@ from ._win_codex_liveness import (
     lease_matches_in_tx,
     load_host_leases,
 )
+from .antigravity_swarm import sync_active_antigravity_swarms
 from .claude_statusline_bridge import format_utc
 from .dsh_projcache_poller import DshProjcachePoller
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
+from .local_titles import _extract_top_level_pbtxt_title_raw
 from .reconciler import CLI_PROCESS_SOURCES, find_reconcilable_sessions, probe_live_cli_sources
 from .usage_online_probes import (
     MIN_ONLINE_QUOTA_INTERVAL_S,
@@ -81,6 +83,7 @@ class TelemetryLoop:
         self.dsh_dir = dsh_dir
         self.state_dir = state_dir
         self.clock = clock
+        self._enable_default_probes = bool(enable_default_probes)
         self._usage_rotation = LocalUsageRotation()
         self._custom_usage_probe = usage_probe is not None
         self._usage_day = None
@@ -353,25 +356,35 @@ class TelemetryLoop:
             rid: info for rid, info in open_all.items()
             if info.get("source") not in ("codex_cli", "codex_desktop")
         }
-        if not non_codex:
-            return []
-        needs_ps = any(info.get("source") in CLI_PROCESS_SOURCES for info in non_codex.values())
-        live_cli = self.process_probe() if (needs_ps and self.process_probe is not None) else None
-        actions = find_reconcilable_sessions(
-            non_codex,
-            now=now_ts,
-            grace_seconds=self.stale_grace_seconds,
-            antigravity_dir=self.antigravity_dir,
-            kimi_dir=self.kimi_dir,
-            workbuddy_dir=self.workbuddy_dir,
-            dsh_dir=self.dsh_dir,
-            live_cli_sources=live_cli,
-        )
         emitted: list[dict] = []
-        for run_id, kind in actions:
-            event = outbox.reconcile_hook_session(run_id, kind, cutoff_epoch=cutoff)
-            if event is not None:
-                emitted.append(event)
+        if non_codex:
+            needs_ps = any(info.get("source") in CLI_PROCESS_SOURCES for info in non_codex.values())
+            live_cli = self.process_probe() if (needs_ps and self.process_probe is not None) else None
+            actions = find_reconcilable_sessions(
+                non_codex,
+                now=now_ts,
+                grace_seconds=self.stale_grace_seconds,
+                antigravity_dir=self.antigravity_dir,
+                kimi_dir=self.kimi_dir,
+                workbuddy_dir=self.workbuddy_dir,
+                dsh_dir=self.dsh_dir,
+                live_cli_sources=live_cli,
+            )
+            for run_id, kind in actions:
+                event = outbox.reconcile_hook_session(run_id, kind, cutoff_epoch=cutoff)
+                if event is not None:
+                    emitted.append(event)
+        emitted.extend(
+            sync_active_antigravity_swarms(
+                outbox,
+                antigravity_dir=self.antigravity_dir,
+                state_dir=self.state_dir,
+                mapping_path=self.mapping_path,
+                allow_default_dirs=self._enable_default_probes,
+                pbtxt_title_extractor=_extract_top_level_pbtxt_title_raw,
+                now_ts=now_ts,
+            )
+        )
         return emitted
 
     def sweep_stale_codex(self, outbox, now_monotonic: float) -> list[dict]:

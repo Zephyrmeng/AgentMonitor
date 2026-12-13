@@ -11,7 +11,9 @@ import sqlite3
 import subprocess
 import time
 
+from collector._antigravity_swarm_signals import read_db_rows_by_cid
 from collector._win_proc_probe import probe_windows_live_cli_sources
+from collector.antigravity_swarm import reconcile_antigravity_swarm_session
 from collector.liveness import _TERMINAL_STATES, _TIMESTAMP_KEYS, _parse_timestamp, _unpack_runner_result
 from collector.local_titles import _antigravity_candidate_dirs, _safe_id
 from collector.local_titles_dsh import read_dsh_session_latest_mtime
@@ -298,49 +300,50 @@ def _read_antigravity_summary_index(antigravity_dir=None) -> tuple[dict[str, tup
     by_cid: dict[str, tuple[str | None, bool, bool, int]] = {}
     by_alias: dict[str, str] = {}
     for base in _antigravity_candidate_dirs(antigravity_dir, None, None):
-        con = _open_ro_sqlite_file(_safe_child(base, "conversation_summaries.db"), timeout=_SQLITE_TIMEOUT)
-        if con is None:
-            continue
-        try:
-            cols = {row[1] for row in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
-            if "conversation_id" not in cols:
+        for clean_cid, row in read_db_rows_by_cid(base).items():
+            if clean_cid in by_cid:
                 continue
-            s_st = "status" if "status" in cols else "NULL"
-            s_kill = "killed" if "killed" in cols else "0"
-            s_nfi = "not_fully_idle" if "not_fully_idle" in cols else "0"
-            s_depth = "nesting_depth" if "nesting_depth" in cols else "0"
-            rows = con.execute(f"SELECT conversation_id, {s_st}, {s_kill}, {s_nfi}, {s_depth} FROM conversation_summaries").fetchall()
-            for cid, status, killed, nfi, depth in rows:
-                if not isinstance(cid, str) or not cid.strip() or cid in by_cid:
-                    continue
-                clean_cid = cid.strip()
-                norm_status = status.strip() if isinstance(status, str) and status.strip() else None
-                by_cid[clean_cid] = (norm_status, killed in (1, True), nfi in (1, True), depth if type(depth) is int else 0)
-                by_alias[alias("session", clean_cid)] = clean_cid
-        except (OSError, sqlite3.Error):
-            continue
-        finally:
-            con.close()
+            raw_st = row.get("status")
+            norm_status = raw_st.strip() if isinstance(raw_st, str) and raw_st.strip() else None
+            depth = row.get("nesting_depth")
+            by_cid[clean_cid] = (
+                norm_status,
+                row.get("killed") in (1, True),
+                row.get("not_fully_idle") in (1, True),
+                depth if type(depth) is int else 0,
+            )
+            by_alias[alias("session", clean_cid)] = clean_cid
     return by_cid, by_alias
 
 
-def _reconcile_antigravity_entry(info: dict, by_cid: dict[str, tuple[str | None, bool, bool, int]], by_alias: dict[str, str]) -> str | None:
-    if not by_cid:
-        return None
+def _reconcile_antigravity_entry(
+    info: dict, by_cid: dict[str, tuple[str | None, bool, bool, int]], by_alias: dict[str, str],
+    *, antigravity_dir=None, now_ts: float | None = None,
+) -> str | None:
     raw_sid = info.get("raw_session_id")
-    cid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() in by_cid else None
-    if cid is None:
+    cid = raw_sid.strip() if isinstance(raw_sid, str) and _safe_id(raw_sid.strip()) else None
+    if cid is None or (by_cid and cid not in by_cid):
         sid = info.get("session_id") or (info.get("identity", {}).get("session_id") if isinstance(info.get("identity"), dict) else None)
-        cid = by_alias[sid] if isinstance(sid, str) and sid in by_alias else (sid if isinstance(sid, str) and sid in by_cid else None)
+        resolved = by_alias.get(sid) if isinstance(sid, str) else None
+        if resolved:
+            cid = resolved
+        elif isinstance(sid, str) and sid in by_cid:
+            cid = sid
+    if cid is not None:
+        swarm_action = reconcile_antigravity_swarm_session(cid, info, antigravity_dir=antigravity_dir, now_ts=now_ts)
+        if swarm_action in ("keep_running", "keep_idle"):
+            return None
+        if swarm_action == "run.idle":
+            return "run.idle" if info.get("work_state", "running") == "running" else None
+        if swarm_action in ("run.cancelled", "turn.ended"):
+            return swarm_action
     if cid is None or cid not in by_cid:
         return None
-    status, is_killed, not_fully_idle, nesting_depth = by_cid[cid]
+    status, is_killed, not_fully_idle, _ = by_cid[cid]
     if is_killed:
         return "run.cancelled"
     if status == "CASCADE_RUN_STATUS_IDLE" and info.get("work_state", "running") == "running":
-        if not_fully_idle:
-            return None
-        return "run.idle"
+        return None if not_fully_idle else "run.idle"
     return None
 
 
@@ -456,7 +459,9 @@ def find_reconcilable_sessions(
     for run_id, source, info, last_ts in candidates:
         action: str | None = None
         if source == "antigravity":
-            action = _reconcile_antigravity_entry(info, ag_by_cid, ag_by_alias)
+            action = _reconcile_antigravity_entry(
+                info, ag_by_cid, ag_by_alias, antigravity_dir=antigravity_dir, now_ts=now_ts,
+            )
         elif source == "kimi_code":
             raw_sid = info.get("raw_session_id")
             if isinstance(raw_sid, str) and raw_sid.strip():

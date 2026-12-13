@@ -5,8 +5,8 @@ import inspect
 import re
 
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
-from collector.local_titles import AntigravityLocalMetadata
-from collector.redactor import alias, sanitize_display_text
+from collector.local_titles import AntigravityLocalMetadata, lookup_antigravity_metadata
+from collector.redactor import UNMAPPED_PROJECT, alias, sanitize_display_text
 from shared.protocol.telemetry import classify_failure_reason
 
 _VALID_TOOL_ERROR_CODES = ("timeout", "nonzero_exit", "denied", "unavailable", "other")
@@ -16,6 +16,7 @@ _FAILED_STOP_REASONS = frozenset({
     "MAX_FORCED_INVOCATIONS",
     "MAX_TOKEN_BUDGET_EXCEEDED",
 })
+_PARK_STOP_REASONS = frozenset({"TERMINAL_CUSTOM_HOOK", "TERMINAL_STEP_TYPE"})
 _TIMEOUT_RE = re.compile(r"\b(?:timed?\s*out|timeout|deadline\s+exceeded)\b", re.I)
 _NONZERO_EXIT_RE = re.compile(
     r"\b(?:exit\s+(?:status|code)\s+[1-9]\d*|exited\s+with\s+(?:status|code)\s+[1-9]\d*|non-?zero)\b",
@@ -98,21 +99,30 @@ def _has_stop_error(raw_error: object) -> bool:
     if isinstance(raw_error, str):
         return bool(raw_error.strip())
     if isinstance(raw_error, dict):
-        for val in raw_error.values():
-            if _has_stop_error(val):
-                return True
-        return False
+        return any(_has_stop_error(val) for val in raw_error.values())
     if isinstance(raw_error, (list, tuple, set)):
         return any(_has_stop_error(item) for item in raw_error)
     return True
 
 
-def _resolve_stop_outcome(record: dict, *, is_subagent: bool = False) -> tuple[str, str | None]:
+def _normalize_stop_reason(record: dict) -> str:
     raw_reason = record.get("terminationReason")
-    reason = ""
+    if not (isinstance(raw_reason, str) and raw_reason.strip()):
+        raw_reason = record.get("stopReason")
     if isinstance(raw_reason, str) and raw_reason.strip():
-        reason = raw_reason.strip().upper().removeprefix("EXECUTOR_TERMINATION_REASON_")
+        return raw_reason.strip().upper().removeprefix("EXECUTOR_TERMINATION_REASON_")
+    return ""
+
+
+def _resolve_stop_outcome(
+    record: dict, *, is_subagent: bool = False, meta: AntigravityLocalMetadata | None = None,
+) -> tuple[str, str | None]:
+    reason = _normalize_stop_reason(record)
     if reason == "USER_CANCELED":
+        return "run.cancelled", None
+    eff_meta = meta or AntigravityLocalMetadata()
+    swarm_cluster, swarm_member = eff_meta.swarm, eff_meta.swarm_member
+    if (swarm_member is not None and swarm_member.killed) or eff_meta.killed is True:
         return "run.cancelled", None
     raw_error = record.get("error")
     has_error = _has_stop_error(raw_error)
@@ -123,13 +133,26 @@ def _resolve_stop_outcome(record: dict, *, is_subagent: bool = False) -> tuple[s
             error_type=record.get("errorType") or record.get("error_type"),
             status_code=record.get("statusCode") or record.get("status_code"),
         )
-    if reason == "TERMINAL_CUSTOM_HOOK":
-        return "run.idle", None
+
+    # Proto3 StopHookArgs.fully_idle is a plain scalar bool omitted when false;
+    # only `fully_idle is True` explicitly asserts full session idleness.
     fully_idle = record.get("fullyIdle")
     continuation_active = record.get("continuationActive") is True
-    if fully_idle is False:
-        return "run.observed", None
-    if fully_idle is None and continuation_active:
+    bg_busy = fully_idle is False or (
+        fully_idle is None and (continuation_active or eff_meta.not_fully_idle is True)
+    )
+
+    if swarm_cluster is not None:
+        role = swarm_member.role if swarm_member is not None else "coordinator"
+        if role == "coordinator":
+            return ("run.observed" if swarm_cluster.is_active else swarm_cluster.coordinator_target_kind), None
+        if reason in _PARK_STOP_REASONS:
+            return "run.idle", None
+        return ("run.observed" if bg_busy else "run.idle"), None
+
+    if reason in _PARK_STOP_REASONS:
+        return "run.idle", None
+    if bg_busy:
         return "run.observed", None
     return "turn.ended", None
 
@@ -150,12 +173,28 @@ def _accepted_hook_kwargs(queue) -> tuple[bool, bool]:
 
 
 def _apply_activity(
-    identity: dict, record: dict, name: str, kind: str, activity_classifier, *, is_subagent: bool = False,
+    identity: dict, record: dict, name: str, kind: str, activity_classifier, *,
+    is_subagent: bool = False, meta: AntigravityLocalMetadata | None = None,
 ) -> None:
-    if name == "Stop" and kind == "run.observed" and record.get("fullyIdle") is False:
-        identity["activity"] = "executing"
-        identity["activity_detail"] = "等待后台任务完成"
-        return
+    eff_meta = meta or AntigravityLocalMetadata()
+    swarm_cluster, swarm_member = eff_meta.swarm, eff_meta.swarm_member
+    is_swarm_coord = swarm_cluster is not None and (swarm_member is None or swarm_member.role == "coordinator")
+
+    if name == "Stop" and kind == "run.observed":
+        if is_swarm_coord and swarm_cluster.is_active:
+            identity["activity"] = "delegating"
+            clean_det = sanitize_activity_detail(swarm_cluster.activity_detail)
+            if clean_det:
+                identity["activity_detail"] = clean_det
+            return
+        fully_idle = record.get("fullyIdle")
+        if fully_idle is False or (
+            fully_idle is None and record.get("continuationActive") is not True and eff_meta.not_fully_idle is True
+        ):
+            identity["activity"] = "executing"
+            identity["activity_detail"] = "等待后台任务完成"
+            return
+
     if activity_classifier is None:
         return
     if name in ("PreToolUse", "PostToolUse") and kind in ("tool.started", "tool.finished"):
@@ -173,11 +212,58 @@ def _apply_activity(
         if kind == "tool.finished":
             identity["activity"] = "thinking"
     elif kind == "turn.started":
-        identity["activity"] = "thinking"
+        if is_swarm_coord and swarm_cluster.is_active and swarm_cluster.active_worker_count > 0:
+            identity["activity"] = "delegating"
+            if clean_det := sanitize_activity_detail(swarm_cluster.activity_detail):
+                identity["activity_detail"] = clean_det
+        else:
+            identity["activity"] = "thinking"
+    elif name == "PostInvocation" and kind == "run.observed" and is_swarm_coord and swarm_cluster.is_active:
+        identity["activity"] = "delegating"
+        if clean_det := sanitize_activity_detail(swarm_cluster.activity_detail):
+            identity["activity_detail"] = clean_det
+
+
+def _align_worker_project(identity: dict, session: str, meta: AntigravityLocalMetadata, redactor, queue, frozen) -> None:
+    """Align isolated-worktree Swarm workers to coordinator project_id while preserving worker worktree_id."""
+    if isinstance(frozen, dict):
+        frozen_pid = frozen.get("project_id")
+        if isinstance(frozen_pid, str) and frozen_pid and frozen_pid != UNMAPPED_PROJECT and identity.get("project_id") != frozen_pid:
+            identity["project_id"] = frozen_pid
+            if meta.swarm and meta.swarm.coordinator_workspace_path:
+                _, cname = redactor.independent_with_project_name("antigravity", meta.swarm.swarm_id, meta.swarm.coordinator_workspace_path)
+                if cname:
+                    identity["project_name"] = cname
+            elif cname := redactor.project_name(None, project_id=frozen_pid):
+                identity["project_name"] = cname
+        return
+
+    swarm_cluster = meta.swarm
+    is_worker = bool(identity.get("parent_run_id")) or (meta.swarm_member is not None and meta.swarm_member.role == "worker")
+    if not is_worker:
+        return
+    if swarm_cluster is not None and swarm_cluster.coordinator_workspace_path:
+        c_ident, c_name = redactor.independent_with_project_name(
+            "antigravity", swarm_cluster.swarm_id, swarm_cluster.coordinator_workspace_path,
+        )
+        if c_ident.get("project_id") != UNMAPPED_PROJECT or identity.get("project_id") == UNMAPPED_PROJECT:
+            identity["project_id"] = c_ident["project_id"]
+            if c_name:
+                identity["project_name"] = c_name
+            return
+    parent_run = identity.get("parent_run_id")
+    if parent_run and hasattr(queue, "frozen_identity"):
+        p_frozen = queue.frozen_identity(parent_run)
+        p_pid = p_frozen.get("project_id") if isinstance(p_frozen, dict) else None
+        if isinstance(p_pid, str) and p_pid and p_pid != UNMAPPED_PROJECT:
+            identity["project_id"] = p_pid
+            if c_name := redactor.project_name(None, project_id=p_pid):
+                identity["project_name"] = c_name
 
 
 def observe(
-    record, redactor, queue, *, title_lookup=None, metadata_lookup=None, activity_classifier=classify_tool_activity,
+    record, redactor, queue, *, title_lookup=None, metadata_lookup=None,
+    activity_classifier=classify_tool_activity, antigravity_dir=None,
 ):
     if not isinstance(record, dict):
         return None
@@ -196,6 +282,15 @@ def observe(
     if not kind:
         return None
 
+    if metadata_lookup is None and antigravity_dir is not None:
+        artifact_dir = record.get("artifactDirectoryPath")
+        transcript = record.get("transcriptPath") or record.get("transcript_path")
+        hint_parent = record.get("rootConversationId") or record.get("parentConversationId")
+        metadata_lookup = lambda cid: lookup_antigravity_metadata(
+            cid, antigravity_dir=antigravity_dir, artifact_dir=artifact_dir,
+            transcript_path=transcript, hint_parent_id=hint_parent,
+        )
+
     meta_loaded = False
     cached_meta = AntigravityLocalMetadata()
 
@@ -213,6 +308,8 @@ def observe(
     identity["project_name"] = project_name
 
     raw_parent = record.get("parentConversationId") or record.get("parent_conversation_id")
+    raw_root = record.get("rootConversationId") or record.get("root_conversation_id")
+    raw_agent_name = sanitize_display_text(record.get("agentName") or record.get("agent_name"), max_len=64)
     frozen = queue.frozen_identity(identity["run_id"]) if hasattr(queue, "frozen_identity") else None
     if isinstance(raw_parent, str) and raw_parent.strip() and raw_parent.strip() != session:
         identity["parent_run_id"] = alias("run", "antigravity", raw_parent.strip())
@@ -223,30 +320,43 @@ def observe(
             identity["capabilities"]["parent_relation"] = "supported"
     else:
         meta_parent = local_meta().parent_conversation_id
-        if isinstance(meta_parent, str) and meta_parent.strip() and meta_parent.strip() != session:
-            identity["parent_run_id"] = alias("run", "antigravity", meta_parent.strip())
+        fallback_root = (
+            raw_root.strip()
+            if (isinstance(raw_root, str) and raw_root.strip() and raw_root.strip() != session
+                and (raw_agent_name or (local_meta().swarm_member and local_meta().swarm_member.role == "worker")))
+            else None
+        )
+        eff_parent = meta_parent if (isinstance(meta_parent, str) and meta_parent.strip() and meta_parent.strip() != session) else fallback_root
+        if eff_parent:
+            identity["parent_run_id"] = alias("run", "antigravity", eff_parent.strip())
             identity["capabilities"]["parent_relation"] = "supported"
 
-    is_subagent = bool(identity.get("parent_run_id"))
+    meta = local_meta() if metadata_lookup is not None else AntigravityLocalMetadata()
+    _align_worker_project(identity, session, meta, redactor, queue, frozen)
+
+    is_subagent = bool(identity.get("parent_run_id")) or bool(meta.swarm_member and meta.swarm_member.role == "worker")
     if not is_subagent and name == "Stop":
-        depth = local_meta().nesting_depth
+        depth = meta.nesting_depth
         is_subagent = isinstance(depth, int) and depth > 0
     failure_reason = None
     if name == "Stop":
-        kind, failure_reason = _resolve_stop_outcome(record, is_subagent=is_subagent)
+        kind, failure_reason = _resolve_stop_outcome(record, is_subagent=is_subagent, meta=meta)
 
     for key in ("runTitle", "conversationTitle", "taskTitle", "title"):
-        title = sanitize_display_text(record.get(key), max_len=80)
-        if title:
+        if title := sanitize_display_text(record.get(key), max_len=80):
             identity["run_title"] = title
             break
     if "run_title" not in identity:
-        meta_title = sanitize_display_text(local_meta().title, max_len=80)
-        if meta_title:
-            identity["run_title"] = meta_title
-        elif title_lookup is not None:
-            title = sanitize_display_text(title_lookup(session), max_len=80)
-            if title:
+        if meta.swarm_member is not None and meta.swarm_member.role == "worker":
+            member_label = raw_agent_name or meta.swarm_member.name or meta.agent_name
+            if member_label and (sw_title := sanitize_display_text(f"Swarm · {member_label}", max_len=80)):
+                identity["run_title"] = sw_title
+        if "run_title" not in identity:
+            if meta_title := sanitize_display_text(meta.title, max_len=80):
+                identity["run_title"] = meta_title
+            elif raw_agent_name:
+                identity["run_title"] = raw_agent_name
+            elif title_lookup is not None and (title := sanitize_display_text(title_lookup(session), max_len=80)):
                 identity["run_title"] = title
 
     error = classify_antigravity_error(record.get("error")) if name == "PostToolUse" else None
@@ -254,8 +364,7 @@ def observe(
         kind = "tool.failed"
         failure_reason = None
 
-    _apply_activity(identity, record, name, kind, activity_classifier, is_subagent=is_subagent)
-    # A tool named ask_question is evidence of a tool call only.
+    _apply_activity(identity, record, name, kind, activity_classifier, is_subagent=is_subagent, meta=meta)
     turn = record.get("turnId")
     turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
     accept_raw_sid, accept_failure_reason = _accepted_hook_kwargs(queue)
