@@ -270,9 +270,13 @@ class _QuotaTile(_ClickableTile):
         self.val_lbl.setText(item.get("display_value") or "暂无记录")
         if q_state in ("auth_expired", "probe_error") or (isinstance(rem, (int, float)) and rem <= 10.0):
             val_color = p.failed
-        elif isinstance(rem, (int, float)) and rem <= 20.0:
+        elif isinstance(rem, (int, float)) and rem <= 25.0:
             val_color = p.attention
-        elif isinstance(rem, (int, float)) or (item.get("today_total_tokens") or 0) > 0 or "余额" in str(item.get("display_value")):
+        elif isinstance(rem, (int, float)) and rem >= 60.0:
+            val_color = p.ended
+        elif isinstance(rem, (int, float)):
+            val_color = p.running
+        elif (item.get("today_total_tokens") or 0) > 0 or "余额" in str(item.get("display_value")):
             val_color = p.text_primary
         else:
             val_color = p.text_tertiary

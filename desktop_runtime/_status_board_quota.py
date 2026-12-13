@@ -43,6 +43,49 @@ def _extract_source_entry(sources_obj: object, brand_id: str, proto_key: str) ->
     return {}
 
 
+_WINDOW_ZH = {"7d": "7天", "5h": "5小时", "daily": "日度", "monthly": "月度", "credits": "积分"}
+_POOL_TAGS = ("gemini", "claude", "gpt", "partner", "third", "主池", "配额池")
+
+def _has_pool_tag(raw: str) -> bool:
+    return "·" in raw or any(k in raw.lower() for k in _POOL_TAGS)
+
+def _infer_window_zh(bucket: dict, raw_label: str) -> str | None:
+    wkind = str(bucket.get("window_kind") or "").strip().lower()
+    if wkind in _WINDOW_ZH:
+        return _WINDOW_ZH[wkind]
+    low = raw_label.lower()
+    if any(t in low for t in ("5h", "5-hour", "5 hour", "five hour")):
+        return "5小时"
+    if any(t in low for t in ("7d", "7-day", "7 day", "seven day", "week")):
+        return "7天"
+    return "日度" if "daily" in low else ("月度" if "monthly" in low else None)
+
+
+def _normalize_pool_short(pool_raw: str) -> str:
+    low = pool_raw.strip().lower()
+    if "gemini" in low and "claude" not in low and "gpt" not in low:
+        return "Gemini"
+    if "claude" in low and "gpt" in low:
+        return "Claude/GPT"
+    if "claude" in low:
+        return "Claude"
+    return "第三方" if any(t in low for t in ("partner", "other", "third")) else pool_raw.strip()
+
+
+def _format_bucket_label(bucket: dict, *, pool_fallback: str | None = None) -> str:
+    raw = sanitize_display_text(bucket.get("bucket_label") or bucket.get("bucket_id"), max_len=36) or "额度"
+    win_zh = _infer_window_zh(bucket, raw)
+    if "·" in raw:
+        pool_part = _normalize_pool_short(raw.split("·", 1)[0])
+        return f"{pool_part} {win_zh}" if win_zh else pool_part
+    has_pool = _has_pool_tag(raw)
+    if not has_pool and win_zh is not None:
+        return f"{pool_fallback} {win_zh}" if pool_fallback else win_zh
+    if has_pool and win_zh is not None and not raw.lower().endswith(win_zh.lower()):
+        return f"{_normalize_pool_short(raw)} {win_zh}"
+    return sanitize_display_text(raw, max_len=24) or "额度"
+
+
 def _quota_windows(entry: dict, now: datetime) -> tuple[list[tuple[str, float]], list[str]]:
     pools, expired = [], []
     reset_reported = entry.get("quota_state") == "window_reset"
@@ -56,10 +99,22 @@ def _quota_windows(entry: dict, now: datetime) -> tuple[list[tuple[str, float]],
 
     buckets = entry.get("buckets")
     if isinstance(buckets, list) and buckets:
-        for bucket in buckets:
-            if isinstance(bucket, dict):
-                label = sanitize_display_text(bucket.get("bucket_label") or bucket.get("bucket_id"), max_len=24)
-                add(label or "额度", bucket.get("used_pct"), bucket.get("reset_at"))
+        dict_buckets = [b for b in buckets if isinstance(b, dict)]
+        unpooled_wins = [_infer_window_zh(b, str(b.get("bucket_label") or b.get("bucket_id") or "")) or ""
+                         for b in dict_buckets if not _has_pool_tag(str(b.get("bucket_label") or b.get("bucket_id") or ""))]
+        unpooled_dup = len(unpooled_wins) != len(set(unpooled_wins))
+        pool_idx, seen_in_cur = 0, set()
+        for bucket in dict_buckets:
+            raw_txt = str(bucket.get("bucket_label") or bucket.get("bucket_id") or "")
+            fallback = None
+            if unpooled_dup and not _has_pool_tag(raw_txt):
+                w = _infer_window_zh(bucket, raw_txt) or raw_txt
+                if w in seen_in_cur:
+                    pool_idx += 1
+                    seen_in_cur.clear()
+                seen_in_cur.add(w)
+                fallback = f"配额池 {chr(65 + min(pool_idx, 25))}"
+            add(_format_bucket_label(bucket, pool_fallback=fallback), bucket.get("used_pct"), bucket.get("reset_at"))
         return pools, expired
 
     for slot, label in (("window_5h", "5h"), ("window_7d", "7d"),
@@ -131,7 +186,7 @@ def project_quota_items(usage_summary: dict | None, *, now: datetime | None = No
             display_value = f"{pending_text} · {display_value}" if pools else pending_text
 
         is_alert = (
-            (min_remaining_pct is not None and min_remaining_pct <= 20.0)
+            (min_remaining_pct is not None and min_remaining_pct <= 25.0)
             or quota_state in ("auth_expired", "probe_error")
         )
         if min_remaining_pct is not None:
@@ -154,7 +209,7 @@ def project_quota_items(usage_summary: dict | None, *, now: datetime | None = No
             "state_badge": state_badge,
             "source_updated_at": observed_at if entry else None,
             "today_total_tokens": today_int,
-            "is_low": bool(min_remaining_pct is not None and min_remaining_pct <= 20.0),
+            "is_low": bool(min_remaining_pct is not None and min_remaining_pct <= 25.0),
             "is_alert": is_alert,
         }
         ranked.append(((0 if is_alert else 1, tier, metric_sort, order_idx), item))

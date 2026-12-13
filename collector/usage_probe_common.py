@@ -273,11 +273,25 @@ def _sanitize_bucket_id(raw_id: object, fallback: str) -> str:
     return fallback
 
 
+_WINDOW_SORT_ORDER = {"7d": 0, "5h": 1, "daily": 2, "monthly": 3, "rolling": 4, "credits": 5}
+_POOL_SUFFIX_RE = re.compile(r"_(?:5h|7d|daily|monthly|rolling|credits)\Z", re.I)
+
+
+def _bucket_pool_key(bucket_id: str, bucket_label: str, is_gemini: bool) -> str:
+    if is_gemini:
+        return "gemini"
+    head = bucket_label.split("·", 1)[0].strip().lower()
+    if head:
+        return re.sub(r"[^a-z0-9]+", "_", head).strip("_") or bucket_id.lower()
+    return _POOL_SUFFIX_RE.sub("", bucket_id.lower())
+
+
 def normalize_antigravity_buckets(buckets: object, *, now=None) -> list[dict]:
-    """Normalize and sort Antigravity quota buckets so the Gemini primary pool is always first."""
+    """Normalize and sort Antigravity quota buckets, keeping Gemini primary and multi-window IDs distinct."""
     if not isinstance(buckets, (list, tuple)):
         return []
-    parsed_items: list[tuple[int, bool, bool, dict]] = []
+    parsed_items: list[tuple[int, bool, bool, str, dict]] = []
+    pool_first_idx: dict[str, int] = {}
     for idx, raw in enumerate(buckets):
         if not isinstance(raw, dict):
             continue
@@ -290,29 +304,52 @@ def normalize_antigravity_buckets(buckets: object, *, now=None) -> list[dict]:
             raw.get("used_pct") if "used_pct" in raw else raw.get("used_percent", raw.get("used_percentage"))
         )
         reset_dt = parse_timestamp(raw.get("reset_at") if "reset_at" in raw else raw.get("resets_at"))
+        is_gem = _is_gemini_bucket(bid, blabel)
+        pool_key = _bucket_pool_key(bid, blabel, is_gem)
+        pool_first_idx.setdefault(pool_key, idx)
         entry = {
             "bucket_id": bid, "bucket_label": blabel, "window_kind": wkind,
             "is_primary_bucket": False, "used_pct": pct, "reset_at": format_utc(reset_dt),
         }
-        parsed_items.append((idx, _is_gemini_bucket(bid, blabel), raw.get("is_primary_bucket") is True, entry))
+        parsed_items.append((idx, is_gem, raw.get("is_primary_bucket") is True, pool_key, entry))
 
     if not parsed_items:
         return []
-    gemini_indices = [i for i, (_, is_gem, _, _) in enumerate(parsed_items) if is_gem]
-    primary_pos: int | None = None
-    if gemini_indices:
-        primary_pos = next(
-            (i for i in gemini_indices if parsed_items[i][2] or parsed_items[i][3]["bucket_id"].lower() == "gemini"),
-            gemini_indices[0],
-        )
-        parsed_items[primary_pos][3].update(bucket_id="gemini", bucket_label="Gemini", is_primary_bucket=True)
+    gemini_indices = [i for i, (_, is_gem, _, _, _) in enumerate(parsed_items) if is_gem]
+    if len(gemini_indices) == 1:
+        pos = gemini_indices[0]
+        parsed_items[pos][4].update(bucket_id="gemini", bucket_label="Gemini", is_primary_bucket=True)
+    elif len(gemini_indices) > 1:
+        marked_gem = next((i for i in gemini_indices if parsed_items[i][2]), None)
+        if marked_gem is None:
+            marked_gem = min(gemini_indices, key=lambda i: (_WINDOW_SORT_ORDER.get(parsed_items[i][4]["window_kind"], 9), parsed_items[i][0]))
+        parsed_items[marked_gem][4]["is_primary_bucket"] = True
     else:
-        primary_pos = next((i for i, (_, _, marked, _) in enumerate(parsed_items) if marked), None)
+        primary_pos = next((i for i, (_, _, marked, _, _) in enumerate(parsed_items) if marked), None)
         if primary_pos is not None:
-            parsed_items[primary_pos][3]["is_primary_bucket"] = True
+            parsed_items[primary_pos][4]["is_primary_bucket"] = True
 
-    ordered = sorted(enumerate(parsed_items), key=lambda pair: (pair[0] != primary_pos, not pair[1][1], pair[1][0]))
-    return [item[3] for _, item in ordered[:6]]
+    ordered = sorted(
+        parsed_items,
+        key=lambda item: (
+            0 if item[1] else 1,
+            pool_first_idx[item[3]],
+            _WINDOW_SORT_ORDER.get(item[4]["window_kind"], 9),
+            item[0],
+        ),
+    )
+    seen_ids: set[str] = set()
+    result: list[dict] = []
+    for _, _, _, _, entry in ordered[:6]:
+        bid = entry["bucket_id"]
+        if bid in seen_ids:
+            suffix = 2
+            while f"{bid}_{suffix}" in seen_ids:
+                suffix += 1
+            entry["bucket_id"] = f"{bid}_{suffix}"[:96]
+        seen_ids.add(entry["bucket_id"])
+        result.append(entry)
+    return result
 
 
 def select_antigravity_primary_bucket(buckets: object, *, now=None) -> dict | None:

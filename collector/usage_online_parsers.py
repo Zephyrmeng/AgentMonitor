@@ -6,6 +6,7 @@ import json
 import re
 
 from collector.claude_statusline_bridge import format_utc, normalize_pct, parse_timestamp
+from collector.redactor import sanitize_display_text
 from collector.usage_dsh_probe import discover_deepseek_credentials, parse_deepseek_balance
 from collector.usage_online_creds import (
     discover_kimi_credentials,
@@ -36,6 +37,13 @@ _RESET_IN_RE = re.compile(
     r"resets?\s+in\s+(?:(?P<d>\d+)\s*d)?\s*(?:(?P<h>\d+)\s*h)?\s*(?:(?P<m>\d+)\s*m)?",
     re.I,
 )
+_TSV_PCT_RE = re.compile(
+    r"(?P<pct>\d{1,3}(?:\.\d+)?)\s*%\s*(?P<dir>remaining|left|available|used|consumed|剩余|可用|已用)?",
+    re.I,
+)
+_ISO_UTC_INLINE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\b")
+_GROUP_HEADER_RE = re.compile(r"^[A-Za-z0-9/+&_ .-]{2,28}\Z")
+_POOL_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
 def is_auth_error_text(text: str) -> bool:
@@ -71,8 +79,55 @@ def _extract_json_object(text: str) -> dict | None:
     return None
 
 
+def _infer_antigravity_window_kind(text: object, explicit: object = None) -> str:
+    if isinstance(explicit, str) and explicit.strip().lower() in ("5h", "7d", "daily", "monthly", "credits"):
+        return explicit.strip().lower()
+    low = str(text or "").strip().lower()
+    for kind, toks in (("5h", ("5h", "5-hour", "5 hour", "five hour", "five-hour", "5_hour", "five_hour")),
+                       ("7d", ("7d", "7-day", "7 day", "seven day", "seven-day", "week")),
+                       ("daily", ("daily", "24h", "today")), ("monthly", ("monthly", "30d", "month"))):
+        if any(t in low for t in toks):
+            return kind
+    return "credits" if "credit" in low else "rolling"
+
+
+def _extract_bucket_used_pct(item: dict) -> int | float | None:
+    used = item.get("used_pct", item.get("used_percent", item.get("used_percentage")))
+    if isinstance(used, bool):
+        used = None
+    if used is None and item.get("remaining_fraction") is not None:
+        frac = nonneg_number(item.get("remaining_fraction"))
+        if frac is not None and 0.0 <= float(frac) <= 1.0:
+            used = round(max(0.0, (1.0 - float(frac)) * 100.0), 2)
+    if used is None and item.get("remaining_pct", item.get("remaining_percent")) is not None:
+        rem = nonneg_number(item.get("remaining_pct", item.get("remaining_percent")))
+        if rem is not None and float(rem) <= 100.0:
+            used = round(max(0.0, 100.0 - float(rem)), 2)
+    if used is None:
+        used = _ratio_to_pct(item.get("used"), item.get("limit"))
+    return normalize_pct(used) if used is not None else None
+
+
+def _parse_text_reset(text: str, now_dt: datetime) -> str | None:
+    if (rm := _RESET_IN_RE.search(text)):
+        d, h, mn = int(rm.group("d") or 0), int(rm.group("h") or 0), int(rm.group("m") or 0)
+        if d or h or mn:
+            return format_utc(now_dt + timedelta(days=d, hours=h, minutes=mn))
+    if (iso_m := _ISO_UTC_INLINE_RE.search(text)):
+        return format_utc(parse_timestamp(iso_m.group(0)))
+    return format_utc(parse_timestamp(text)) if "T" in text else None
+
+
+def _pool_window_identity(pool_name: str, win_hint: str, wkind: str, fallback_slug: str) -> tuple[str, str]:
+    slug = _POOL_SLUG_RE.sub("_", pool_name.lower()).strip("_") or fallback_slug
+    if wkind != "rolling":
+        return f"{slug}_{wkind}", f"{pool_name} · {wkind}"
+    label = f"{pool_name} · {win_hint}" if win_hint and win_hint.lower() != pool_name.lower() else pool_name
+    return slug, label
+
+
 def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
-    """Parse JSON or TUI text output from official `agy -p "/usage"`, keeping Gemini bucket primary."""
+    """Parse JSON (`agy usage --json`) or TSV/TUI text (`agy -p "/usage"`), keeping Gemini pool first."""
     if not isinstance(output, str) or not output.strip():
         return None
     now_dt = parse_timestamp(now) if now is not None else datetime.now(timezone.utc)
@@ -87,28 +142,41 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
 
     if obj is not None:
         data = obj.get("data") if isinstance(obj.get("data"), dict) else obj
-        plan_label = format_plan_label(data.get("plan") or data.get("plan_type") or data.get("tier"))
-        raw_list = data.get("buckets") or data.get("pools") or data.get("quotas") or data.get("models")
-        if isinstance(raw_list, list):
-            for idx, item in enumerate(raw_list):
-                if not isinstance(item, dict):
+        plan_label = format_plan_label(data.get("plan") or data.get("plan_type") or data.get("tier") or data.get("plan_name"))
+        groups = data.get("groups")
+        if isinstance(groups, list):
+            for g_idx, group in enumerate(groups):
+                g_buckets = (group.get("buckets") or group.get("quotas") or group.get("models")) if isinstance(group, dict) else None
+                if not isinstance(g_buckets, list):
                     continue
-                used = item.get("used_pct", item.get("used_percent", item.get("used_percentage")))
-                if used is None and item.get("remaining_pct", item.get("remaining_percent")) is not None:
-                    rem_val = nonneg_number(item.get("remaining_pct", item.get("remaining_percent")))
-                    if rem_val is not None:
-                        used = max(0.0, 100.0 - float(rem_val))
-                if used is None:
-                    used = _ratio_to_pct(item.get("used"), item.get("limit"))
+                g_name = sanitize_display_text(group.get("name") or group.get("label") or group.get("id"), max_len=32) or f"Pool {g_idx + 1}"
+                for item in g_buckets:
+                    if not isinstance(item, dict) or item.get("disabled") is True or (used := _extract_bucket_used_pct(item)) is None:
+                        continue
+                    raw_bname = sanitize_display_text(item.get("name") or item.get("label") or item.get("id"), max_len=32) or ""
+                    wkind = _infer_antigravity_window_kind(f"{item.get('window') or ''} {raw_bname} {item.get('id') or ''}", item.get("window_kind") or item.get("window"))
+                    bid, blabel = _pool_window_identity(g_name, raw_bname, wkind, f"pool_{g_idx + 1}")
+                    if wkind == "rolling" and (item.get("bucket_id") or item.get("id")):
+                        bid = item.get("bucket_id") or item.get("id")
+                    raw_buckets.append({
+                        "bucket_id": bid, "bucket_label": blabel, "window_kind": wkind,
+                        "is_primary_bucket": item.get("is_primary_bucket") is True or item.get("primary") is True,
+                        "used_pct": used, "reset_at": item.get("reset_at") or item.get("resets_at") or item.get("resetTime") or item.get("reset_time"),
+                    })
+        raw_list = data.get("buckets") or data.get("pools") or data.get("quotas") or data.get("models")
+        if not raw_buckets and isinstance(raw_list, list):
+            for idx, item in enumerate(raw_list):
+                if not isinstance(item, dict) or item.get("disabled") is True or (used := _extract_bucket_used_pct(item)) is None:
+                    continue
+                bname = item.get("bucket_label") or item.get("label") or item.get("name") or f"Pool {idx + 1}"
+                wkind = _infer_antigravity_window_kind(f"{item.get('window') or ''} {bname}", item.get("window_kind") or item.get("window"))
                 raw_buckets.append({
                     "bucket_id": item.get("bucket_id") or item.get("id") or item.get("name") or f"pool_{idx + 1}",
-                    "bucket_label": item.get("bucket_label") or item.get("label") or item.get("name") or f"Pool {idx + 1}",
-                    "window_kind": item.get("window_kind") or item.get("window") or "rolling",
+                    "bucket_label": bname, "window_kind": wkind,
                     "is_primary_bucket": item.get("is_primary_bucket") is True or item.get("primary") is True,
-                    "used_pct": used,
-                    "reset_at": item.get("reset_at") or item.get("resets_at") or item.get("resetTime"),
+                    "used_pct": used, "reset_at": item.get("reset_at") or item.get("resets_at") or item.get("resetTime") or item.get("reset_time"),
                 })
-        cr = data.get("credits") or data.get("ai_credits")
+        cr = data.get("credits") or data.get("ai_credits") or data.get("remaining_credits")
         if isinstance(cr, dict):
             credits_rem = nonneg_number(cr.get("remaining", cr.get("balance")))
             credits_tot = nonneg_number(cr.get("total", cr.get("limit")))
@@ -121,12 +189,34 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
         if (cm := _CREDITS_TEXT_RE.search(output)):
             credits_rem = nonneg_number(cm.group("rem"))
             credits_tot = nonneg_number(cm.group("tot")) if cm.group("tot") else None
+        current_pool: str | None = None
         for line in output.splitlines():
             clean_line = line.strip(" \t*•|-")
             if not clean_line or "credit" in clean_line.lower():
                 continue
+            if "\t" in clean_line and len(parts := [p.strip() for p in re.split(r"\t+", clean_line)]) >= 3:
+                pool_raw, win_raw, pct_raw = parts[0], parts[1], parts[2]
+                reset_raw = parts[3] if len(parts) >= 4 else ""
+                if any(tok in f"{win_raw} {pct_raw}".lower() for tok in ("unavailable", "disabled")):
+                    continue
+                pm_pct = _TSV_PCT_RE.search(pct_raw)
+                val = nonneg_number(pm_pct.group("pct")) if pm_pct else None
+                if val is None or val > 100:
+                    continue
+                direction = (pm_pct.group("dir") or "remaining").lower()
+                used_pct = float(val) if direction in ("used", "consumed", "已用") else max(0.0, 100.0 - float(val))
+                pool_name = sanitize_display_text(pool_raw, max_len=32) or "Pool"
+                wkind = _infer_antigravity_window_kind(win_raw)
+                bid, blabel = _pool_window_identity(pool_name, win_raw, wkind, "pool")
+                raw_buckets.append({
+                    "bucket_id": bid, "bucket_label": blabel, "window_kind": wkind,
+                    "used_pct": used_pct, "reset_at": _parse_text_reset(reset_raw, now_dt),
+                })
+                continue
             m = _PCT_LINE_RE.search(clean_line)
             if not m:
+                if _GROUP_HEADER_RE.fullmatch(clean_line) and not clean_line.lower().startswith(("plan", "quota", "usage", "limit")):
+                    current_pool = sanitize_display_text(clean_line, max_len=32)
                 continue
             label = m.group("label").strip()
             val = nonneg_number(m.group("pct"))
@@ -134,16 +224,14 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
                 continue
             direction = (m.group("dir") or "remaining").lower()
             used_pct = float(val) if direction in ("used", "consumed", "已用") else max(0.0, 100.0 - float(val))
-            reset_iso = None
-            if (rm := _RESET_IN_RE.search(clean_line)):
-                d, h, mn = int(rm.group("d") or 0), int(rm.group("h") or 0), int(rm.group("m") or 0)
-                if d or h or mn:
-                    reset_iso = format_utc(now_dt + timedelta(days=d, hours=h, minutes=mn))
-            low = clean_line.lower()
-            wkind = "5h" if "5h" in low else ("7d" if ("7d" in low or "week" in low) else "rolling")
+            wkind = _infer_antigravity_window_kind(clean_line)
+            if current_pool and current_pool.lower() not in label.lower() and wkind != "rolling":
+                bid, blabel = _pool_window_identity(current_pool, "", wkind, "pool")
+            else:
+                bid, blabel = label.lower(), label
             raw_buckets.append({
-                "bucket_id": label.lower(), "bucket_label": label,
-                "window_kind": wkind, "used_pct": used_pct, "reset_at": reset_iso,
+                "bucket_id": bid, "bucket_label": blabel, "window_kind": wkind,
+                "used_pct": used_pct, "reset_at": _parse_text_reset(clean_line, now_dt),
             })
 
     buckets = normalize_antigravity_buckets(raw_buckets, now=now_dt)

@@ -96,15 +96,28 @@ def default_https_get_json(
 
 
 def default_agy_cli_runner(agy_bin: str, *, timeout: float = MAX_CLI_TIMEOUT_S) -> tuple[int, str, str]:
-    """Execute official `agy -p "/usage"` non-interactively without shell=True and <=8s timeout."""
+    """Execute `agy usage --json` first and fall back to `-p "/usage"` within remaining timeout."""
     bounded_timeout = min(MAX_CLI_TIMEOUT_S, max(0.1, float(timeout)))
     env = {**os.environ, "PATH": build_augmented_cli_path(extra_dirs=[Path(agy_bin).parent])}
+    started = time.monotonic()
     proc = subprocess.run(
-        [agy_bin, "-p", "/usage"],
+        [agy_bin, "usage", "--json"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
         timeout=bounded_timeout, check=False, env=env,
     )
-    return proc.returncode, (proc.stdout or "")[:_MAX_HTTP_RESPONSE_BYTES], (proc.stderr or "")[:16384]
+    stdout = (proc.stdout or "")[:_MAX_HTTP_RESPONSE_BYTES]
+    stderr = (proc.stderr or "")[:16384]
+    if proc.returncode == 0 or is_auth_error_text(f"{stdout}\n{stderr}"):
+        return proc.returncode, stdout, stderr
+    remaining = bounded_timeout - (time.monotonic() - started)
+    if remaining < 0.1:
+        return proc.returncode, stdout, stderr
+    fb = subprocess.run(
+        [agy_bin, "-p", "/usage"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=remaining, check=False, env=env,
+    )
+    return fb.returncode, (fb.stdout or "")[:_MAX_HTTP_RESPONSE_BYTES], (fb.stderr or "")[:16384]
 
 
 def _call_with_daemon_timeout(fn, timeout: float) -> tuple[bool, object]:
