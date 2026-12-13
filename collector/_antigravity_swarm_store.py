@@ -111,7 +111,7 @@ def resolve_reopened_turn(
             return turn_alias
         source_turn, active_turn = row
         if turn_alias == source_turn:
-            return active_turn
+            return source_turn if (clear_all and getattr(queue, "_defer_terminal_waits", False)) else active_turn
         if clear_all and turn_alias == active_turn:
             db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
             return turn_alias
@@ -236,11 +236,17 @@ def validate_ipc_swarm_settled(raw: object, *, max_entries: int = 32) -> dict[st
         if set(entry.keys()) != {"settled_at", "done_seq"}:
             raise ValueError("Unexpected fields in hook swarm settled entry.")
         ts, seq = entry.get("settled_at"), entry.get("done_seq")
-        if not isinstance(ts, (int, float)) or isinstance(ts, bool) or not math.isfinite(float(ts)) or float(ts) <= 0:
+        if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+            raise ValueError("Invalid hook swarm settled timestamp.")
+        try:
+            fts = float(ts)
+        except OverflowError as exc:
+            raise ValueError("Invalid hook swarm settled timestamp.") from exc
+        if not math.isfinite(fts) or fts <= 0:
             raise ValueError("Invalid hook swarm settled timestamp.")
         if type(seq) is not int or not (0 <= seq <= _MAX_DONE_SEQ):
             raise ValueError("Invalid hook swarm settled done_seq.")
-        out[run_id] = (float(ts), seq)
+        out[run_id] = (fts, seq)
     return out
 
 

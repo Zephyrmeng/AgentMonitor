@@ -181,6 +181,11 @@ def test_r4_01_real_asgi_create_ipc_app_accepts_swarm_settled_end_to_end_and_rej
         "/ipc/v1/hooks/ingest", headers=headers,
         json={**base_req, "hook_swarm_settled": {run_id: {"settled_at": 1.0, "done_seq": -1}}},
     ).status_code == 400
+    # V136-R5-03: Huge integer `settled_at` causing float() OverflowError must return HTTP 400, never HTTP 500
+    assert client.post(
+        "/ipc/v1/hooks/ingest", headers=headers,
+        json={**base_req, "hook_swarm_settled": {run_id: {"settled_at": 10**320, "done_seq": 1}}},
+    ).status_code == 400
 
 
 @pytest.mark.parametrize("mode", ["direct", "asgi_ipc"])
@@ -361,9 +366,53 @@ def test_r4_03_turnless_session_start_clears_reopened_alias_while_late_retired_s
     send({"hookEventName": "SessionStart", "conversationId": coord_cid, "turnId": "turn-A"})
     assert read_alias() == (alias("turn", coord_cid, "turn-B"), active_b)
 
-    # 2) Standard turnId-less SessionStart MUST clear Task B alias even when IPC preloads `active_B` into payload.turn_id
+    # 2) V136-R5-02: Explicit SessionStart carrying active source `turn-B` remaps to `active_B` and PRESERVES Task B alias
+    now[0] += 1.0
+    send({"hookEventName": "SessionStart", "conversationId": coord_cid, "turnId": "turn-B"})
+    assert read_alias() == (alias("turn", coord_cid, "turn-B"), active_b)
+
+    # 3) Standard turnId-less SessionStart MUST clear Task B alias even when IPC preloads `active_B` into payload.turn_id
     now[0] += 2.0
     send({"hookEventName": "SessionStart", "conversationId": coord_cid})
     assert read_alias() is None
     if mode == "direct":
         host_q.db.close()
+
+
+def test_r5_01_direct_preinvocation_clears_settled_lock_even_beyond_64_brain_dirs(tmp_path):
+    """V136-R5-01: Direct PreInvocation clears `hook_swarm_settled` on authoritative open turn even when >64 brain dirs hide `meta.swarm`."""
+    ag_dir = tmp_path / "ag_r5_01"
+    t0 = 1_768_500_000.0
+    now = [t0]
+    coord_cid = "coord-rank-65"
+    run_id = alias("run", "antigravity", coord_cid)
+    redactor = Redactor()
+    members = {
+        "coordinator": {"conversation_id": coord_cid, "role": "coordinator", "killed": False},
+        "w": {"conversation_id": "w-65", "role": "worker", "wake_mode": "mentions", "killed": False},
+    }
+    _setup_swarm(
+        ag_dir, coord_cid, members,
+        [{"seq": 1, "agent": "coordinator", "text": "[done] old round", "time": _board_time(t0)}],
+        [{"cid": coord_cid, "status": "CASCADE_RUN_STATUS_IDLE", "not_fully_idle": False,
+          "last_modified_time": _db_utc(t0), "last_user_input_time": _db_utc(t0 - 5)}],
+        mtime=t0,
+    )
+    os.utime(ag_dir / "brain" / coord_cid, (t0, t0))
+
+    with Outbox(":memory:", clock=lambda: _v1_utc(now[0])) as q:
+        antigravity_hook.observe({"hookEventName": "PreInvocation", "conversationId": coord_cid, "turnId": "t1"}, redactor, q, antigravity_dir=ag_dir)
+        now[0] = t0 + 1.0
+        antigravity_hook.observe({"hookEventName": "Stop", "conversationId": coord_cid, "turnId": "t1", "terminationReason": "NO_TOOL_CALL"}, redactor, q, antigravity_dir=ag_dir)
+        assert get_swarm_settled(q.db, run_id) is not None
+
+        # Create 68 newer brain conversation directories so `coord-rank-65` falls outside top-64 scan (`meta.swarm is None`)
+        for idx in range(68):
+            newer_dir = ag_dir / "brain" / f"newer-conv-{idx:03d}"
+            newer_dir.mkdir(parents=True, exist_ok=True)
+            os.utime(newer_dir, (t0 + 10.0 + idx, t0 + 10.0 + idx))
+        invalidate_antigravity_swarm_cache()
+
+        now[0] = t0 + 100.0
+        antigravity_hook.observe({"hookEventName": "PreInvocation", "conversationId": coord_cid, "turnId": "t2"}, redactor, q, antigravity_dir=ag_dir)
+        assert get_swarm_settled(q.db, run_id) is None

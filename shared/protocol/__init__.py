@@ -14,6 +14,7 @@ from .control import (
     validate_pending_action,
     validate_scope,
 )
+from ._snapshot_retention import DEFAULT_MAX_HISTORY_RUNS
 from .reducer import ApplyResult, Reducer, link_health, merge_remote_snapshot, run_identity
 from .telemetry import (
     ACTIVITY_KINDS,
@@ -52,6 +53,7 @@ __all__ = [
     "CONTROL_KINDS",
     "CONTROL_SCOPES",
     "CYCLE_WINDOW_KINDS",
+    "DEFAULT_MAX_HISTORY_RUNS",
     "DELIVERY_STATES",
     "DISPLAY_FIELDS",
     "FAILURE_REASONS",

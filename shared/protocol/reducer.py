@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from ._ordering import IPC_SETTLEMENT_PRODUCER, _DisplayField, _Order, _Stamp, _UnkeyedResolutions
+from ._snapshot_retention import DEFAULT_MAX_HISTORY_RUNS, prune_snapshot_runs, validate_max_history_runs
 from .telemetry import (
     DISPLAY_FIELDS, TELEMETRY_FIELDS, _DEFS, _parse_iso_utc, _utc, _valid, _validate, _wire_time, validate_event,
 )
@@ -352,7 +353,7 @@ class Reducer:
     """One ordered caller per authority. Persist its event log and snapshot version floor."""
 
     def __init__(self, *, snapshot_version=0, stale_after_seconds=90, authority_id=None,
-                 max_timeline_entries: int | None = None):
+                 max_timeline_entries: int | None = None, max_history_runs: int | None = DEFAULT_MAX_HISTORY_RUNS):
         if authority_id is not None:
             _validate(authority_id, "Id")
         self.authority_id = authority_id
@@ -362,6 +363,7 @@ class Reducer:
             raise ValueError("Invalid heartbeat threshold")
         if max_timeline_entries is not None and (type(max_timeline_entries) is not int or max_timeline_entries < 0):
             raise ValueError("Invalid timeline capacity")
+        self._max_history_runs = validate_max_history_runs(max_history_runs)
         self._version, self._stale_after, self._max_timeline = snapshot_version, stale_after_seconds, max_timeline_entries
         self._runs, self._ids, self._positions, self._high_seq = {}, {}, set(), {}
         self._cursor_seq = 0
@@ -448,12 +450,10 @@ class Reducer:
         """Emit a new authoritative version, including heartbeat-only time transitions."""
         now = _utc(now_utc)
         runs = [self._runs[k].view() for k in sorted(self._runs) if self._runs[k].current is not None]
-        pending = sorted((v for r in self._runs.values() for v in r.pending_items()),
-                         key=_priority)
-        groups = defaultdict(lambda: {"run_ids": [], "tasks": defaultdict(list),
-                                      "independent_sessions": defaultdict(list)})
-        counts = {k: dict(supported=0, unsupported=0, unknown=0)
-                  for k in ("approval_wait", "parent_relation")}
+        pending = sorted((v for r in self._runs.values() for v in r.pending_items()), key=_priority)
+        runs = prune_snapshot_runs(runs, pending, now, max_history_runs=self._max_history_runs, utc_parser=_utc)
+        groups = defaultdict(lambda: {"run_ids": [], "tasks": defaultdict(list), "independent_sessions": defaultdict(list)})
+        counts = {k: dict(supported=0, unsupported=0, unknown=0) for k in ("approval_wait", "parent_relation")}
         for run in runs:
             group = groups[run["project_id"]]
             group["run_ids"].append(run["run_id"])
