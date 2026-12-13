@@ -2,6 +2,21 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.6] - 2026-12-13
+
+Antigravity dual-pool ring quota UI, native Swarm session detection, and automatic 100-run history snapshot pruning.
+
+### Antigravity Quota & Android / Desktop UI (`collector/`, `desktop_runtime/`, `desktop_ui/`, `android/`)
+- **Dual-pool multi-window quota preservation (`collector/usage_online_probes.py`, `usage_online_parsers.py`, `usage_probe_common.py`, `desktop_runtime/_status_board_quota.py`, `desktop_ui/status_board_cards.py`)**: Preserved separate Antigravity model pools (`Gemini` / `Claude`) and window scopes (`7d` / `5h`) via `agy usage --json` (with `agy -p "/usage"` 4-column TSV fallback) inside the existing 6-field V1 `UsageBucket` schema; aligned Chinese labels (`七天限额` / `5 小时限额`) and color thresholds on desktop, and prevented sibling-window expiration from mislabeling valid explicit split-window 100% buckets as pending refresh.
+- **Compact Android Plan B ring matrix & drawer polish (`android/.../UsageQuotaRingComponents.kt`, `UsageQuotaModels.kt`, `UsageQuotaFormat.kt`, `UsageSummaryCard.kt`, `SampleScenarios.kt`)**: Replaced tall full-width progress bars on Antigravity quota cards with compact dual-pool ring rows (`60-100%` green, `26-59%` blue, `11-25%` amber with `▲`, `0-10%` red with `!`, and 8-dash gray pending rings), slimmed the drawer collapse bar to `26dp`, and removed duplicated second-line WorkBuddy usage text.
+
+### Antigravity Native Swarm Detection (`collector/`, `desktop_runtime/`)
+- **Accurate native Swarm liveness & hook/reconciler symmetry (`collector/antigravity_swarm.py`, `_antigravity_swarm_signals.py`, `_antigravity_swarm_store.py`, `adapters/antigravity_hook.py`, `reconciler.py`, `telemetry_loop.py`, `desktop_runtime/_core_ipc.py`, `_hook_ipc_fallback.py`)**: Fixed Proto3 `StopHookArgs.fully_idle=false` zero-value omission misclassifying active Swarm coordinators as ended; integrated `.system_generated/swarm/` (`swarm.json`, `members.json`, `board.jsonl`) and `conversation_summaries.db` across realtime Hooks and background reconciliation with cross-worktree project inheritance, auxiliary role (`monitor` / `narrator`) heartbeat isolation, `600s` stall / offline safe `run.idle` fallback, structured `runtime-state.json` & Windows PowerShell `-EncodedCommand` ownership checks, and symmetric direct/sandbox-IPC settlement locks and reopen turn aliases.
+
+### Bounded Mobile Session History & Packaging (`shared/protocol/`, `packaging/`, `versionCode = 32`, `versionName = "1.3.6"`)
+- **Automatic 100-history-run snapshot pruning (`shared/protocol/_snapshot_retention.py`, `shared/protocol/reducer.py`)**: Capped non-active historical runs in `MonitorSnapshot` projections to `100` across both LAN and remote relays while unconditionally preserving all pending attention items, active runs (`running` / `approval_requested` / `awaiting_reply`), and up to 32 levels of cycle-safe ancestor runs; prioritized recent 24-hour `failed` runs before trimming older ended/`idle` history and recomputed `projects`, `summary`, and `capabilities_summary` to preserve V1 schema and `SyncCoordinator` invariants without mutating underlying `events` or `hook_sessions` tables.
+- **Release metadata (`pyproject.toml`, `android/app/build.gradle.kts`, `packaging/`, `README.md`, `README.zh-CN.md`, `assets/readme/*.svg`)**: Bumped desktop, macOS, Windows, and Android metadata to `1.3.6` (`versionCode = 32`).
+
 ## [1.3.5] - 2026-12-13
 
 Reliability, opt-out integrity, Android LAN Control v2 lifecycle hardening, relay memory/payload bounds, and CI stability patch release.

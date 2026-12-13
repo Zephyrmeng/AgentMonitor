@@ -77,7 +77,7 @@ def _wire_loopback_ipc(monkeypatch, core) -> list[dict]:
         ipc_port=49152,
         ipc_bearer="tok-r3",
         state_path=core.controller.state_path,
-        version="1.3.5",
+        version="1.3.6",
         launch_id=st.launch_id,
         pid=os.getpid(),
     )

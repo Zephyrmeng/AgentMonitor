@@ -101,7 +101,7 @@ def _build_real_asgi_ipc(tmp_path: Path, monkeypatch):
     port, hook_bearer = 18791, "hook-secret-r4"
     route_path = write_route_config(
         data_dir, ipc_port=port, ipc_bearer=hook_bearer, state_path=state_path,
-        version="1.3.5", launch_id=launch_id, pid=os.getpid(),
+        version="1.3.6", launch_id=launch_id, pid=os.getpid(),
     )
     client = TestClient(create_ipc_app(core, port, "gui-secret-r4", hook_bearer=hook_bearer))
     exchanges: list[tuple[int, dict, dict]] = []
