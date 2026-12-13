@@ -16,7 +16,7 @@ from ._win_codex_liveness import (
     lease_matches_in_tx,
     load_host_leases,
 )
-from .antigravity_swarm import sync_active_antigravity_swarms
+from .antigravity_swarm import is_source_opted_out, sync_active_antigravity_swarms
 from .claude_statusline_bridge import format_utc
 from .dsh_projcache_poller import DshProjcachePoller
 from .liveness import find_stale_codex_sessions, probe_live_codex_jsonl
@@ -355,6 +355,7 @@ class TelemetryLoop:
         non_codex = {
             rid: info for rid, info in open_all.items()
             if info.get("source") not in ("codex_cli", "codex_desktop")
+            and not is_source_opted_out(self.state_dir, info.get("source"))
         }
         emitted: list[dict] = []
         if non_codex:
@@ -374,17 +375,18 @@ class TelemetryLoop:
                 event = outbox.reconcile_hook_session(run_id, kind, cutoff_epoch=cutoff)
                 if event is not None:
                     emitted.append(event)
-        emitted.extend(
-            sync_active_antigravity_swarms(
-                outbox,
-                antigravity_dir=self.antigravity_dir,
-                state_dir=self.state_dir,
-                mapping_path=self.mapping_path,
-                allow_default_dirs=self._enable_default_probes,
-                pbtxt_title_extractor=_extract_top_level_pbtxt_title_raw,
-                now_ts=now_ts,
+        if not is_source_opted_out(self.state_dir, "antigravity"):
+            emitted.extend(
+                sync_active_antigravity_swarms(
+                    outbox,
+                    antigravity_dir=self.antigravity_dir,
+                    state_dir=self.state_dir,
+                    mapping_path=self.mapping_path,
+                    allow_default_dirs=self._enable_default_probes,
+                    pbtxt_title_extractor=_extract_top_level_pbtxt_title_raw,
+                    now_ts=now_ts,
+                )
             )
-        )
         return emitted
 
     def sweep_stale_codex(self, outbox, now_monotonic: float) -> list[dict]:
@@ -402,7 +404,7 @@ class TelemetryLoop:
         try:
             now_ts = float(self.clock())
             cutoff = now_ts - self.stale_grace_seconds
-            if self.liveness_probe is not None or use_win_leases:
+            if (self.liveness_probe is not None or use_win_leases) and not is_source_opted_out(self.state_dir, "codex"):
                 open_sessions = outbox.open_codex_sessions()
                 if open_sessions:
                     live_paths = self.liveness_probe() if self.liveness_probe is not None else None

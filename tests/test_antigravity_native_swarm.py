@@ -142,6 +142,7 @@ def test_native_swarm_full_lifecycle_worktree_inheritance_handoff_aux_and_reuse(
     redactor = Redactor(mapping_cfg)
 
     now = [1_765_600_000.0]
+    monkeypatch.setattr("collector.antigravity_swarm.time.time", lambda: now[0])
     coord_cid, w1_cid, w2_cid, mon_cid = "coord-uuid-001", "worker-core-001", "worker-ui-002", "worker-mon-003"
     members = {
         "coordinator": {"conversation_id": coord_cid, "role": "coordinator", "wake_mode": "mentions", "killed": False},

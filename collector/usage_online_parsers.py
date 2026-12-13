@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import re
 
 from collector.claude_statusline_bridge import format_utc, normalize_pct, parse_timestamp
@@ -19,11 +20,11 @@ from collector.usage_probe_common import mark_expired_windows, format_plan_label
 
 _AUTH_ERROR_TEXT_RE = re.compile(
     r"\b(?:not\s+logged\s+in|login\s+required|please\s+(?:sign|log)\s+in|unauthenticated|"
-    r"authentication\s+(?:failed|required|expired)|token\s+expired|unauthorized)\b",
+    r"auth(?:entication)?\s+(?:error|failed|required|expired)|token\s+expired|unauthorized)\b",
     re.I,
 )
 _PCT_LINE_RE = re.compile(
-    r"(?P<label>[A-Za-z0-9/+&_ .()-]{2,44}?)[\s:|–-]+(?P<pct>\d{1,3}(?:\.\d+)?)\s*%\s*"
+    r"(?P<label>[A-Za-z0-9/+&_ .()-]{2,44}?)[\s:|–-]+(?<![-\d])(?P<pct>\d{1,3}(?:\.\d+)?)\s*%\s*"
     r"(?P<dir>remaining|left|available|used|consumed|剩余|可用|已用)?",
     re.I,
 )
@@ -38,7 +39,7 @@ _RESET_IN_RE = re.compile(
     re.I,
 )
 _TSV_PCT_RE = re.compile(
-    r"(?P<pct>\d{1,3}(?:\.\d+)?)\s*%\s*(?P<dir>remaining|left|available|used|consumed|剩余|可用|已用)?",
+    r"^\s*(?P<pct>\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?P<dir>remaining|left|available|used|consumed|剩余|可用|已用))?\s*\Z",
     re.I,
 )
 _ISO_UTC_INLINE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\b")
@@ -91,18 +92,34 @@ def _infer_antigravity_window_kind(text: object, explicit: object = None) -> str
     return "credits" if "credit" in low else "rolling"
 
 
+def _bounded_float(raw: object, hi: float) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw or len(raw) > 64:
+            return None
+    elif not isinstance(raw, (int, float)):
+        return None
+    try:
+        val = float(raw)
+    except (ValueError, OverflowError, TypeError):
+        return None
+    return val if (math.isfinite(val) and 0.0 <= val <= hi) else None
+
+
 def _extract_bucket_used_pct(item: dict) -> int | float | None:
     used = item.get("used_pct", item.get("used_percent", item.get("used_percentage")))
     if isinstance(used, bool):
         used = None
     if used is None and item.get("remaining_fraction") is not None:
-        frac = nonneg_number(item.get("remaining_fraction"))
-        if frac is not None and 0.0 <= float(frac) <= 1.0:
-            used = round(max(0.0, (1.0 - float(frac)) * 100.0), 2)
+        frac = _bounded_float(item.get("remaining_fraction"), 1.0)
+        if frac is not None:
+            used = round(max(0.0, (1.0 - frac) * 100.0), 2)
     if used is None and item.get("remaining_pct", item.get("remaining_percent")) is not None:
-        rem = nonneg_number(item.get("remaining_pct", item.get("remaining_percent")))
-        if rem is not None and float(rem) <= 100.0:
-            used = round(max(0.0, 100.0 - float(rem)), 2)
+        rem = _bounded_float(item.get("remaining_pct", item.get("remaining_percent")), 100.0)
+        if rem is not None:
+            used = round(max(0.0, 100.0 - rem), 2)
     if used is None:
         used = _ratio_to_pct(item.get("used"), item.get("limit"))
     return normalize_pct(used) if used is not None else None
@@ -110,9 +127,12 @@ def _extract_bucket_used_pct(item: dict) -> int | float | None:
 
 def _parse_text_reset(text: str, now_dt: datetime) -> str | None:
     if (rm := _RESET_IN_RE.search(text)):
-        d, h, mn = int(rm.group("d") or 0), int(rm.group("h") or 0), int(rm.group("m") or 0)
-        if d or h or mn:
-            return format_utc(now_dt + timedelta(days=d, hours=h, minutes=mn))
+        try:
+            d, h, mn = int(rm.group("d") or 0), int(rm.group("h") or 0), int(rm.group("m") or 0)
+            if (d or h or mn) and d <= 3660 and h <= 87840 and mn <= 5270400:
+                return format_utc(now_dt + timedelta(days=d, hours=h, minutes=mn))
+        except (ValueError, OverflowError):
+            return None
     if (iso_m := _ISO_UTC_INLINE_RE.search(text)):
         return format_utc(parse_timestamp(iso_m.group(0)))
     return format_utc(parse_timestamp(text)) if "T" in text else None
@@ -199,7 +219,7 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
                 reset_raw = parts[3] if len(parts) >= 4 else ""
                 if any(tok in f"{win_raw} {pct_raw}".lower() for tok in ("unavailable", "disabled")):
                     continue
-                pm_pct = _TSV_PCT_RE.search(pct_raw)
+                pm_pct = _TSV_PCT_RE.fullmatch(pct_raw)
                 val = nonneg_number(pm_pct.group("pct")) if pm_pct else None
                 if val is None or val > 100:
                     continue
@@ -218,13 +238,17 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
                 if _GROUP_HEADER_RE.fullmatch(clean_line) and not clean_line.lower().startswith(("plan", "quota", "usage", "limit")):
                     current_pool = sanitize_display_text(clean_line, max_len=32)
                 continue
+            if any(tok in clean_line.lower() for tok in ("unavailable", "disabled")):
+                continue
             label = m.group("label").strip()
             val = nonneg_number(m.group("pct"))
             if val is None or val > 100:
                 continue
             direction = (m.group("dir") or "remaining").lower()
             used_pct = float(val) if direction in ("used", "consumed", "已用") else max(0.0, 100.0 - float(val))
-            wkind = _infer_antigravity_window_kind(clean_line)
+            wkind = _infer_antigravity_window_kind(label)
+            if wkind == "rolling" and current_pool:
+                wkind = _infer_antigravity_window_kind(current_pool)
             if current_pool and current_pool.lower() not in label.lower() and wkind != "rolling":
                 bid, blabel = _pool_window_identity(current_pool, "", wkind, "pool")
             else:

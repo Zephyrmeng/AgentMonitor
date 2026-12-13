@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import re
 
+from collector._antigravity_swarm_signals import resolve_reopened_turn
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.local_titles import AntigravityLocalMetadata, lookup_antigravity_metadata
 from collector.redactor import UNMAPPED_PROJECT, alias, sanitize_display_text
@@ -224,12 +225,24 @@ def _apply_activity(
             identity["activity_detail"] = clean_det
 
 
+def _lookup_frozen_identity(queue, run_id: str) -> dict | None:
+    for attr in ("import_identity", "frozen_identity"):
+        fn = getattr(queue, attr, None)
+        if callable(fn):
+            res = fn(run_id)
+            if isinstance(res, dict):
+                return res
+    return None
+
+
 def _align_worker_project(identity: dict, session: str, meta: AntigravityLocalMetadata, redactor, queue, frozen) -> None:
     """Align isolated-worktree Swarm workers to coordinator project_id while preserving worker worktree_id."""
     if isinstance(frozen, dict):
+        for key in ("project_id", "worktree_id", "task_id", "task_id_confirmed"):
+            if key in frozen:
+                identity[key] = frozen[key]
         frozen_pid = frozen.get("project_id")
-        if isinstance(frozen_pid, str) and frozen_pid and frozen_pid != UNMAPPED_PROJECT and identity.get("project_id") != frozen_pid:
-            identity["project_id"] = frozen_pid
+        if isinstance(frozen_pid, str) and frozen_pid and frozen_pid != UNMAPPED_PROJECT:
             if meta.swarm and meta.swarm.coordinator_workspace_path:
                 _, cname = redactor.independent_with_project_name("antigravity", meta.swarm.swarm_id, meta.swarm.coordinator_workspace_path)
                 if cname:
@@ -252,8 +265,8 @@ def _align_worker_project(identity: dict, session: str, meta: AntigravityLocalMe
                 identity["project_name"] = c_name
             return
     parent_run = identity.get("parent_run_id")
-    if parent_run and hasattr(queue, "frozen_identity"):
-        p_frozen = queue.frozen_identity(parent_run)
+    if parent_run:
+        p_frozen = _lookup_frozen_identity(queue, parent_run)
         p_pid = p_frozen.get("project_id") if isinstance(p_frozen, dict) else None
         if isinstance(p_pid, str) and p_pid and p_pid != UNMAPPED_PROJECT:
             identity["project_id"] = p_pid
@@ -310,14 +323,16 @@ def observe(
     raw_parent = record.get("parentConversationId") or record.get("parent_conversation_id")
     raw_root = record.get("rootConversationId") or record.get("root_conversation_id")
     raw_agent_name = sanitize_display_text(record.get("agentName") or record.get("agent_name"), max_len=64)
-    frozen = queue.frozen_identity(identity["run_id"]) if hasattr(queue, "frozen_identity") else None
-    if isinstance(raw_parent, str) and raw_parent.strip() and raw_parent.strip() != session:
-        identity["parent_run_id"] = alias("run", "antigravity", raw_parent.strip())
-        identity["capabilities"]["parent_relation"] = "supported"
-    elif isinstance(frozen, dict):
+    frozen = _lookup_frozen_identity(queue, identity["run_id"])
+    if isinstance(frozen, dict):
         if frozen.get("parent_run_id"):
             identity["parent_run_id"] = frozen["parent_run_id"]
             identity["capabilities"]["parent_relation"] = "supported"
+        elif "parent_run_id" in frozen:
+            identity["parent_run_id"] = None
+    elif isinstance(raw_parent, str) and raw_parent.strip() and raw_parent.strip() != session:
+        identity["parent_run_id"] = alias("run", "antigravity", raw_parent.strip())
+        identity["capabilities"]["parent_relation"] = "supported"
     else:
         meta_parent = local_meta().parent_conversation_id
         fallback_root = (
@@ -366,7 +381,10 @@ def observe(
 
     _apply_activity(identity, record, name, kind, activity_classifier, is_subagent=is_subagent, meta=meta)
     turn = record.get("turnId")
-    turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
+    raw_turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
+    turn_alias = resolve_reopened_turn(
+        queue, identity["run_id"], raw_turn_alias, clear_all=(name == "SessionStart"),
+    )
     accept_raw_sid, accept_failure_reason = _accepted_hook_kwargs(queue)
     extra = {}
     if accept_raw_sid:

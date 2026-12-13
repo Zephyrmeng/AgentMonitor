@@ -149,11 +149,18 @@ def test_default_agy_cli_runner_prefers_usage_json_and_falls_back_unless_auth_er
 
 
 def test_normalize_antigravity_buckets_and_desktop_quota_labels_and_thresholds():
-    # Single Gemini bucket keeps legacy id="gemini", multi-window keeps distinct IDs
-    single = normalize_antigravity_buckets([
-        {"bucket_id": "gemini_5h", "bucket_label": "Gemini · 5h", "window_kind": "5h", "used_pct": 10},
+    # Legacy unsplit single Gemini bucket collapses to id="gemini"; explicit split window keeps "gemini_7d" (V136-R1-07)
+    legacy_single = normalize_antigravity_buckets([
+        {"bucket_id": "gemini-pro", "bucket_label": "Gemini Pro", "window_kind": "5h", "used_pct": 10},
     ])
-    assert single[0]["bucket_id"] == "gemini" and single[0]["bucket_label"] == "Gemini"
+    assert legacy_single[0]["bucket_id"] == "gemini" and legacy_single[0]["bucket_label"] == "Gemini"
+    assert legacy_single[0]["is_primary_bucket"] is True
+
+    split_single = normalize_antigravity_buckets([
+        {"bucket_id": "gemini_7d", "bucket_label": "Gemini · 7d", "window_kind": "7d", "used_pct": 0},
+    ])
+    assert split_single[0]["bucket_id"] == "gemini_7d" and split_single[0]["bucket_label"] == "Gemini · 7d"
+    assert split_single[0]["is_primary_bucket"] is True
 
     # Desktop short Chinese labels + 25%/10% threshold alignment
     summary = {
@@ -202,3 +209,74 @@ def test_normalize_antigravity_buckets_and_desktop_quota_labels_and_thresholds()
     }
     legacy_item = {i["brand_id"]: i for i in project_quota_items(legacy, now=NOW_DT)}["antigravity"]
     assert legacy_item["display_value"] == "配额池 B 7天 剩 85%"
+
+
+def test_astra_r1_quota_edge_cases_dedup_bounds_overflow_window_and_auth(monkeypatch):
+    # V136-R1-07: Gemini 5h unavailable leaves explicit gemini_7d intact with used_pct=0
+    partial_gem = {
+        "groups": [{
+            "name": "Gemini",
+            "buckets": [
+                {"id": "g7", "name": "Weekly Limit Remaining", "window": "7d", "remaining_fraction": 1.0},
+                {"id": "g5", "name": "Five Hour Limit Remaining", "window": "5h"},
+            ],
+        }],
+    }
+    parsed_partial = parse_antigravity_cli_usage_output(json.dumps(partial_gem), now=NOW_DT)
+    assert parsed_partial is not None
+    assert parsed_partial["buckets"] == [{
+        "bucket_id": "gemini_7d", "bucket_label": "Gemini · 7d", "window_kind": "7d",
+        "is_primary_bucket": True, "used_pct": 0, "reset_at": None,
+    }]
+
+    # V136-R1-09: 96-char long duplicate bucket_ids never collide after [:96] truncation
+    long_id = "pool_" + ("a" * 91)
+    assert len(long_id) == 96
+    deduped = normalize_antigravity_buckets([
+        {"bucket_id": long_id, "bucket_label": "Custom A", "window_kind": "7d", "used_pct": 10},
+        {"bucket_id": long_id, "bucket_label": "Custom B", "window_kind": "5h", "used_pct": 20},
+        {"bucket_id": long_id, "bucket_label": "Custom C", "window_kind": "daily", "used_pct": 30},
+    ])
+    ids = [b["bucket_id"] for b in deduped]
+    assert len(set(ids)) == 3 and all(len(i) <= 96 for i in ids)
+
+    # V136-R1-10: Out-of-range remaining_fraction (1.00001 / -0.01 / 10**400) rejected before rounding
+    bad_json = {
+        "groups": [{
+            "name": "Gemini",
+            "buckets": [
+                {"id": "over", "name": "Weekly", "window": "7d", "remaining_fraction": 1.00001},
+                {"id": "neg", "name": "Five Hour", "window": "5h", "remaining_fraction": -0.00001},
+                {"id": "huge", "name": "Daily", "window": "daily", "remaining_fraction": 10**400},
+                {"id": "ok", "name": "Monthly", "window": "monthly", "remaining_fraction": 0.75},
+            ],
+        }],
+    }
+    res_bounds = parse_antigravity_cli_usage_output(json.dumps(bad_json), now=NOW_DT)
+    assert res_bounds is not None
+    assert [(b["bucket_id"], b["used_pct"]) for b in res_bounds["buckets"]] == [("gemini_monthly", 25)]
+
+    # V136-R1-10 & R1-11: TSV anchored %, plain-text disabled/unavailable filter, huge reset days, and "Weekly ... resets in 5h"
+    tricky_text = "\n".join([
+        "Gemini\tWeekly Limit\t-100%\t2026-12-18T06:00:00Z",
+        "Gemini\tFive Hour Limit\t1100%\t2026-12-13T07:30:00Z",
+        "Disabled Model: 50% remaining (disabled)",
+        "Unavailable Model: 40% remaining unavailable",
+        "Weekly Limit Remaining: 80% remaining resets in 5h",
+        "Daily Limit Remaining: 60% remaining resets in 999999999999d",
+    ])
+    res_tricky = parse_antigravity_cli_usage_output(tricky_text, now=NOW_DT)
+    assert res_tricky is not None
+    assert [(b["window_kind"], b["used_pct"], b["reset_at"]) for b in res_tricky["buckets"]] == [
+        ("7d", 20, "2026-12-13T08:00:00Z"),
+        ("daily", 40, None),
+    ]
+
+    # V136-R1-14: Short "auth error" / "auth failed" does not retry fallback command
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda cmd, **kw: (calls.append(cmd), subprocess.CompletedProcess(cmd, 1, "", "CLI auth error: token missing"))[1],
+    )
+    rc, _, err = default_agy_cli_runner("/opt/homebrew/bin/agy", timeout=4.0)
+    assert rc == 1 and "auth error" in err and len(calls) == 1

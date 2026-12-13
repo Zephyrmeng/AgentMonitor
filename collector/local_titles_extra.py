@@ -34,12 +34,12 @@ def _is_safe_id(value: object) -> bool:
 
 
 def _resolve_with_fallbacks(
-    explicit: str | Path | None, env_key: str, default_rel: str, fallback_envs: tuple[str, ...] = (),
+    explicit: str | Path | None, env_key: str | None, default_rel: str, fallback_envs: tuple[str, ...] = (),
 ) -> Path | None:
     if explicit is not None:
         raw = str(explicit).strip()
         return Path(raw).expanduser() if raw else None
-    if env_key in os.environ:
+    if isinstance(env_key, str) and env_key in os.environ:
         raw = os.environ[env_key].strip()
         return Path(raw).expanduser() if raw else None
     for key in fallback_envs:

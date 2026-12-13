@@ -47,7 +47,10 @@ def nonneg_number(value) -> int | float | None:
             return None
     if not isinstance(value, (int, float)):
         return None
-    val = float(value)
+    try:
+        val = float(value)
+    except (ValueError, OverflowError, TypeError):
+        return None
     if not math.isfinite(val) or val < 0.0:
         return None
     rounded = round(val, 4)
@@ -63,12 +66,12 @@ def format_plan_label(raw_plan) -> str | None:
 
 
 def resolve_single_dir(
-    explicit: str | Path | None, env_key: str, default_rel: str, fallback_envs: tuple[str, ...] = (),
+    explicit: str | Path | None, env_key: str | None, default_rel: str, fallback_envs: tuple[str, ...] = (),
 ) -> Path | None:
     if explicit is not None:
         raw = str(explicit).strip()
         return Path(raw).expanduser() if raw else None
-    if env_key in os.environ:
+    if isinstance(env_key, str) and env_key in os.environ:
         raw = os.environ[env_key].strip()
         return Path(raw).expanduser() if raw else None
     for key in fallback_envs:
@@ -290,13 +293,17 @@ def normalize_antigravity_buckets(buckets: object, *, now=None) -> list[dict]:
     """Normalize and sort Antigravity quota buckets, keeping Gemini primary and multi-window IDs distinct."""
     if not isinstance(buckets, (list, tuple)):
         return []
-    parsed_items: list[tuple[int, bool, bool, str, dict]] = []
+    parsed_items: list[tuple[int, bool, bool, bool, str, dict]] = []
     pool_first_idx: dict[str, int] = {}
     for idx, raw in enumerate(buckets):
         if not isinstance(raw, dict):
             continue
         raw_id = raw.get("bucket_id") or raw.get("id") or f"bucket_{idx + 1}"
         raw_label = raw.get("bucket_label") or raw.get("label") or str(raw_id)
+        explicit_win = bool(
+            (isinstance(raw_id, str) and _POOL_SUFFIX_RE.search(raw_id.strip()))
+            or (isinstance(raw_label, str) and "·" in raw_label)
+        )
         bid = _sanitize_bucket_id(raw_id, f"bucket_{idx + 1}")
         blabel = sanitize_display_text(str(raw_label), max_len=64) or f"Pool {idx + 1}"
         wkind = raw.get("window_kind") if isinstance(raw.get("window_kind"), str) and raw["window_kind"] in _VALID_BUCKET_WINDOWS else "rolling"
@@ -311,42 +318,50 @@ def normalize_antigravity_buckets(buckets: object, *, now=None) -> list[dict]:
             "bucket_id": bid, "bucket_label": blabel, "window_kind": wkind,
             "is_primary_bucket": False, "used_pct": pct, "reset_at": format_utc(reset_dt),
         }
-        parsed_items.append((idx, is_gem, raw.get("is_primary_bucket") is True, pool_key, entry))
+        parsed_items.append((idx, is_gem, raw.get("is_primary_bucket") is True, explicit_win, pool_key, entry))
 
     if not parsed_items:
         return []
-    gemini_indices = [i for i, (_, is_gem, _, _, _) in enumerate(parsed_items) if is_gem]
+    gemini_indices = [i for i, (_, is_gem, _, _, _, _) in enumerate(parsed_items) if is_gem]
     if len(gemini_indices) == 1:
         pos = gemini_indices[0]
-        parsed_items[pos][4].update(bucket_id="gemini", bucket_label="Gemini", is_primary_bucket=True)
+        gem_entry = parsed_items[pos][5]
+        if parsed_items[pos][3]:
+            gem_entry["is_primary_bucket"] = True
+        else:
+            gem_entry.update(bucket_id="gemini", bucket_label="Gemini", is_primary_bucket=True)
     elif len(gemini_indices) > 1:
         marked_gem = next((i for i in gemini_indices if parsed_items[i][2]), None)
         if marked_gem is None:
-            marked_gem = min(gemini_indices, key=lambda i: (_WINDOW_SORT_ORDER.get(parsed_items[i][4]["window_kind"], 9), parsed_items[i][0]))
-        parsed_items[marked_gem][4]["is_primary_bucket"] = True
+            marked_gem = min(gemini_indices, key=lambda i: (_WINDOW_SORT_ORDER.get(parsed_items[i][5]["window_kind"], 9), parsed_items[i][0]))
+        parsed_items[marked_gem][5]["is_primary_bucket"] = True
     else:
-        primary_pos = next((i for i, (_, _, marked, _, _) in enumerate(parsed_items) if marked), None)
+        primary_pos = next((i for i, (_, _, marked, _, _, _) in enumerate(parsed_items) if marked), None)
         if primary_pos is not None:
-            parsed_items[primary_pos][4]["is_primary_bucket"] = True
+            parsed_items[primary_pos][5]["is_primary_bucket"] = True
 
     ordered = sorted(
         parsed_items,
         key=lambda item: (
             0 if item[1] else 1,
-            pool_first_idx[item[3]],
-            _WINDOW_SORT_ORDER.get(item[4]["window_kind"], 9),
+            pool_first_idx[item[4]],
+            _WINDOW_SORT_ORDER.get(item[5]["window_kind"], 9),
             item[0],
         ),
     )
     seen_ids: set[str] = set()
     result: list[dict] = []
-    for _, _, _, _, entry in ordered[:6]:
+    for _, _, _, _, _, entry in ordered[:6]:
         bid = entry["bucket_id"]
         if bid in seen_ids:
             suffix = 2
-            while f"{bid}_{suffix}" in seen_ids:
+            while True:
+                sfx = f"_{suffix}"
+                cand = f"{bid[:96 - len(sfx)]}{sfx}"
+                if cand not in seen_ids:
+                    entry["bucket_id"] = cand
+                    break
                 suffix += 1
-            entry["bucket_id"] = f"{bid}_{suffix}"[:96]
         seen_ids.add(entry["bucket_id"])
         result.append(entry)
     return result

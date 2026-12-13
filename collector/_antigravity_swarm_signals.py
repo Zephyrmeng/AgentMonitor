@@ -22,6 +22,17 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _AUX_MEMBER_RE = re.compile(r"^(?:monitor|narrator)(?:-\d+)?$", re.I)
 _MENTION_RE = re.compile(r"(?:^|[\s(\[{,;:])@([A-Za-z0-9][A-Za-z0-9_-]{0,31})")
 _ANTIGRAVITY_REL_DIRS = (".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-ide")
+_CANONICAL_OPT_OUT_AGENTS = frozenset({
+    "antigravity", "claude", "codex", "codebuddy", "deepseek_harness",
+    "kimi_code", "qoder", "qwen_code", "workbuddy", "zcode",
+})
+_OPT_OUT_ALIASES = {
+    "claude_code": "claude", "codex_cli": "codex", "codex_desktop": "codex",
+    "cbc": "codebuddy", "kimi": "kimi_code", "qwen": "qwen_code", "qcode": "qwen_code",
+    "qoder_cli": "qoder", "qoder-cn": "qoder", "qoder_cn": "qoder", "qodercn": "qoder",
+    "qoderclicn": "qoder", "dsh": "deepseek_harness", "deepseek": "deepseek_harness",
+    "deepseek-harness": "deepseek_harness",
+}
 _SQLITE_TIMEOUT = 0.08
 MAX_SWARM_JSON_BYTES = 65536
 MAX_BOARD_TAIL_BYTES = 32768
@@ -54,6 +65,11 @@ class SwarmClusterSnapshot:
     is_active: bool
     coordinator_target_kind: str
     activity_detail: str | None
+    last_assign_epoch: float | None = None
+    coord_user_input_epoch: float | None = None
+    settled: bool = False
+    daemon_dead: bool = False
+    is_stalled: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +93,21 @@ def is_safe_ag_id(value) -> bool:
 
 def is_auxiliary_member_name(name: str) -> bool:
     return bool(_AUX_MEMBER_RE.fullmatch(name))
+
+
+def is_source_opted_out(state_dir, source: object) -> bool:
+    if not state_dir or not isinstance(source, str) or not source.strip():
+        return False
+    raw = source.strip().lower()
+    canonical = _OPT_OUT_ALIASES.get(raw, raw)
+    if canonical not in _CANONICAL_OPT_OUT_AGENTS:
+        return False
+    try:
+        base = Path(state_dir).expanduser().resolve(strict=True)
+    except (OSError, ValueError):
+        return False
+    sentinel = _safe_child(base, "opt-out", f"{canonical}.off")
+    return sentinel is not None and sentinel.is_file()
 
 
 def antigravity_candidate_dirs(antigravity_dir, artifact_dir, transcript_path) -> list[Path]:
@@ -204,29 +235,30 @@ def read_pbtxt_title(base: Path, cid: str, extractor) -> tuple[bool, str | None]
     return False, None
 
 
-def read_board_signals(swarm_dir: Path, business_names: set[str]) -> tuple[int, int, float | None, int, float | None]:
-    """Read tail of board.jsonl returning (head_seq, assign_seq, board_epoch, done_seq, done_epoch) without retaining text."""
+def read_board_signals(
+    swarm_dir: Path, business_names: set[str],
+) -> tuple[int, int, float | None, float | None, int, float | None]:
+    """Read tail of board.jsonl returning (head_seq, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch)."""
     board_path = _safe_child(swarm_dir, "board.jsonl")
     if board_path is None:
-        return 0, 0, None, 0, None
-    raw, mtime_epoch, partial = b"", None, False
+        return 0, 0, None, None, 0, None
+    raw, partial = b"", False
     try:
         fh, st = _open_regular(board_path)
         if fh is None or st is None:
-            return 0, 0, None, 0, None
+            return 0, 0, None, None, 0, None
         with fh:
-            mtime_epoch = float(st.st_mtime)
             if st.st_size > MAX_BOARD_TAIL_BYTES:
-                fh.seek(st.st_size - MAX_BOARD_TAIL_BYTES, os.SEEK_SET)
-                partial = True
+                fh.seek(st.st_size - MAX_BOARD_TAIL_BYTES - 1, os.SEEK_SET)
+                partial = fh.read(1) != b"\n"
             raw = fh.read(MAX_BOARD_TAIL_BYTES)
     except OSError:
-        return 0, 0, mtime_epoch, 0, None
+        return 0, 0, None, None, 0, None
     if partial:
         nl = raw.find(b"\n")
         raw = raw[nl + 1:] if nl >= 0 else b""
     head_seq = assign_seq = done_seq = 0
-    board_epoch, done_epoch = mtime_epoch, None
+    assign_epoch = biz_board_epoch = done_epoch = None
     lower_biz = {n.lower() for n in business_names}
     for line in raw.decode("utf-8", errors="ignore").splitlines():
         if not line.strip():
@@ -238,18 +270,59 @@ def read_board_signals(swarm_dir: Path, business_names: set[str]) -> tuple[int, 
         seq = obj.get("seq") if isinstance(obj, dict) else None
         if type(seq) is not int or seq <= 0:
             continue
+        raw_agent = obj.get("agent")
+        agent = raw_agent.strip() if isinstance(raw_agent, str) else ""
         msg_epoch = parse_board_epoch(obj.get("time"))
         if seq >= head_seq:
             head_seq = seq
-            if msg_epoch is not None:
-                board_epoch = max(board_epoch, msg_epoch) if board_epoch is not None else msg_epoch
-        if obj.get("agent") == "coordinator" and isinstance(obj.get("text"), str):
+        if msg_epoch is not None and not (agent and is_auxiliary_member_name(agent)):
+            biz_board_epoch = max(biz_board_epoch, msg_epoch) if biz_board_epoch is not None else msg_epoch
+        if agent == "coordinator" and isinstance(obj.get("text"), str):
             text = obj["text"]
             if text.lstrip()[:6].lower() == "[done]":
                 if seq >= done_seq:
-                    done_seq, done_epoch = seq, (msg_epoch if msg_epoch is not None else mtime_epoch)
+                    done_seq, done_epoch = seq, msg_epoch
             else:
                 mentions = {m.lower() for m in _MENTION_RE.findall(text)}
                 if any(m == "all" or m in lower_biz or any(b.startswith(f"{m}-") for b in lower_biz) for m in mentions):
-                    assign_seq = max(assign_seq, seq)
-    return head_seq, assign_seq, board_epoch, done_seq, done_epoch
+                    if seq >= assign_seq:
+                        assign_seq, assign_epoch = seq, msg_epoch
+    return head_seq, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch
+
+
+def record_reopened_turn(db, run_id: str, old_turn: str | None, new_turn: str | None) -> None:
+    if db is None or not old_turn or not new_turn or old_turn == new_turn:
+        return
+    try:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS hook_reopened_turns ("
+            "run TEXT PRIMARY KEY, source_turn TEXT NOT NULL, active_turn TEXT NOT NULL) WITHOUT ROWID"
+        )
+        prev = db.execute("SELECT source_turn, active_turn FROM hook_reopened_turns WHERE run=?", (run_id,)).fetchone()
+        origin = prev[0] if (prev and prev[1] == old_turn) else old_turn
+        db.execute("INSERT OR REPLACE INTO hook_reopened_turns VALUES(?,?,?)", (run_id, origin, new_turn))
+    except sqlite3.Error:
+        pass
+
+
+def resolve_reopened_turn(queue, run_id: str, turn_alias: str | None, *, clear_all: bool = False) -> str | None:
+    db = getattr(queue, "db", None)
+    if db is None:
+        return turn_alias
+    try:
+        if clear_all:
+            db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
+            return turn_alias
+        if turn_alias is None:
+            return None
+        row = db.execute("SELECT source_turn, active_turn FROM hook_reopened_turns WHERE run=?", (run_id,)).fetchone()
+        if not row:
+            return turn_alias
+        source_turn, active_turn = row
+        if turn_alias == source_turn:
+            return active_turn
+        if turn_alias != active_turn:
+            db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
+    except sqlite3.Error:
+        return turn_alias
+    return turn_alias

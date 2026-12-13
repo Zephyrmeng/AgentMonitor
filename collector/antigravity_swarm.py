@@ -18,12 +18,14 @@ from collector._antigravity_swarm_signals import (
     extract_workspace_path,
     is_auxiliary_member_name,
     is_safe_ag_id,
+    is_source_opted_out,
     parse_db_epoch,
     probe_daemons_alive,
     read_board_signals,
     read_db_rows_by_cid,
     read_json_dict_safe,
     read_pbtxt_title,
+    record_reopened_turn,
 )
 from collector._outbox_identity import _parse_utc_epoch
 from collector.local_titles_extra import _read_bounded, _resolve_with_fallbacks, _safe_child
@@ -35,6 +37,7 @@ _SWARM_RING_GRACE_S = 45.0
 _SWARM_STALL_TIMEOUT_S = 600.0
 _DAEMON_OFFLINE_GRACE_S = 15.0
 _DETAIL_UPDATE_THROTTLE_S = 5.0
+_EXPLICIT_CLOSED_STATES = frozenset({"cancelled", "failed", "completed"})
 
 _SWARM_CACHE_LOCK = threading.Lock()
 _SWARM_CACHE: dict[str, tuple[float, dict[str, SwarmClusterSnapshot], dict[str, tuple[SwarmClusterSnapshot, SwarmMemberInfo]]]] = {}
@@ -46,6 +49,7 @@ __all__ = [
     "antigravity_candidate_dirs",
     "invalidate_antigravity_swarm_cache",
     "is_safe_ag_id",
+    "is_source_opted_out",
     "lookup_antigravity_in_dir",
     "reconcile_antigravity_swarm_session",
     "sync_active_antigravity_swarms",
@@ -84,8 +88,10 @@ def _build_cluster_snapshot(
     title = sanitize_display_text(members_doc.get("title"), max_len=80) or sanitize_display_text(coord_db.get("title"), max_len=80)
 
     latest_epochs: list[float] = []
+    members_mtime: float | None = None
     try:
-        latest_epochs.append(float(os.lstat(swarm_dir / "members.json").st_mtime))
+        members_mtime = float(os.lstat(swarm_dir / "members.json").st_mtime)
+        latest_epochs.append(members_mtime)
     except OSError:
         pass
     members_by_cid = {swarm_id: _member_from_db("coordinator", swarm_id, "coordinator", {}, coord_db, latest_epochs)}
@@ -103,9 +109,9 @@ def _build_cluster_snapshot(
         if role != "coordinator" and not minfo.is_auxiliary:
             business_names.add(name)
 
-    _, assign_seq, board_epoch, done_seq, done_epoch = read_board_signals(swarm_dir, business_names)
+    _, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch = read_board_signals(swarm_dir, business_names)
     user_input_epoch = parse_db_epoch(coord_db.get("last_user_input_time"))
-    latest_epochs.extend(ts for ts in (board_epoch, user_input_epoch) if ts is not None)
+    latest_epochs.extend(ts for ts in (biz_board_epoch, assign_epoch, done_epoch, user_input_epoch) if ts is not None)
     latest_activity = max(latest_epochs) if latest_epochs else None
 
     coord_info = members_by_cid[swarm_id]
@@ -113,45 +119,57 @@ def _build_cluster_snapshot(
     live_biz = [m for m in biz_workers if not m.killed]
     total_cnt = len(live_biz)
     daemon_dead = daemons_alive is False and (latest_activity is None or (now_ts - latest_activity) >= _DAEMON_OFFLINE_GRACE_S)
-    active_cnt = sum(
-        1 for m in live_biz
-        if not daemon_dead and (
-            m.db_status == "CASCADE_RUN_STATUS_RUNNING" or m.not_fully_idle
-            or (
+    stalled = latest_activity is None or (now_ts - latest_activity) >= _SWARM_STALL_TIMEOUT_S
+
+    ring_ref_epoch = biz_board_epoch if biz_board_epoch is not None else members_mtime
+    actual_biz_running = 0
+    ringing_biz = 0
+    if not daemon_dead and not stalled:
+        for m in live_biz:
+            if m.db_status == "CASCADE_RUN_STATUS_RUNNING" or m.not_fully_idle:
+                actual_biz_running += 1
+            elif (
                 m.wake_mode == "working"
-                and (m.db_status is None or (board_epoch is not None and (now_ts - board_epoch) < _SWARM_RING_GRACE_S))
-            )
-        )
+                and m.db_status != "CASCADE_RUN_STATUS_IDLE"
+                and ring_ref_epoch is not None
+                and (now_ts - ring_ref_epoch) < _SWARM_RING_GRACE_S
+            ):
+                ringing_biz += 1
+    active_cnt = actual_biz_running + ringing_biz
+    coord_running = not (daemon_dead or stalled) and (
+        coord_info.db_status == "CASCADE_RUN_STATUS_RUNNING" or coord_info.not_fully_idle
     )
-    coord_running = not daemon_dead and (coord_info.db_status == "CASCADE_RUN_STATUS_RUNNING" or coord_info.not_fully_idle)
+    eff_done_epoch = done_epoch if done_epoch is not None else biz_board_epoch
     settled = (len(biz_workers) > 0 and total_cnt == 0) or (
         done_seq > 0 and done_seq >= assign_seq
-        and (user_input_epoch is None or done_epoch is None or done_epoch >= user_input_epoch - 2.0)
+        and (user_input_epoch is None or eff_done_epoch is None or eff_done_epoch >= user_input_epoch - 2.0)
     )
     if coord_info.killed:
         is_active, target_kind, detail = False, "run.cancelled", None
-    elif daemon_dead:
+    elif daemon_dead or daemons_alive is False:
         is_active, target_kind, detail = False, ("turn.ended" if settled else "run.idle"), None
+    elif stalled:
+        is_active, target_kind, detail = False, ("turn.ended" if settled else "run.idle"), None
+    elif settled and actual_biz_running == 0 and not coord_running:
+        is_active, target_kind, detail = False, "turn.ended", None
     elif active_cnt > 0 or coord_running:
         is_active, target_kind = True, "run.observed"
         detail = (
             f"Swarm 协同 · {active_cnt}/{total_cnt} 成员运行中" if (total_cnt > 0 and active_cnt > 0)
             else (f"Swarm 协同 · 主控编排中（{total_cnt} 成员）" if total_cnt > 0 else "Swarm 协同 · 编排准备中")
         )
-    elif settled:
-        is_active, target_kind, detail = False, "turn.ended", None
-    elif daemons_alive is False or latest_activity is None or (now_ts - latest_activity) >= _SWARM_STALL_TIMEOUT_S:
-        is_active, target_kind, detail = False, "run.idle", None
     else:
         is_active, target_kind = True, "run.observed"
         detail = f"Swarm 协同 · 等待成员响应（{total_cnt} 成员）" if total_cnt > 0 else "Swarm 协同 · 编排准备中"
     return SwarmClusterSnapshot(
         swarm_id=swarm_id, title=title, members_by_cid=members_by_cid,
         active_worker_count=active_cnt, total_worker_count=total_cnt,
-        last_done_seq=done_seq, last_assign_seq=assign_seq, last_board_epoch=board_epoch,
+        last_done_seq=done_seq, last_assign_seq=assign_seq, last_board_epoch=biz_board_epoch,
         latest_activity_epoch=latest_activity,
         coordinator_workspace_path=extract_workspace_path(coord_db.get("workspace_uris")),
         is_active=is_active, coordinator_target_kind=target_kind, activity_detail=detail,
+        last_assign_epoch=assign_epoch, coord_user_input_epoch=user_input_epoch,
+        settled=settled, daemon_dead=bool(daemon_dead or daemons_alive is False), is_stalled=stalled,
     )
 
 
@@ -269,6 +287,8 @@ def reconcile_antigravity_swarm_session(cid: str, info: dict, *, antigravity_dir
             return "run.cancelled"
         if member.role == "coordinator":
             return "keep_running" if cluster.is_active else cluster.coordinator_target_kind
+        if cluster.daemon_dead or cluster.is_stalled:
+            return "run.idle" if info.get("work_state", "running") == "running" else "keep_idle"
         if not member.not_fully_idle and member.db_status == "CASCADE_RUN_STATUS_IDLE":
             return "run.idle" if info.get("work_state", "running") == "running" else "keep_idle"
         return "keep_running"
@@ -276,7 +296,7 @@ def reconcile_antigravity_swarm_session(cid: str, info: dict, *, antigravity_dir
 
 
 def _default_hook_owned_by_instance(state_dir) -> bool:
-    cfg_base = _resolve_with_fallbacks(None, None, ".gemini/config")
+    cfg_base = _resolve_with_fallbacks(None, "AGENT_MONITOR_GEMINI_CONFIG_DIR", ".gemini/config")
     if cfg_base is None or not cfg_base.is_dir():
         return False
     expected_state = None
@@ -299,19 +319,34 @@ def _default_hook_owned_by_instance(state_dir) -> bool:
     return False
 
 
+def _can_reopen_closed_coordinator(db, run_id: str, last_active_at: str | None, state: str | None, cluster: SwarmClusterSnapshot) -> bool:
+    if cluster.settled or cluster.daemon_dead or cluster.is_stalled:
+        return False
+    closed_ts = _parse_utc_epoch(last_active_at)
+    try:
+        row_c = db.execute("SELECT MAX(closed_at) FROM hook_closed_turns WHERE run=? AND closed_at IS NOT NULL", (run_id,)).fetchone()
+        if row_c and isinstance(row_c[0], (int, float)):
+            closed_ts = max(closed_ts, float(row_c[0])) if closed_ts is not None else float(row_c[0])
+    except sqlite3.Error:
+        pass
+    has_newer_trigger = closed_ts is not None and any(
+        ts is not None and ts > closed_ts for ts in (cluster.coord_user_input_epoch, cluster.last_assign_epoch)
+    )
+    if state in _EXPLICIT_CLOSED_STATES:
+        return has_newer_trigger
+    coord_info = cluster.members_by_cid.get(cluster.swarm_id)
+    coord_busy = bool(coord_info and (coord_info.db_status == "CASCADE_RUN_STATUS_RUNNING" or coord_info.not_fully_idle))
+    return has_newer_trigger or cluster.active_worker_count > 0 or coord_busy
+
+
 def sync_active_antigravity_swarms(
     outbox, *, antigravity_dir=None, state_dir=None, mapping_path=None, allow_default_dirs: bool = False,
     pbtxt_title_extractor=None, now_ts: float | None = None,
 ) -> list[dict]:
     if outbox is None or getattr(outbox, "db", None) is None or not hasattr(outbox, "observe_hook"):
         return []
-    if state_dir:
-        try:
-            sbase = Path(state_dir).expanduser().resolve(strict=True)
-            if (sentinel := _safe_child(sbase, "opt-out", "antigravity.off")) is not None and sentinel.exists():
-                return []
-        except (OSError, ValueError):
-            pass
+    if is_source_opted_out(state_dir, "antigravity"):
+        return []
     has_explicit_dir = antigravity_dir is not None or "AGENT_MONITOR_ANTIGRAVITY_DIR" in os.environ
     try:
         existing_ag_cids = {
@@ -335,11 +370,17 @@ def sync_active_antigravity_swarms(
             row = outbox.db.execute(
                 "SELECT identity,turn,closed,last_active_at,state FROM hook_sessions WHERE run=?", (run_id,),
             ).fetchone()
+            target_turn = None
+            old_closed_turn = None
             if row is not None:
                 raw_ident, turn, closed, last_active_at, state = row
                 if not closed and state in ("approval_requested", "awaiting_reply"):
                     continue
-                if not closed and state == "running":
+                if closed:
+                    if not _can_reopen_closed_coordinator(outbox.db, run_id, last_active_at, state, cluster):
+                        continue
+                    kind, old_closed_turn = "turn.started", turn
+                elif state == "running":
                     work = outbox.db.execute(
                         "SELECT activity,activity_detail FROM hook_turn_work WHERE run=? AND turn=?", (run_id, turn),
                     ).fetchone()
@@ -349,7 +390,10 @@ def sync_active_antigravity_swarms(
                     last_ts = _parse_utc_epoch(last_active_at)
                     if last_ts is not None and (eff_now - last_ts) < _DETAIL_UPDATE_THROTTLE_S and cur_act not in (None, "delegating"):
                         continue
-                kind = "turn.started" if (closed or state != "running") else "run.observed"
+                    kind, target_turn = "run.observed", turn
+                else:
+                    # Unclosed idle/deferred session: resume running on the exact same turn_id.
+                    kind, target_turn = "turn.started", turn
                 try:
                     identity = dict(json.loads(raw_ident))
                 except ValueError:
@@ -369,6 +413,9 @@ def sync_active_antigravity_swarms(
             identity["activity"] = "delegating"
             if cluster.activity_detail:
                 identity["activity_detail"] = cluster.activity_detail
-            if (ev := outbox.observe_hook(identity, kind, raw_session_id=coord_cid)) is not None:
+            ev = outbox.observe_hook(identity, kind, turn=target_turn, raw_session_id=coord_cid)
+            if ev is not None:
+                if old_closed_turn:
+                    record_reopened_turn(outbox.db, run_id, old_closed_turn, ev["payload"].get("turn_id"))
                 emitted.append(ev)
     return emitted
