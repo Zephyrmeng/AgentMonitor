@@ -2,6 +2,14 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.7] - 2026-12-13
+
+Real-host `agy usage --json` wrapper parsing hotfix and cleaner color-only Android quota labels.
+
+### Antigravity Quota Probe & Android UI (`collector/`, `android/`, `versionCode = 33`, `versionName = "1.3.7"`)
+- **Unwrap `agy usage --json` `command.data` envelope (`collector/usage_online_parsers.py`)**: Unwrapped `obj["command"]["data"]` returned by real `agy usage --json` CLI invocations (falling back to decoding TSV lines inside `obj["response"]` when `groups` is omitted), resolving `probe_error` on live macOS desktop runs and surfacing real `Gemini` / `Claude/GPT` dual-pool `7d` + `5h` buckets.
+- **Color-only quota percentages (`android/.../UsageQuotaModels.kt`)**: Removed `▲` and `!` symbol prefixes from low/critical quota percentages across collapsed chips, expanded rows, and Antigravity ring gauges while keeping color-tier alerts and bottleneck priority intact.
+
 ## [1.3.6] - 2026-12-13
 
 Antigravity dual-pool ring quota UI, native Swarm session detection, and automatic 100-run history snapshot pruning.

@@ -222,7 +222,7 @@ def test_r02_ipc_hook_gate_wait_renew_and_bridge_recheck_opt_out_before_returnin
         set_agent_opt_out(data_dir, "codebuddy", False)
         route_path = write_route_config(
             data_dir, ipc_port=19999, ipc_bearer="hook-tok", state_path=state_path,
-            version="1.3.6", launch_id=launch_id, control_enabled=True, pid=live_pid,
+            version="1.3.7", launch_id=launch_id, control_enabled=True, pid=live_pid,
         )
         resolved_reasons: list[str] = []
 

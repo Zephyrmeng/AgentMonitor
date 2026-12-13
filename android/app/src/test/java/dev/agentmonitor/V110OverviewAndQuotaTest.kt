@@ -190,7 +190,7 @@ class V110OverviewAndQuotaTest {
     @Test
     fun allSubPoolLowestRemainingSurfacesAntigravityClaudePoolAndRendersClearStateBadges() {
         // Antigravity has Gemini 100% remaining (0% used) and Claude/GPT 22% remaining (78% used) amidst 5 other healthy agents.
-        // Antigravity MUST bubble to index 0 with "▲剩22%" instead of being buried in +N behind 100% Gemini!
+        // Antigravity MUST bubble to index 0 with "22%" instead of being buried in +N behind 100% Gemini!
         val usage = UsageSummary(
             capturedAt = time(0),
             sources = listOf(
@@ -213,7 +213,7 @@ class V110OverviewAndQuotaTest {
         val dock = buildOverviewQuotaDockUiModel(usage, referenceNow = now, zone = zone, today = today)
         assertEquals("Antigravity", dock.items.first().displayName)
         assertEquals(22, dock.items.first().primaryRemainingPct)
-        assertEquals("▲剩22%", dock.items.first().compactChipText)
+        assertEquals("22%", dock.items.first().compactChipText)
 
         val kimiItem = dock.items.first { it.source == Source.KIMI_CODE }
         assertEquals(QuotaStateBadge.CACHED, kimiItem.stateBadge)
@@ -227,9 +227,9 @@ class V110OverviewAndQuotaTest {
             UsageSourceSummary(source = Source.CLAUDE_CODE, window5hUsedPct = 91.0),
             referenceNow = now, zone = zone, today = today,
         )
-        assertEquals("!剩9%", critical9.compactChipText)
+        assertEquals("9%", critical9.compactChipText)
         assertFalse(critical9.compactChipText.contains("✕"))
-        assertEquals("! 剩 9%", critical9.windows.single().metaText)
+        assertEquals("剩 9%", critical9.windows.single().metaText)
     }
 
     @Test
@@ -365,7 +365,7 @@ class V110OverviewAndQuotaTest {
         assertEquals(30_000L, nextReconnectWaitMillis(16_000L, interruptedEarly = false))
         assertEquals(1_000L, nextReconnectWaitMillis(16_000L, interruptedEarly = true))
         assertEquals(1_000L, nextReconnectWaitMillis(30_000L, interruptedEarly = true))
-        assertEquals("1.3.6", BuildConfig.VERSION_NAME)
-        assertEquals(32, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.7", BuildConfig.VERSION_NAME)
+        assertEquals(33, BuildConfig.VERSION_CODE)
     }
 }
