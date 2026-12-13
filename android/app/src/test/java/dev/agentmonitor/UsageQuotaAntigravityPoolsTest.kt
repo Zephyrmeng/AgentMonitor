@@ -132,6 +132,68 @@ class UsageQuotaAntigravityPoolsTest {
     }
 
     @Test
+    fun legacyThreeBucketAsymmetricSequenceMatchesDesktopPoolAdvancementAndStableIds() {
+        // V136-R1-08: When Pool A's 5h bucket was temporarily unavailable in a pre-v1.3.6 collector ([Weekly, Weekly, Five Hour]),
+        // Pool B must own [7天, 5小时] (matching desktop _status_board_quota.py) and use stable pool_b_5h notification key.
+        val asymmetricThree = UsageSourceSummary(
+            source = Source.ANTIGRAVITY,
+            quotaKind = "multi_bucket",
+            quotaState = "fresh",
+            buckets = listOf(
+                UsageBucket("weekly_limit_remaining", "Weekly Limit Remaining", "7d", usedPct = 3.0, resetAt = "2026-12-18T06:00:00Z"),
+                UsageBucket("weekly_limit_remaining_2", "Weekly Limit Remaining", "7d", usedPct = 15.0, resetAt = "2026-12-18T06:00:00Z"),
+                UsageBucket("five_hour_limit_remaining", "Five Hour Limit Remaining", "rolling", usedPct = 82.0, resetAt = "2026-12-13T06:05:00Z"),
+            ),
+        )
+
+        val ui = deriveQuotaSourceUiModel(asymmetricThree, referenceNow = now, zone = shanghai, today = today)
+        assertEquals(2, ui.poolGroups.size)
+        assertEquals("配额池 A", ui.poolGroups[0].poolLabel)
+        assertTrue(ui.poolGroups[0].isPrimaryPool)
+        assertEquals(listOf("7天"), ui.poolGroups[0].windows.map { it.shortLabel })
+        assertEquals(listOf(97), ui.poolGroups[0].windows.map { it.remainingPct })
+
+        assertEquals("配额池 B", ui.poolGroups[1].poolLabel)
+        assertFalse(ui.poolGroups[1].isPrimaryPool)
+        assertEquals(listOf("7天", "5小时"), ui.poolGroups[1].windows.map { it.shortLabel })
+        assertEquals(listOf(85, 18), ui.poolGroups[1].windows.map { it.remainingPct })
+        assertEquals(listOf("pool_a_7d", "pool_b_7d", "pool_b_5h"), ui.windows.map { it.id })
+        assertEquals(
+            listOf("配额池 A · 7天限额", "配额池 B · 7天限额", "配额池 B · 5小时限额"),
+            ui.windows.map { it.label },
+        )
+
+        val store = QuotaLowAlertStore(object : StringStorage {
+            private val m = mutableMapOf<String, String>()
+            override fun read(key: String): String? = m[key]
+            override fun write(changes: Map<String, String?>, durable: Boolean): Boolean {
+                changes.forEach { (k, v) -> if (v == null) m.remove(k) else m[k] = v }
+                return true
+            }
+        })
+        val firstAlerts = store.publishPending(
+            profileScope = "lan-mac", usage = UsageSummary(now.toString(), listOf(asymmetricThree)),
+            enabled = true, threshold = QuotaLowAlertThreshold.PCT_20, referenceNow = now, zone = shanghai, today = today,
+        ) { true }
+        assertEquals(listOf("pool_b_5h"), firstAlerts.map { it.poolKey })
+
+        // Once Pool A's 5h recovers to 4 buckets, Pool B's 5h keeps identical "pool_b_5h" ID so no duplicate alert fires.
+        val recoveredFour = asymmetricThree.copy(
+            buckets = listOf(
+                UsageBucket("weekly_limit_remaining", "Weekly Limit Remaining", "7d", usedPct = 3.0, resetAt = "2026-12-18T06:00:00Z"),
+                UsageBucket("five_hour_limit_remaining", "Five Hour Limit Remaining", "rolling", usedPct = 7.0, resetAt = "2026-12-13T07:30:00Z"),
+                UsageBucket("weekly_limit_remaining_2", "Weekly Limit Remaining", "7d", usedPct = 15.0, resetAt = "2026-12-18T06:00:00Z"),
+                UsageBucket("five_hour_limit_remaining_2", "Five Hour Limit Remaining", "rolling", usedPct = 82.0, resetAt = "2026-12-13T06:05:00Z"),
+            ),
+        )
+        val recoveryAlerts = store.publishPending(
+            profileScope = "lan-mac", usage = UsageSummary(now.plusSeconds(30).toString(), listOf(recoveredFour)),
+            enabled = true, threshold = QuotaLowAlertThreshold.PCT_20, referenceNow = now.plusSeconds(30), zone = shanghai, today = today,
+        ) { true }
+        assertTrue(recoveryAlerts.isEmpty())
+    }
+
+    @Test
     fun idleFullExplicitSplitBucketShows100PercentWhenFreshWhileLegacyAndResetZeroStayGuarded() {
         val idleFullClaude5h = UsageBucket("claude_5h", "Claude · 5h", "5h", isPrimaryBucket = false, usedPct = 0.0, resetAt = null)
         val freshSource = UsageSourceSummary(

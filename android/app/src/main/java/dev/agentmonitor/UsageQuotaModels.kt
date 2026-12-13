@@ -189,7 +189,8 @@ internal fun extractQuotaWindows(
         val namedPoolCounts = parsedList.mapNotNull { it?.poolKey }.groupingBy { it }.eachCount()
         val multiWindowOnlyPools = parsedList.filter { it?.isWindowOnlyLabel == true }
             .groupingBy { it!!.inferredWindowKind }.eachCount().values.any { it > 1 }
-        val winOnlySeen = HashMap<String, Int>()
+        var winOnlyPoolIdx = 0
+        val seenInCurPool = HashSet<String>()
 
         val bucketWindows = ordered.mapIndexedNotNull { idx, bucket ->
             val parsed = parsedList[idx]
@@ -205,14 +206,17 @@ internal fun extractQuotaWindows(
             }
             val wk = parsed.inferredWindowKind
             val (effId, flatLabel, pKey, pLabel, effPrimary) = if (parsed.isWindowOnlyLabel) {
-                val occ = winOnlySeen.getOrDefault(wk, 0)
-                winOnlySeen[wk] = occ + 1
                 if (multiWindowOnlyPools) {
-                    val ch = ('A'.code + occ).coerceAtMost('Z'.code).toChar()
-                    val pk = "pool_${ch.lowercaseChar()}"
-                    val pl = "配额池 $ch"
-                    val wid = if ((idCounts[bucket.bucketId] ?: 0) > 1) "${pk}_$wk" else bucket.bucketId
-                    val prim = basePrimary || (!hasActiveGemini && ordered.none { it.isPrimaryBucket } && occ == 0)
+                    if (!seenInCurPool.add(wk)) {
+                        winOnlyPoolIdx += 1
+                        seenInCurPool.clear()
+                        seenInCurPool.add(wk)
+                    }
+                    val ch = ('A'.code + winOnlyPoolIdx).coerceAtMost('Z'.code).toChar()
+                    val pk = if (winOnlyPoolIdx < 26) "pool_${ch.lowercaseChar()}" else "pool_${winOnlyPoolIdx + 1}"
+                    val pl = if (winOnlyPoolIdx < 26) "配额池 $ch" else "配额池 ${winOnlyPoolIdx + 1}"
+                    val wid = "${pk}_$wk"
+                    val prim = basePrimary || (!hasActiveGemini && ordered.none { it.isPrimaryBucket } && winOnlyPoolIdx == 0)
                     Quint(wid, "$pl · ${quotaWindowFullLabel(wk)}", pk, pl, prim)
                 } else Quint(bucket.bucketId, quotaWindowFullLabel(wk), "default", null, basePrimary)
             } else {
