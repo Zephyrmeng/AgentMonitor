@@ -4,10 +4,11 @@ from __future__ import annotations
 import inspect
 import re
 
-from collector._antigravity_swarm_signals import resolve_reopened_turn
+from collector._antigravity_swarm_signals import clear_swarm_settled, record_swarm_settled, resolve_reopened_turn
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.local_titles import AntigravityLocalMetadata, lookup_antigravity_metadata
 from collector.redactor import UNMAPPED_PROJECT, alias, sanitize_display_text
+from shared.protocol import run_identity
 from shared.protocol.telemetry import classify_failure_reason
 
 _VALID_TOOL_ERROR_CODES = ("timeout", "nonzero_exit", "denied", "unavailable", "other")
@@ -238,17 +239,31 @@ def _lookup_frozen_identity(queue, run_id: str) -> dict | None:
 def _align_worker_project(identity: dict, session: str, meta: AntigravityLocalMetadata, redactor, queue, frozen) -> None:
     """Align isolated-worktree Swarm workers to coordinator project_id while preserving worker worktree_id."""
     if isinstance(frozen, dict):
-        for key in ("project_id", "worktree_id", "task_id", "task_id_confirmed"):
-            if key in frozen:
-                identity[key] = frozen[key]
-        frozen_pid = frozen.get("project_id")
-        if isinstance(frozen_pid, str) and frozen_pid and frozen_pid != UNMAPPED_PROJECT:
+        cwd_pid = identity.get("project_id")
+        try:
+            identity.update(run_identity(frozen))
+        except KeyError:
+            for key in ("source", "project_id", "worktree_id", "task_id", "task_id_confirmed",
+                        "run_id", "parent_run_id", "session_id"):
+                if key in frozen:
+                    identity[key] = frozen[key]
+        if identity.get("parent_run_id"):
+            identity["capabilities"]["parent_relation"] = "supported"
+        frozen_pid = identity.get("project_id")
+        if frozen_pid != cwd_pid:
+            identity.pop("project_name", None)
+        if isinstance(frozen.get("project_name"), str) and frozen["project_name"].strip():
+            identity["project_name"] = sanitize_display_text(frozen["project_name"], max_len=64)
+        elif isinstance(frozen_pid, str) and frozen_pid and frozen_pid != UNMAPPED_PROJECT:
             if meta.swarm and meta.swarm.coordinator_workspace_path:
-                _, cname = redactor.independent_with_project_name("antigravity", meta.swarm.swarm_id, meta.swarm.coordinator_workspace_path)
-                if cname:
+                c_ident, cname = redactor.independent_with_project_name(
+                    "antigravity", meta.swarm.swarm_id, meta.swarm.coordinator_workspace_path,
+                )
+                if c_ident.get("project_id") == frozen_pid and cname:
                     identity["project_name"] = cname
-            elif cname := redactor.project_name(None, project_id=frozen_pid):
-                identity["project_name"] = cname
+            if not identity.get("project_name"):
+                if cname := redactor.project_name(None, project_id=frozen_pid):
+                    identity["project_name"] = cname
         return
 
     swarm_cluster = meta.swarm
@@ -380,6 +395,12 @@ def observe(
         failure_reason = None
 
     _apply_activity(identity, record, name, kind, activity_classifier, is_subagent=is_subagent, meta=meta)
+    db = getattr(queue, "db", None)
+    if meta.swarm is not None and (meta.swarm_member is None or meta.swarm_member.role == "coordinator"):
+        if name == "Stop" and kind == "turn.ended" and meta.swarm.settled:
+            record_swarm_settled(db, identity["run_id"], meta.swarm.latest_activity_epoch, meta.swarm.last_done_seq)
+        elif name in ("SessionStart", "PreInvocation") and not meta.swarm.settled:
+            clear_swarm_settled(db, identity["run_id"])
     turn = record.get("turnId")
     raw_turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
     turn_alias = resolve_reopened_turn(

@@ -45,6 +45,11 @@ _TSV_PCT_RE = re.compile(
 _ISO_UTC_INLINE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\b")
 _GROUP_HEADER_RE = re.compile(r"^[A-Za-z0-9/+&_ .-]{2,28}\Z")
 _POOL_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_INLINE_WINDOW_TAIL_RE = re.compile(
+    r"(?:\s*[\(\[\-·:]?\s*(?:five[-_\s]*hour|5[-_\s]*hour|5h|seven[-_\s]*day|7[-_\s]*day|7d|"
+    r"weekly|week|daily|24h|today|monthly|30d|month|credits?)(?:\s+limit)?(?:\s+remaining)?\s*[\)\]]?)+\s*\Z",
+    re.I,
+)
 
 
 def is_auth_error_text(text: str) -> bool:
@@ -109,9 +114,10 @@ def _bounded_float(raw: object, hi: float) -> float | None:
 
 
 def _extract_bucket_used_pct(item: dict) -> int | float | None:
-    used = item.get("used_pct", item.get("used_percent", item.get("used_percentage")))
-    if isinstance(used, bool):
-        used = None
+    raw_used = item.get("used_pct", item.get("used_percent", item.get("used_percentage")))
+    used = _bounded_float(raw_used, 100.0) if raw_used is not None else None
+    if used is None and raw_used is not None:
+        return None
     if used is None and item.get("remaining_fraction") is not None:
         frac = _bounded_float(item.get("remaining_fraction"), 1.0)
         if frac is not None:
@@ -136,6 +142,16 @@ def _parse_text_reset(text: str, now_dt: datetime) -> str | None:
     if (iso_m := _ISO_UTC_INLINE_RE.search(text)):
         return format_utc(parse_timestamp(iso_m.group(0)))
     return format_utc(parse_timestamp(text)) if "T" in text else None
+
+
+def _extract_inline_pool_name(label: str, wkind: str) -> str | None:
+    if wkind == "rolling":
+        return None
+    compact = re.sub(r"\s*/\s*", "/", label.strip())
+    stripped = _INLINE_WINDOW_TAIL_RE.sub("", compact).strip(" \t-·:([")
+    if not stripped or stripped.lower() in ("limit", "quota", "usage", "remaining"):
+        return None
+    return sanitize_display_text(stripped, max_len=32)
 
 
 def _pool_window_identity(pool_name: str, win_hint: str, wkind: str, fallback_slug: str) -> tuple[str, str]:
@@ -220,11 +236,11 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
                 if any(tok in f"{win_raw} {pct_raw}".lower() for tok in ("unavailable", "disabled")):
                     continue
                 pm_pct = _TSV_PCT_RE.fullmatch(pct_raw)
-                val = nonneg_number(pm_pct.group("pct")) if pm_pct else None
-                if val is None or val > 100:
+                val = _bounded_float(pm_pct.group("pct"), 100.0) if pm_pct else None
+                if val is None:
                     continue
                 direction = (pm_pct.group("dir") or "remaining").lower()
-                used_pct = float(val) if direction in ("used", "consumed", "已用") else max(0.0, 100.0 - float(val))
+                used_pct = round(val, 4) if direction in ("used", "consumed", "已用") else round(max(0.0, 100.0 - val), 4)
                 pool_name = sanitize_display_text(pool_raw, max_len=32) or "Pool"
                 wkind = _infer_antigravity_window_kind(win_raw)
                 bid, blabel = _pool_window_identity(pool_name, win_raw, wkind, "pool")
@@ -241,15 +257,18 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
             if any(tok in clean_line.lower() for tok in ("unavailable", "disabled")):
                 continue
             label = m.group("label").strip()
-            val = nonneg_number(m.group("pct"))
-            if val is None or val > 100:
+            val = _bounded_float(m.group("pct"), 100.0)
+            if val is None:
                 continue
             direction = (m.group("dir") or "remaining").lower()
-            used_pct = float(val) if direction in ("used", "consumed", "已用") else max(0.0, 100.0 - float(val))
+            used_pct = round(val, 4) if direction in ("used", "consumed", "已用") else round(max(0.0, 100.0 - val), 4)
             wkind = _infer_antigravity_window_kind(label)
             if wkind == "rolling" and current_pool:
                 wkind = _infer_antigravity_window_kind(current_pool)
-            if current_pool and current_pool.lower() not in label.lower() and wkind != "rolling":
+            inline_pool = _extract_inline_pool_name(label, wkind)
+            if inline_pool:
+                bid, blabel = _pool_window_identity(inline_pool, "", wkind, "pool")
+            elif current_pool and current_pool.lower() not in label.lower() and wkind != "rolling":
                 bid, blabel = _pool_window_identity(current_pool, "", wkind, "pool")
             else:
                 bid, blabel = label.lower(), label

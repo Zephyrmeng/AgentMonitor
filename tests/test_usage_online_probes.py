@@ -95,7 +95,7 @@ def test_antigravity_cli_online_probe_json_text_gemini_primary_and_failures():
     assert res_tui["plan_label"] == "Google AI Pro"
     assert res_tui["credits_remaining"] == 420 and res_tui["credits_total"] == 1000
     assert res_tui["buckets"][0] == {
-        "bucket_id": "gemini", "bucket_label": "Gemini", "window_kind": "5h",
+        "bucket_id": "gemini_5h", "bucket_label": "Gemini · 5h", "window_kind": "5h",
         "is_primary_bucket": True, "used_pct": 15, "reset_at": "2026-12-07T11:30:00Z",
     }
     assert res_tui["buckets"][1]["is_primary_bucket"] is False

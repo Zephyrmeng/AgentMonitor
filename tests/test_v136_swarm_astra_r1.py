@@ -82,9 +82,9 @@ def test_r1_01_and_r1_02_default_home_discovery_and_opt_out_silences_open_reconc
     plugin_hooks.parent.mkdir(parents=True)
     state_dir = tmp_path / "desktop_state"
     state_dir.mkdir(parents=True)
-    (state_dir / "state.json").write_text("{}", encoding="utf-8")
+    (state_dir / "runtime-state.json").write_text("{}", encoding="utf-8")
     plugin_hooks.write_text(
-        json.dumps({"hooks": {"Stop": [{"command": f"agent-monitor --state {state_dir.resolve() / 'state.json'}"}]}}),
+        json.dumps({"hooks": {"Stop": [{"command": f"agent-monitor-hook --state {state_dir.resolve() / 'runtime-state.json'}"}]}}),
         encoding="utf-8",
     )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))

@@ -143,6 +143,8 @@ internal fun extractQuotaWindows(
     if (item.quotaKind == "local_usage_only") return emptyList()
     val probeFailed = item.quotaState == "probe_error"
     val resetReported = item.quotaState == "window_reset"
+    val resetExplainedByExpiredBucket = referenceNow != null &&
+        item.buckets?.any { b -> DisplayMapper.instant(b.resetAt)?.let { !it.isAfter(referenceNow) } == true } == true
     fun window(
         id: String, label: String, usedPct: Double?, resetAt: String?,
         isPrimary: Boolean = false, creditsCycle: Boolean = false,
@@ -151,8 +153,9 @@ internal fun extractQuotaWindows(
     ): QuotaWindowUiModel? {
         val deadline = DisplayMapper.instant(resetAt)
         val expired = deadline != null && referenceNow != null && !deadline.isAfter(referenceNow)
+        val unguardedExplicitSplit = explicitSplitBucket && (!resetReported || resetExplainedByExpiredBucket)
         val clearedWindow = deadline == null && usedPct == 0.0 &&
-            ((antigravityBucket && !explicitSplitBucket) || resetReported || item.quotaState == "stale")
+            ((!unguardedExplicitSplit && (antigravityBucket || resetReported)) || item.quotaState == "stale")
         val awaitingRefresh = expired || clearedWindow || (creditsCycle && resetReported)
         val remaining = when {
             probeFailed && (usedPct != null || resetAt != null || creditsCycle) -> null

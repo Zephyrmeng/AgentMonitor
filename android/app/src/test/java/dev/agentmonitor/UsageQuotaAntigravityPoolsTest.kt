@@ -325,4 +325,22 @@ class UsageQuotaAntigravityPoolsTest {
         assertEquals(listOf("Gemini", "Claude/GPT"), sampleAgUi.poolGroups.map { it.poolLabel })
         assertEquals(listOf(2, 2), sampleAgUi.poolGroups.map { it.windows.size })
     }
+
+    @Test
+    fun siblingExpiredWindowResetPreservesFullExplicitSplitBucketWithoutResetAt() {
+        val summary = UsageSourceSummary(
+            source = Source.ANTIGRAVITY,
+            quotaKind = "multi_bucket",
+            quotaState = "window_reset",
+            sourceUpdatedAt = "2026-12-13T03:00:00Z",
+            buckets = listOf(
+                UsageBucket(bucketId = "gemini_7d", bucketLabel = "Gemini · 7d", windowKind = "7d", isPrimaryBucket = true, usedPct = 0.0, resetAt = null),
+                UsageBucket(bucketId = "claude_5h", bucketLabel = "Claude · 5h", windowKind = "5h", usedPct = 60.0, resetAt = "2026-12-13T02:00:00Z"),
+            ),
+        )
+        val ui = deriveQuotaSourceUiModel(summary, referenceNow = now, zone = shanghai, today = today)
+        val byId = ui.windows.associateBy { it.id }
+        assertEquals(100, byId.getValue("gemini_7d").remainingPct)
+        assertNull(byId.getValue("claude_5h").remainingPct)
+    }
 }

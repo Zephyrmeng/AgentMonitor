@@ -300,12 +300,9 @@ def normalize_antigravity_buckets(buckets: object, *, now=None) -> list[dict]:
             continue
         raw_id = raw.get("bucket_id") or raw.get("id") or f"bucket_{idx + 1}"
         raw_label = raw.get("bucket_label") or raw.get("label") or str(raw_id)
-        explicit_win = bool(
-            (isinstance(raw_id, str) and _POOL_SUFFIX_RE.search(raw_id.strip()))
-            or (isinstance(raw_label, str) and "·" in raw_label)
-        )
         bid = _sanitize_bucket_id(raw_id, f"bucket_{idx + 1}")
         blabel = sanitize_display_text(str(raw_label), max_len=64) or f"Pool {idx + 1}"
+        explicit_win = bool(_POOL_SUFFIX_RE.search(bid) or "·" in blabel)
         wkind = raw.get("window_kind") if isinstance(raw.get("window_kind"), str) and raw["window_kind"] in _VALID_BUCKET_WINDOWS else "rolling"
         pct = normalize_pct(
             raw.get("used_pct") if "used_pct" in raw else raw.get("used_percent", raw.get("used_percentage"))

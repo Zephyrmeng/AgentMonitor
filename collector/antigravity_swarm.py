@@ -15,7 +15,11 @@ from collector._antigravity_swarm_signals import (
     SwarmClusterSnapshot,
     SwarmMemberInfo,
     antigravity_candidate_dirs,
+    clear_reopened_turn,
+    clear_swarm_settled,
     extract_workspace_path,
+    get_swarm_settled,
+    hook_config_owned_by_instance,
     is_auxiliary_member_name,
     is_safe_ag_id,
     is_source_opted_out,
@@ -26,6 +30,7 @@ from collector._antigravity_swarm_signals import (
     read_json_dict_safe,
     read_pbtxt_title,
     record_reopened_turn,
+    record_swarm_settled,
 )
 from collector._outbox_identity import _parse_utc_epoch
 from collector.local_titles_extra import _read_bounded, _resolve_with_fallbacks, _safe_child
@@ -109,7 +114,9 @@ def _build_cluster_snapshot(
         if role != "coordinator" and not minfo.is_auxiliary:
             business_names.add(name)
 
-    _, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch = read_board_signals(swarm_dir, business_names)
+    board_nonempty, _, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch = read_board_signals(
+        swarm_dir, business_names,
+    )
     user_input_epoch = parse_db_epoch(coord_db.get("last_user_input_time"))
     latest_epochs.extend(ts for ts in (biz_board_epoch, assign_epoch, done_epoch, user_input_epoch) if ts is not None)
     latest_activity = max(latest_epochs) if latest_epochs else None
@@ -121,7 +128,8 @@ def _build_cluster_snapshot(
     daemon_dead = daemons_alive is False and (latest_activity is None or (now_ts - latest_activity) >= _DAEMON_OFFLINE_GRACE_S)
     stalled = latest_activity is None or (now_ts - latest_activity) >= _SWARM_STALL_TIMEOUT_S
 
-    ring_ref_epoch = biz_board_epoch if biz_board_epoch is not None else members_mtime
+    # Never fall back to members_mtime when board.jsonl is non-empty (e.g. filled by auxiliary monitor posts).
+    ring_ref_epoch = biz_board_epoch if biz_board_epoch is not None else (None if board_nonempty else members_mtime)
     actual_biz_running = 0
     ringing_biz = 0
     if not daemon_dead and not stalled:
@@ -299,44 +307,65 @@ def _default_hook_owned_by_instance(state_dir) -> bool:
     cfg_base = _resolve_with_fallbacks(None, "AGENT_MONITOR_GEMINI_CONFIG_DIR", ".gemini/config")
     if cfg_base is None or not cfg_base.is_dir():
         return False
-    expected_state = None
+    state_files: tuple[Path, ...] = ()
     if state_dir:
         try:
-            expected_state = str(Path(state_dir).expanduser().resolve(strict=True) / "state.json")
+            sbase = Path(state_dir).expanduser().resolve(strict=True)
+            state_files = (sbase / "runtime-state.json", sbase / "state.json")
         except (OSError, ValueError):
             return False
     for parts in (("plugins", "agent-monitor", "hooks.json"), ("hooks.json",)):
         path = _safe_child(cfg_base, *parts)
         if path is not None and path.is_file():
             try:
-                text = _read_bounded(path, MAX_SWARM_JSON_BYTES).decode("utf-8", errors="ignore")
-            except OSError:
+                doc = json.loads(_read_bounded(path, MAX_SWARM_JSON_BYTES).decode("utf-8-sig", errors="ignore"))
+            except (OSError, ValueError):
                 continue
-            if expected_state is not None and expected_state in text:
-                return True
-            if expected_state is None and ("collector/hook_cli.py" in text or "collector.hook_cli" in text):
+            if hook_config_owned_by_instance(doc, state_files):
                 return True
     return False
 
 
-def _can_reopen_closed_coordinator(db, run_id: str, last_active_at: str | None, state: str | None, cluster: SwarmClusterSnapshot) -> bool:
+def _query_closed_watermark(db, run_id: str, last_active_at: str | None) -> float | None:
+    stamps = [ts for ts in (_parse_utc_epoch(last_active_at),) if ts is not None]
+    for sql in (
+        "SELECT MAX(closed_at) FROM hook_closed_turns WHERE run=? AND closed_at IS NOT NULL",
+        "SELECT observed_at FROM hook_active_order WHERE run=?",
+        "SELECT observed_at FROM hook_turn_order WHERE run=?",
+    ):
+        try:
+            row = db.execute(sql, (run_id,)).fetchone()
+            if row and isinstance(row[0], (int, float)):
+                stamps.append(float(row[0]))
+        except sqlite3.Error:
+            continue
+    return max(stamps) if stamps else None
+
+
+def _can_reopen_closed_coordinator(
+    db, run_id: str, last_active_at: str | None, state: str | None, cluster: SwarmClusterSnapshot,
+) -> tuple[bool, bool]:
     if cluster.settled or cluster.daemon_dead or cluster.is_stalled:
-        return False
-    closed_ts = _parse_utc_epoch(last_active_at)
-    try:
-        row_c = db.execute("SELECT MAX(closed_at) FROM hook_closed_turns WHERE run=? AND closed_at IS NOT NULL", (run_id,)).fetchone()
-        if row_c and isinstance(row_c[0], (int, float)):
-            closed_ts = max(closed_ts, float(row_c[0])) if closed_ts is not None else float(row_c[0])
-    except sqlite3.Error:
-        pass
-    has_newer_trigger = closed_ts is not None and any(
-        ts is not None and ts > closed_ts for ts in (cluster.coord_user_input_epoch, cluster.last_assign_epoch)
+        return False, False
+    closed_ts = _query_closed_watermark(db, run_id, last_active_at)
+    persisted_settled = get_swarm_settled(db, run_id)
+    watermark = closed_ts
+    if persisted_settled is not None:
+        watermark = max(closed_ts, persisted_settled[0]) if closed_ts is not None else persisted_settled[0]
+    newer_user = watermark is not None and cluster.coord_user_input_epoch is not None and cluster.coord_user_input_epoch > watermark
+    newer_assign = (
+        watermark is not None
+        and cluster.last_assign_epoch is not None
+        and cluster.last_assign_epoch > watermark
+        and (persisted_settled is None or persisted_settled[1] <= 0 or cluster.last_assign_seq > persisted_settled[1])
     )
-    if state in _EXPLICIT_CLOSED_STATES:
-        return has_newer_trigger
+    has_newer_trigger = newer_user or newer_assign
+    if state in _EXPLICIT_CLOSED_STATES or persisted_settled is not None:
+        return has_newer_trigger, False
     coord_info = cluster.members_by_cid.get(cluster.swarm_id)
     coord_busy = bool(coord_info and (coord_info.db_status == "CASCADE_RUN_STATUS_RUNNING" or coord_info.not_fully_idle))
-    return has_newer_trigger or cluster.active_worker_count > 0 or coord_busy
+    allowed = has_newer_trigger or cluster.active_worker_count > 0 or coord_busy
+    return allowed, bool(allowed and not newer_user)
 
 
 def sync_active_antigravity_swarms(
@@ -364,20 +393,25 @@ def sync_active_antigravity_swarms(
     for base in antigravity_candidate_dirs(antigravity_dir, None, None):
         by_swarm, _ = _scan_swarms_in_dir(base, eff_now, force_refresh=True)
         for coord_cid, cluster in sorted(by_swarm.items()):
-            if not cluster.is_active or (not can_discover_new and coord_cid not in existing_ag_cids):
+            if not can_discover_new and coord_cid not in existing_ag_cids:
                 continue
             run_id = alias("run", "antigravity", coord_cid)
+            if cluster.settled:
+                record_swarm_settled(outbox.db, run_id, cluster.latest_activity_epoch or eff_now, cluster.last_done_seq)
+            if not cluster.is_active:
+                continue
             row = outbox.db.execute(
                 "SELECT identity,turn,closed,last_active_at,state FROM hook_sessions WHERE run=?", (run_id,),
             ).fetchone()
-            target_turn = None
-            old_closed_turn = None
+            target_turn = old_closed_turn = None
+            same_turn_heal = False
             if row is not None:
                 raw_ident, turn, closed, last_active_at, state = row
                 if not closed and state in ("approval_requested", "awaiting_reply"):
                     continue
                 if closed:
-                    if not _can_reopen_closed_coordinator(outbox.db, run_id, last_active_at, state, cluster):
+                    allowed, same_turn_heal = _can_reopen_closed_coordinator(outbox.db, run_id, last_active_at, state, cluster)
+                    if not allowed:
                         continue
                     kind, old_closed_turn = "turn.started", turn
                 elif state == "running":
@@ -392,7 +426,6 @@ def sync_active_antigravity_swarms(
                         continue
                     kind, target_turn = "run.observed", turn
                 else:
-                    # Unclosed idle/deferred session: resume running on the exact same turn_id.
                     kind, target_turn = "turn.started", turn
                 try:
                     identity = dict(json.loads(raw_ident))
@@ -416,6 +449,10 @@ def sync_active_antigravity_swarms(
             ev = outbox.observe_hook(identity, kind, turn=target_turn, raw_session_id=coord_cid)
             if ev is not None:
                 if old_closed_turn:
-                    record_reopened_turn(outbox.db, run_id, old_closed_turn, ev["payload"].get("turn_id"))
+                    if same_turn_heal:
+                        record_reopened_turn(outbox.db, run_id, old_closed_turn, ev["payload"].get("turn_id"))
+                    else:
+                        clear_reopened_turn(outbox.db, run_id)
+                        clear_swarm_settled(outbox.db, run_id)
                 emitted.append(ev)
     return emitted

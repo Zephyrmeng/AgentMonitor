@@ -1,5 +1,6 @@
 """Desktop projection of observed quota windows and their freshness."""
 from datetime import datetime, timezone
+import re
 
 from collector.claude_statusline_bridge import parse_timestamp
 from collector.redactor import sanitize_display_text
@@ -86,13 +87,18 @@ def _format_bucket_label(bucket: dict, *, pool_fallback: str | None = None) -> s
     return sanitize_display_text(raw, max_len=24) or "额度"
 
 
+_SPLIT_BUCKET_ID_RE = re.compile(r"_(?:5h|7d|daily|monthly|rolling|credits)\Z", re.I)
+
+
 def _quota_windows(entry: dict, now: datetime) -> tuple[list[tuple[str, float]], list[str]]:
     pools, expired = [], []
     reset_reported = entry.get("quota_state") == "window_reset"
 
-    def add(label, used, reset_at):
+    def add(label, used, reset_at, *, explicit_split=False):
         deadline = parse_timestamp(reset_at)
-        if (deadline and deadline <= now) or (reset_reported and reset_at is None and type(used) in (float, int) and used == 0):
+        if (deadline and deadline <= now) or (
+            reset_reported and not explicit_split and reset_at is None and type(used) in (float, int) and used == 0
+        ):
             expired.append(label)
         elif isinstance(used, (float, int)) and not isinstance(used, bool):
             pools.append((label, round(max(0.0, min(100.0, 100.0 - used)), 1)))
@@ -100,12 +106,18 @@ def _quota_windows(entry: dict, now: datetime) -> tuple[list[tuple[str, float]],
     buckets = entry.get("buckets")
     if isinstance(buckets, list) and buckets:
         dict_buckets = [b for b in buckets if isinstance(b, dict)]
+        explained_by_deadline = any(
+            (dt := parse_timestamp(b.get("reset_at"))) is not None and dt <= now for b in dict_buckets
+        )
         unpooled_wins = [_infer_window_zh(b, str(b.get("bucket_label") or b.get("bucket_id") or "")) or ""
                          for b in dict_buckets if not _has_pool_tag(str(b.get("bucket_label") or b.get("bucket_id") or ""))]
         unpooled_dup = len(unpooled_wins) != len(set(unpooled_wins))
         pool_idx, seen_in_cur = 0, set()
         for bucket in dict_buckets:
-            raw_txt = str(bucket.get("bucket_label") or bucket.get("bucket_id") or "")
+            bid_str = str(bucket.get("bucket_id") or "").strip()
+            lbl_str = str(bucket.get("bucket_label") or "")
+            raw_txt = lbl_str or bid_str
+            is_split = bool((_SPLIT_BUCKET_ID_RE.search(bid_str) or "·" in lbl_str) and explained_by_deadline)
             fallback = None
             if unpooled_dup and not _has_pool_tag(raw_txt):
                 w = _infer_window_zh(bucket, raw_txt) or raw_txt
@@ -114,7 +126,12 @@ def _quota_windows(entry: dict, now: datetime) -> tuple[list[tuple[str, float]],
                     seen_in_cur.clear()
                 seen_in_cur.add(w)
                 fallback = f"配额池 {chr(65 + min(pool_idx, 25))}"
-            add(_format_bucket_label(bucket, pool_fallback=fallback), bucket.get("used_pct"), bucket.get("reset_at"))
+            add(
+                _format_bucket_label(bucket, pool_fallback=fallback),
+                bucket.get("used_pct"),
+                bucket.get("reset_at"),
+                explicit_split=is_split,
+            )
         return pools, expired
 
     for slot, label in (("window_5h", "5h"), ("window_7d", "7d"),

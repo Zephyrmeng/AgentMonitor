@@ -34,7 +34,10 @@ def parse_timestamp(value) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
-        ts = float(value)
+        try:
+            ts = float(value)
+        except (OverflowError, ValueError, TypeError):
+            return None
         if not math.isfinite(ts):
             return None
         abs_ts = abs(ts)
@@ -78,7 +81,10 @@ def format_utc(dt: datetime | None) -> str | None:
 def normalize_pct(value) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    val = float(value)
+    try:
+        val = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None
     if not math.isfinite(val) or val < 0.0:
         return None
     rounded = round(min(100.0, val), 2)

@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import sqlite3
 
+from collector._antigravity_swarm_signals import (
+    apply_preloaded_reopened_turns, read_reopened_turns_ro, remap_reopened_event_in_tx,
+)
 from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
 from collector._hook_session_sync import SessionSync
 from collector._outbox_identity import freeze_imported_payload, seen_event
@@ -44,7 +47,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
     if not outbox_file.is_file():
         return
     base_uri = outbox_file.resolve().as_uri()
-    rows, waits, orders = None, [], []
+    rows, waits, orders, reopened = None, [], [], []
     for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
         try:
             with closing(sqlite3.connect(base_uri + suffix, uri=True, timeout=0.08)) as ro_db:
@@ -57,6 +60,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
                     waits = ro_db.execute(f"SELECT run,turn,kind,request,keys,tool,resolved,{opening} FROM hook_waits").fetchall()
                 if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_unkeyed_order'").fetchone():
                     orders = ro_db.execute("SELECT run,turn,kind,producer,epoch,seq,observed_at FROM hook_unkeyed_order").fetchall()
+                reopened = read_reopened_turns_ro(ro_db)
             break
         except Exception:
             continue
@@ -71,6 +75,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
         mem_queue.db.executemany("INSERT OR IGNORE INTO hook_waits(run,turn,kind,request,keys,tool,resolved,opened) "
                                  "VALUES(?,?,?,?,?,?,?,?)", waits)
         mem_queue.db.executemany("INSERT INTO hook_unkeyed_order VALUES(?,?,?,?,?,?,?)", orders)
+        apply_preloaded_reopened_turns(mem_queue.db, reopened)
 
 
 def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
@@ -83,15 +88,8 @@ def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
             ident = json.loads(raw_ident)
         except ValueError:
             continue
-        out[run_id] = {
-            "run": run_id,
-            "identity": ident,
-            "turn": turn,
-            "closed": bool(closed),
-            "last_active_at": active_at,
-            "state": state,
-            "raw_session_id": raw_sid,
-        }
+        out[run_id] = {"run": run_id, "identity": ident, "turn": turn, "closed": bool(closed),
+                       "last_active_at": active_at, "state": state, "raw_session_id": raw_sid}
     return out
 
 
@@ -350,6 +348,7 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                             lease_ts_us.setdefault(p_run, p_us)
 
                 for ev, skipped in _terminal_batch(events):
+                    ev = remap_reopened_event_in_tx(queue.db, ev)
                     payload = ev["payload"]
                     run, turn = payload.get("run_id"), payload.get("turn_id")
                     if is_source_opted_out(data_dir, payload.get("source")):

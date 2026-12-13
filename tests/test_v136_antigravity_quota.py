@@ -14,6 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from collector.claude_statusline_bridge import normalize_pct, parse_timestamp
 from collector.telemetry_loop import TelemetryLoop
 from collector.usage_online_parsers import parse_antigravity_cli_usage_output
 from collector.usage_online_probes import default_agy_cli_runner, probe_antigravity_online_quota
@@ -280,3 +281,53 @@ def test_astra_r1_quota_edge_cases_dedup_bounds_overflow_window_and_auth(monkeyp
     )
     rc, _, err = default_agy_cli_runner("/opt/homebrew/bin/agy", timeout=4.0)
     assert rc == 1 and "auth error" in err and len(calls) == 1
+
+
+def test_astra_r2_plain_text_inline_pool_sibling_window_reset_and_overflow_bounds():
+    # V136-R2-06(a): Plain text "Gemini 7d: 18% remaining" keeps explicit split identity ("gemini_7d", "Gemini · 7d")
+    res_inline = parse_antigravity_cli_usage_output("Gemini 7d: 18% remaining", now=NOW_DT)
+    assert res_inline is not None
+    assert res_inline["buckets"] == [{
+        "bucket_id": "gemini_7d", "bucket_label": "Gemini · 7d", "window_kind": "7d",
+        "is_primary_bucket": True, "used_pct": 82, "reset_at": None,
+    }]
+
+    # V136-R2-06(b): Sibling Claude 5h expiration sets quota_state="window_reset" without killing full 0% gemini_7d
+    sibling_expired_json = {
+        "groups": [
+            {
+                "name": "Gemini",
+                "buckets": [{"id": "g7", "name": "Weekly", "window": "7d", "remaining_fraction": 1.0}],
+            },
+            {
+                "name": "Claude",
+                "buckets": [
+                    {"id": "c5", "name": "Five Hour", "window": "5h", "remaining_fraction": 0.4,
+                     "reset_time": "2026-12-13T02:00:00Z"},  # Already expired before NOW_DT (03:00Z)
+                ],
+            },
+        ],
+    }
+    parsed_sib = parse_antigravity_cli_usage_output(json.dumps(sibling_expired_json), now=NOW_DT)
+    assert parsed_sib is not None and parsed_sib["quota_state"] == "window_reset"
+    board_items = {i["brand_id"]: i for i in project_quota_items({"captured_at": NOW_ISO, "sources": {"antigravity": parsed_sib}}, now=NOW_DT)}
+    assert board_items["antigravity"]["display_value"] == "Claude 5小时 待刷新 · Gemini 7天 剩 100%"
+
+    # V136-R2-07: Huge integers in direct JSON used_pct / reset_at, parse_timestamp, normalize_pct, and TSV 100.00001%
+    assert parse_timestamp(10**400) is None
+    assert normalize_pct(10**400) is None
+    huge_direct = {
+        "buckets": [
+            {"id": "b1", "name": "Gemini 7d", "window": "7d", "used_pct": 10**400},
+            {"id": "b2", "name": "Gemini 5h", "window": "5h", "used_pct": 100.00001},
+            {"id": "b3", "name": "Claude 7d", "window": "7d", "used_pct": 12, "reset_at": 10**400},
+        ],
+    }
+    parsed_huge = parse_antigravity_cli_usage_output(json.dumps(huge_direct), now=NOW_DT)
+    assert parsed_huge is not None
+    assert [(b["bucket_id"], b["used_pct"], b["reset_at"]) for b in parsed_huge["buckets"]] == [("b3", 12, None)]
+
+    tsv_over = "Gemini\tWeekly Limit\t100.00001%\t2026-12-18T06:00:00Z\nGemini\tFive Hour\t95%\t2026-12-13T07:00:00Z"
+    parsed_tsv_over = parse_antigravity_cli_usage_output(tsv_over, now=NOW_DT)
+    assert parsed_tsv_over is not None
+    assert [(b["bucket_id"], b["used_pct"]) for b in parsed_tsv_over["buckets"]] == [("gemini_5h", 5)]

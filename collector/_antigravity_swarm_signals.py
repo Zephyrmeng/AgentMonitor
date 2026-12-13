@@ -1,12 +1,14 @@
-"""Bounded read-only filesystem and SQLite signal extractors for Antigravity native Swarm."""
+"""Bounded read-only filesystem, SQLite signal extractors, and turn-remap helpers for Antigravity native Swarm."""
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sqlite3
 from urllib.parse import unquote, urlparse
 
@@ -33,6 +35,10 @@ _OPT_OUT_ALIASES = {
     "qoderclicn": "qoder", "dsh": "deepseek_harness", "deepseek": "deepseek_harness",
     "deepseek-harness": "deepseek_harness",
 }
+_AM_CMD_MARKERS = (
+    "collector/hook_cli.py", "collector.hook_cli", "agent-monitor-hook",
+    "--hook-helper", "_hook_script.py", "desktop_runtime.hook_entry",
+)
 _SQLITE_TIMEOUT = 0.08
 MAX_SWARM_JSON_BYTES = 65536
 MAX_BOARD_TAIL_BYTES = 32768
@@ -237,23 +243,24 @@ def read_pbtxt_title(base: Path, cid: str, extractor) -> tuple[bool, str | None]
 
 def read_board_signals(
     swarm_dir: Path, business_names: set[str],
-) -> tuple[int, int, float | None, float | None, int, float | None]:
-    """Read tail of board.jsonl returning (head_seq, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch)."""
+) -> tuple[bool, int, int, float | None, float | None, int, float | None]:
+    """Read tail of board.jsonl returning (nonempty, head_seq, assign_seq, assign_epoch, biz_epoch, done_seq, done_epoch)."""
     board_path = _safe_child(swarm_dir, "board.jsonl")
     if board_path is None:
-        return 0, 0, None, None, 0, None
-    raw, partial = b"", False
+        return False, 0, 0, None, None, 0, None
+    raw, partial, nonempty = b"", False, False
     try:
         fh, st = _open_regular(board_path)
         if fh is None or st is None:
-            return 0, 0, None, None, 0, None
+            return False, 0, 0, None, None, 0, None
+        nonempty = st.st_size > 0
         with fh:
             if st.st_size > MAX_BOARD_TAIL_BYTES:
                 fh.seek(st.st_size - MAX_BOARD_TAIL_BYTES - 1, os.SEEK_SET)
                 partial = fh.read(1) != b"\n"
             raw = fh.read(MAX_BOARD_TAIL_BYTES)
     except OSError:
-        return 0, 0, None, None, 0, None
+        return False, 0, 0, None, None, 0, None
     if partial:
         nl = raw.find(b"\n")
         raw = raw[nl + 1:] if nl >= 0 else b""
@@ -287,7 +294,113 @@ def read_board_signals(
                 if any(m == "all" or m in lower_biz or any(b.startswith(f"{m}-") for b in lower_biz) for m in mentions):
                     if seq >= assign_seq:
                         assign_seq, assign_epoch = seq, msg_epoch
-    return head_seq, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch
+    return nonempty or head_seq > 0, head_seq, assign_seq, assign_epoch, biz_board_epoch, done_seq, done_epoch
+
+
+def _filter_enabled_hook_tree(node: object) -> object:
+    if isinstance(node, dict):
+        if node.get("enabled") is False:
+            return {}
+        return {k: _filter_enabled_hook_tree(v) for k, v in node.items() if not (isinstance(v, dict) and v.get("enabled") is False)}
+    return [_filter_enabled_hook_tree(x) for x in node] if isinstance(node, list) else node
+
+
+def _iter_commands(node: object):
+    if isinstance(node, dict):
+        if node.get("enabled") is False:
+            return
+        cmd = node.get("command")
+        if isinstance(cmd, str) and cmd:
+            yield cmd
+        for k, v in node.items():
+            if k != "command":
+                yield from _iter_commands(v)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_commands(item)
+
+
+def _cmd_matches_state_or_cli(raw: str, state_files: tuple[Path, ...]) -> bool:
+    script = raw
+    if "-EncodedCommand " in raw:
+        try:
+            script = base64.b64decode(raw.rsplit("-EncodedCommand ", 1)[1].strip().split()[0]).decode("utf-16-le")
+        except Exception:
+            return False
+    if not any(m in script for m in _AM_CMD_MARKERS):
+        return False
+    if not state_files:
+        return "--state" not in script and ("collector/hook_cli.py" in script or "collector.hook_cli" in script)
+    if "-EncodedCommand " in raw or "$ProgressPreference=" in raw:
+        for sf in state_files:
+            esc = re.sub(r"['‘’‚‛]", lambda m: m[0] * 2, str(sf))
+            if f"'--state' '{esc}'" in script:
+                return True
+        return False
+    try:
+        argv = shlex.split(raw.split("||", 1)[0])
+    except ValueError:
+        return False
+    targets = {str(sf) for sf in state_files}
+    return any(argv[i] == "--state" and argv[i + 1] in targets for i in range(len(argv) - 1))
+
+
+def hook_config_owned_by_instance(doc: object, state_files: tuple[Path, ...]) -> bool:
+    if not isinstance(doc, dict):
+        return False
+    clean_doc = _filter_enabled_hook_tree(doc)
+    if not isinstance(clean_doc, dict) or not clean_doc:
+        return False
+    if state_files:
+        try:
+            from desktop_runtime._agent_opt_out import doc_has_instance_antigravity_hooks
+            roots = [clean_doc]
+            if isinstance(clean_doc.get("hooks"), dict):
+                roots.append(clean_doc["hooks"])
+            return any(doc_has_instance_antigravity_hooks(sub, sf) for sub in roots for sf in state_files)
+        except ImportError:
+            pass
+    return any(_cmd_matches_state_or_cli(cmd, state_files) for cmd in _iter_commands(clean_doc))
+
+
+def record_swarm_settled(db, run_id: str, settled_at: float | None, done_seq: int) -> None:
+    if db is None or not run_id or settled_at is None:
+        return
+    try:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS hook_swarm_settled ("
+            "run TEXT PRIMARY KEY, settled_at REAL NOT NULL, done_seq INTEGER NOT NULL) WITHOUT ROWID"
+        )
+        eff_seq = max(0, int(done_seq))
+        if eff_seq > 0:
+            db.execute(
+                "INSERT INTO hook_swarm_settled VALUES(?,?,?) ON CONFLICT(run) DO UPDATE SET "
+                "settled_at=excluded.settled_at, done_seq=excluded.done_seq WHERE excluded.done_seq > hook_swarm_settled.done_seq",
+                (run_id, float(settled_at), eff_seq),
+            )
+        else:
+            db.execute("INSERT OR IGNORE INTO hook_swarm_settled VALUES(?,?,0)", (run_id, float(settled_at)))
+    except sqlite3.Error:
+        pass
+
+
+def get_swarm_settled(db, run_id: str) -> tuple[float, int] | None:
+    if db is None or not run_id:
+        return None
+    try:
+        row = db.execute("SELECT settled_at, done_seq FROM hook_swarm_settled WHERE run=?", (run_id,)).fetchone()
+        return (float(row[0]), int(row[1])) if row is not None else None
+    except sqlite3.Error:
+        return None
+
+
+def clear_swarm_settled(db, run_id: str) -> None:
+    if db is None or not run_id:
+        return
+    try:
+        db.execute("DELETE FROM hook_swarm_settled WHERE run=?", (run_id,))
+    except sqlite3.Error:
+        pass
 
 
 def record_reopened_turn(db, run_id: str, old_turn: str | None, new_turn: str | None) -> None:
@@ -301,6 +414,15 @@ def record_reopened_turn(db, run_id: str, old_turn: str | None, new_turn: str | 
         prev = db.execute("SELECT source_turn, active_turn FROM hook_reopened_turns WHERE run=?", (run_id,)).fetchone()
         origin = prev[0] if (prev and prev[1] == old_turn) else old_turn
         db.execute("INSERT OR REPLACE INTO hook_reopened_turns VALUES(?,?,?)", (run_id, origin, new_turn))
+    except sqlite3.Error:
+        pass
+
+
+def clear_reopened_turn(db, run_id: str) -> None:
+    if db is None or not run_id:
+        return
+    try:
+        db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
     except sqlite3.Error:
         pass
 
@@ -326,3 +448,49 @@ def resolve_reopened_turn(queue, run_id: str, turn_alias: str | None, *, clear_a
     except sqlite3.Error:
         return turn_alias
     return turn_alias
+
+
+def read_reopened_turns_ro(ro_db) -> list[tuple[str, str, str]]:
+    try:
+        if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_reopened_turns'").fetchone():
+            return ro_db.execute("SELECT run,source_turn,active_turn FROM hook_reopened_turns").fetchall()
+    except sqlite3.Error:
+        pass
+    return []
+
+
+def apply_preloaded_reopened_turns(mem_db, rows: list[tuple[str, str, str]]) -> None:
+    if not rows:
+        return
+    mem_db.execute(
+        "CREATE TABLE IF NOT EXISTS hook_reopened_turns ("
+        "run TEXT PRIMARY KEY, source_turn TEXT NOT NULL, active_turn TEXT NOT NULL) WITHOUT ROWID"
+    )
+    mem_db.executemany("INSERT OR REPLACE INTO hook_reopened_turns VALUES(?,?,?)", rows)
+
+
+def remap_reopened_event_in_tx(db, ev: dict) -> dict:
+    payload = ev.get("payload")
+    if db is None or not isinstance(payload, dict):
+        return ev
+    run, turn = payload.get("run_id"), payload.get("turn_id")
+    if not isinstance(run, str) or not run:
+        return ev
+    kind = ev.get("event_type")
+    if kind == "run.started":
+        clear_reopened_turn(db, run)
+        return ev
+    if not isinstance(turn, str) or not turn:
+        return ev
+    try:
+        row = db.execute("SELECT source_turn, active_turn FROM hook_reopened_turns WHERE run=?", (run,)).fetchone()
+    except sqlite3.Error:
+        return ev
+    if not row:
+        return ev
+    source_turn, active_turn = row
+    if turn == source_turn:
+        return {**ev, "payload": {**payload, "turn_id": active_turn}}
+    if turn != active_turn and kind == "turn.started":
+        clear_reopened_turn(db, run)
+    return ev
