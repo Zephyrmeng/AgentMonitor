@@ -33,6 +33,7 @@ from .diagnostics import VERSION
 _MAX_HUB_BYTES = 16384
 _HUB_PORT_RE = re.compile(r"^hub_(\d{2,5})\.json$")
 _GO_ZERO_TIME_RE = re.compile(r"^0001-01-01(?:[T ]00:00:00)?")
+_PLUGIN_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?$")
 
 
 def antigravity_config_base(home: Path, env: dict[str, str] | None = None) -> Path:
@@ -140,8 +141,30 @@ def _plugin_manifest_bytes() -> bytes:
     return json_bytes({
         "name": AGY_PLUGIN_ID,
         "version": VERSION,
-        "description": "Agent Monitor observation hooks for Antigravity",
+        "description": AGY_PLUGIN_DESCRIPTION,
     })
+
+
+def _plugin_manifest_compatible(raw: bytes | None, desired_bytes: bytes, record: object) -> bool:
+    """Accept prior-version owned plugin.json manifests across app upgrades without false FAIL."""
+    if raw is None:
+        return False
+    if digest(raw) == digest(desired_bytes):
+        return True
+    if isinstance(record, dict) and record.get("plugin_digest") is not None and digest(raw) != record["plugin_digest"]:
+        return False
+    try:
+        doc = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return False
+    return (
+        isinstance(doc, dict)
+        and doc.keys() == {"name", "version", "description"}
+        and doc["name"] == AGY_PLUGIN_ID
+        and doc["description"] == AGY_PLUGIN_DESCRIPTION
+        and isinstance(doc["version"], str)
+        and bool(_PLUGIN_VERSION_RE.fullmatch(doc["version"].strip()))
+    )
 
 
 def _group_has_agent_monitor_hook(group: object) -> bool:
@@ -279,18 +302,26 @@ def _apply_native_plugin(mgr, action, journal, record, installed, plug_dir):
 
     cur_hooks_raw = read_raw_file(hooks_json) if hooks_json.exists() else None
     cur_plug_raw = read_raw_file(plug_json) if plug_json.exists() else None
-    files_match = (
-        digest(cur_hooks_raw) == digest(desired_hooks_bytes)
-        and digest(cur_plug_raw) == digest(desired_plug_bytes)
-        and isinstance(record, dict)
-        and record.get("digest") == digest(command.encode())
-    )
+    hooks_match = digest(cur_hooks_raw) == digest(desired_hooks_bytes)
+    plug_compatible = _plugin_manifest_compatible(cur_plug_raw, desired_plug_bytes, record)
+    cmd_match = isinstance(record, dict) and record.get("digest") == digest(command.encode())
+    files_match = hooks_match and plug_compatible and cmd_match
+
+    def _drift_is_upgrade() -> bool:
+        return (
+            not files_match
+            and cmd_match
+            and isinstance(record, dict)
+            and record.get("command") == command
+            and mgr._helper_ready()
+            and cur_hooks_raw is not None
+        )
 
     if action in ("enable", "repair"):
         if not mgr._helper_ready():
             raise HookConflict("Hook helper is unavailable. Restore the packaged helper and retry.")
         if owned and action == "enable" and not files_match:
-            res = mgr._needs_repair(agent, installed, [] if cur_hooks_raw else ["hooks.json"])
+            res = mgr._needs_repair(agent, installed, [] if cur_hooks_raw else ["hooks.json"], upgrade=_drift_is_upgrade())
             res["config_path"] = str(hooks_json)
             return res
         if not owned and cur_hooks_raw is not None:
@@ -349,7 +380,7 @@ def _apply_native_plugin(mgr, action, journal, record, installed, plug_dir):
         res["config_path"] = str(hooks_json)
         return res
     if not files_match or not mgr._helper_ready():
-        res = mgr._needs_repair(agent, installed, [] if cur_hooks_raw else ["hooks.json"])
+        res = mgr._needs_repair(agent, installed, [] if cur_hooks_raw else ["hooks.json"], upgrade=_drift_is_upgrade())
         res["config_path"] = str(hooks_json)
         return res
 

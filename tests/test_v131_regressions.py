@@ -386,3 +386,50 @@ def test_legacy_antigravity_cleanup_preserves_other_instance_in_mixed_groups(tmp
     assert json.loads(path.read_bytes()) == {"agent_monitor_desktop": {"enabled": True,
         "Stop": [foreign, {"matcher": "*", "hooks": [foreign, user]}]}}
     assert not clean_legacy_antigravity_global_hooks(path, state, tmp_path / "data")
+
+
+def test_native_plugin_version_upgrade_avoids_false_helper_error_and_reports_true_drift(
+    native_plugin_install, monkeypatch,
+):
+    from desktop_runtime import _agent_antigravity_ops as ag_ops
+    from desktop_runtime._agent_ownership import UPGRADE_DETAIL
+
+    mgr, _, directory = native_plugin_install
+    plugin_path = directory / "plugin.json"
+    hooks_path = directory / "hooks.json"
+
+    # 1. Simulate app upgrade (e.g., 1.3.7 -> 9.9.9) where hooks.json & helper are unchanged
+    #    and only plugin.json holds the prior owned version string: read-only check stays clean & read-only.
+    old_version = json.loads(plugin_path.read_text(encoding="utf-8"))["version"]
+    monkeypatch.setattr(ag_ops, "VERSION", "9.9.9")
+    checked = mgr.check("antigravity")
+    assert checked["status"] == "connected_idle" and checked.get("install_mode") == "native_plugin"
+    assert json.loads(plugin_path.read_text(encoding="utf-8"))["version"] == old_version
+
+    # 2. Controlled enable/repair refreshes plugin.json cleanly to the new app version without false errors.
+    assert mgr.enable("antigravity")["status"] == "connected_idle"
+    assert json.loads(plugin_path.read_text(encoding="utf-8"))["version"] == "9.9.9"
+    monkeypatch.setattr(ag_ops, "VERSION", "10.0.0")
+    assert mgr.check("antigravity")["status"] == "connected_idle"
+    assert mgr.repair("antigravity")["status"] == "connected_idle"
+    assert json.loads(plugin_path.read_text(encoding="utf-8"))["version"] == "10.0.0"
+
+    # 3. External edit to plugin.json (digest mismatch) still flags repair with UPGRADE_DETAIL (helper intact).
+    plugin_path.write_text('{"name":"agent-monitor","version":"1.0.0","description":"tampered"}\n', encoding="utf-8")
+    tampered = mgr.check("antigravity")
+    assert tampered["status"] == "error" and tampered["detail"] == UPGRADE_DETAIL
+
+    # 4. Restore plugin.json, then drift hooks.json (e.g. future schema change) -> UPGRADE_DETAIL, not helper error.
+    assert mgr.repair("antigravity")["status"] == "connected_idle"
+    hooks_doc = json.loads(hooks_path.read_text(encoding="utf-8"))
+    hooks_doc["agent_monitor_desktop"].pop("PostInvocation", None)
+    hooks_path.write_text(json.dumps(hooks_doc), encoding="utf-8")
+    drifted = mgr.check("antigravity")
+    assert drifted["status"] == "error" and drifted["detail"] == UPGRADE_DETAIL
+
+    # 5. True missing/unavailable helper still reports the packaged helper error accurately.
+    assert mgr.repair("antigravity")["status"] == "connected_idle"
+    Path(mgr.helper[0]).unlink()
+    missing_helper = mgr.check("antigravity")
+    assert missing_helper["status"] == "error"
+    assert missing_helper["detail"] == "The packaged helper command has changed or is unavailable."
