@@ -112,6 +112,9 @@ def resolve_reopened_turn(
         source_turn, active_turn = row
         if turn_alias == source_turn:
             return active_turn
+        if clear_all and turn_alias == active_turn:
+            db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
+            return turn_alias
         if turn_alias != active_turn and not is_terminal and not _is_known_historical_turn(db, run_id, turn_alias):
             db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
     except sqlite3.Error:
@@ -187,6 +190,12 @@ def remap_reopened_event_in_tx(db, ev: dict) -> dict:
     if not row:
         return ev
     source_turn, active_turn = row
+    if kind == "run.started":
+        if turn == source_turn:
+            return {**ev, "payload": {**payload, "turn_id": active_turn}}
+        if turn == active_turn or not _is_known_historical_turn(db, run, turn):
+            clear_reopened_turn(db, run)
+        return ev
     if turn == source_turn:
         return {**ev, "payload": {**payload, "turn_id": active_turn}}
     if turn != active_turn and kind not in TERMINALS and not _is_known_historical_turn(db, run, turn):
@@ -235,31 +244,46 @@ def validate_ipc_swarm_settled(raw: object, *, max_entries: int = 32) -> dict[st
     return out
 
 
+def _hook_session_projection(db, run_id: str) -> tuple[str | None, bool] | None:
+    try:
+        row = db.execute("SELECT turn, closed FROM hook_sessions WHERE run=?", (run_id,)).fetchone()
+        return (row[0] if isinstance(row[0], str) else None, bool(row[1])) if row is not None else None
+    except sqlite3.Error:
+        return None
+
+
 def apply_ipc_swarm_settled_in_tx(
     db, validated: dict[str, tuple[float, int]], accepted_events: list[dict], *,
     rejected_runs: set[str], conflicted_ids: set[str],
 ) -> None:
     if db is None:
         return
-    terminal_runs: set[str] = set()
-    started_runs: set[str] = set()
+    terminal_turns: dict[str, set[str]] = {}
+    started_turns: dict[str, set[str]] = {}
     for ev in accepted_events:
         if ev.get("event_id") in conflicted_ids:
             continue
         payload = ev.get("payload")
         run = payload.get("run_id") if isinstance(payload, dict) else None
+        turn = payload.get("turn_id") if isinstance(payload, dict) else None
         if not isinstance(run, str) or not run or run in rejected_runs:
             continue
         kind = ev.get("event_type")
         if kind in TERMINALS:
-            terminal_runs.add(run)
+            terminal_turns.setdefault(run, set()).update((turn,) if isinstance(turn, str) and turn else ())
         elif kind in ("run.started", "turn.started"):
-            started_runs.add(run)
-    for run in started_runs:
+            started_turns.setdefault(run, set()).update((turn,) if isinstance(turn, str) and turn else ())
+    for run, turns in started_turns.items():
         if run not in validated:
-            clear_swarm_settled(db, run)
+            proj = _hook_session_projection(db, run)
+            if proj is not None and not proj[1] and bool(turns) and proj[0] in turns:
+                clear_swarm_settled(db, run)
     for run, (settled_at, done_seq) in validated.items():
-        if run not in rejected_runs and run in terminal_runs:
+        if run in rejected_runs or run not in terminal_turns:
+            continue
+        proj = _hook_session_projection(db, run)
+        turns = terminal_turns[run]
+        if proj is not None and proj[1] and bool(turns) and proj[0] in turns:
             record_swarm_settled(db, run, settled_at, done_seq)
 
 

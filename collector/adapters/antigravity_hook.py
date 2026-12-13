@@ -5,7 +5,7 @@ import inspect
 import re
 
 from collector._antigravity_swarm_store import (
-    clear_swarm_settled, get_swarm_settled, record_swarm_settled, resolve_reopened_turn,
+    clear_swarm_settled, record_swarm_settled, resolve_reopened_turn,
 )
 from collector._outbox_identity import _parse_utc_epoch
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
@@ -398,23 +398,6 @@ def observe(
         failure_reason = None
 
     _apply_activity(identity, record, name, kind, activity_classifier, is_subagent=is_subagent, meta=meta)
-    db = getattr(queue, "db", None)
-    if meta.swarm is not None and (meta.swarm_member is None or meta.swarm_member.role == "coordinator"):
-        if name == "Stop" and kind == "turn.ended" and meta.swarm.settled:
-            now_fn = getattr(queue, "_now", None)
-            obs_ts = _parse_utc_epoch(now_fn()) if callable(now_fn) else None
-            act_ts = meta.swarm.latest_activity_epoch
-            settled_ts = (
-                max(act_ts, obs_ts)
-                if (act_ts is not None and obs_ts is not None and 0.0 <= obs_ts - act_ts <= 60.0)
-                else (act_ts if act_ts is not None else obs_ts)
-            )
-            record_swarm_settled(db, identity["run_id"], settled_ts, meta.swarm.last_done_seq)
-        elif name in ("SessionStart", "PreInvocation"):
-            prev_settled = get_swarm_settled(db, identity["run_id"])
-            u_ts = meta.swarm.coord_user_input_epoch
-            if not meta.swarm.settled or (prev_settled is not None and u_ts is not None and u_ts > prev_settled[0]):
-                clear_swarm_settled(db, identity["run_id"])
     turn = record.get("turnId")
     raw_turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
     turn_alias = resolve_reopened_turn(
@@ -428,4 +411,33 @@ def observe(
         extra["raw_session_id"] = session
     if accept_failure_reason and failure_reason is not None:
         extra["failure_reason"] = failure_reason
-    return queue.observe_hook(identity, kind, turn=turn_alias, error=error, **extra)
+    ev = queue.observe_hook(identity, kind, turn=turn_alias, error=error, **extra)
+    db = getattr(queue, "db", None)
+    if (
+        ev is not None
+        and db is not None
+        and meta.swarm is not None
+        and (meta.swarm_member is None or meta.swarm_member.role == "coordinator")
+    ):
+        ev_turn = ev.get("payload", {}).get("turn_id") if isinstance(ev, dict) else None
+        try:
+            s_row = db.execute("SELECT turn, closed FROM hook_sessions WHERE run=?", (identity["run_id"],)).fetchone()
+        except Exception:
+            s_row = None
+        is_auth = s_row is None or (isinstance(ev_turn, str) and s_row[0] == ev_turn)
+        if name == "Stop" and kind == "turn.ended" and meta.swarm.settled:
+            if is_auth and (s_row is None or bool(s_row[1])):
+                now_fn = getattr(queue, "_now", None)
+                obs_ts = _parse_utc_epoch(ev.get("observed_at")) if isinstance(ev, dict) else None
+                if obs_ts is None and callable(now_fn):
+                    obs_ts = _parse_utc_epoch(now_fn())
+                act_ts = meta.swarm.latest_activity_epoch
+                settled_ts = (
+                    max(act_ts, obs_ts)
+                    if (act_ts is not None and obs_ts is not None and 0.0 <= obs_ts - act_ts <= 60.0)
+                    else (act_ts if act_ts is not None else obs_ts)
+                )
+                record_swarm_settled(db, identity["run_id"], settled_ts, meta.swarm.last_done_seq)
+        elif name in ("SessionStart", "PreInvocation") and is_auth and s_row is not None and not bool(s_row[1]):
+            clear_swarm_settled(db, identity["run_id"])
+    return ev
