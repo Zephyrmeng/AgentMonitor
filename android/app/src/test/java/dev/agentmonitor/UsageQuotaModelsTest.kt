@@ -73,7 +73,7 @@ class UsageQuotaModelsTest {
         assertFalse(model.windows[1].isPrimaryPool)
         assertEquals("剩 30% · 18:30", model.windows[1].metaText)
 
-        // Critical 8% Claude sub-pool surfaces immediately on collapsed chip ("!剩8%") while expanded drawer orders Gemini first.
+        // Critical 8% Claude sub-pool surfaces immediately on collapsed chip ("8%") while expanded drawer orders Gemini first.
         val agImplicitGemini = agDualBuckets.copy(
             buckets = listOf(
                 UsageBucket("claude_sonnet", "Claude/GPT 池", "5h", isPrimaryBucket = false, usedPct = 92.0),
@@ -82,7 +82,7 @@ class UsageQuotaModelsTest {
         )
         val implicitModel = deriveQuotaSourceUiModel(agImplicitGemini, referenceNow = now, zone = shanghai, today = today)
         assertEquals(8, implicitModel.primaryRemainingPct)
-        assertEquals("!剩8%", implicitModel.compactChipText)
+        assertEquals("8%", implicitModel.compactChipText)
         assertEquals("Gemini Pro 池", implicitModel.windows[0].label)
         assertEquals("Claude/GPT 池", implicitModel.windows[1].label)
 
@@ -122,7 +122,7 @@ class UsageQuotaModelsTest {
 
     @Test
     fun codexTakesBottleneckRemainingGuardsExpiredResetAndAppliesThreeSeverityTiers() {
-        // 1. Codex 5h (used 42% -> rem 58%) vs 7d (used 82% -> rem 18%) -> bottleneck 18% (WARN tier with ▲).
+        // 1. Codex 5h (used 42% -> rem 58%) vs 7d (used 82% -> rem 18%) -> bottleneck 18% (WARN tier, color-only).
         val codexBottleneck = UsageSourceSummary(
             source = Source.CODEX_DESKTOP,
             window5hUsedPct = 42.0,
@@ -142,12 +142,12 @@ class UsageQuotaModelsTest {
         assertEquals(WidgetAgentBrand.CODEX, bottleneckUi.brand)
         assertEquals(18, bottleneckUi.primaryRemainingPct)
         assertEquals(QuotaSeverity.WARN, bottleneckUi.severity)
-        assertEquals("▲剩18%", bottleneckUi.compactChipText)
+        assertEquals("18%", bottleneckUi.compactChipText)
         assertTrue(bottleneckUi.showProgressBar)
         assertEquals("Plus · 今日 1.24M", bottleneckUi.todayBadgeText)
         assertEquals(2, bottleneckUi.windows.size)
         assertEquals("剩 58% · 17:00", bottleneckUi.windows[0].metaText)
-        assertEquals("▲ 剩 18% · 12-10 08:00", bottleneckUi.windows[1].metaText)
+        assertEquals("剩 18% · 12-10 08:00", bottleneckUi.windows[1].metaText)
         assertTrue(bottleneckUi.detailLine.orEmpty().contains("Credits 120"))
         assertTrue(bottleneckUi.detailLine.orEmpty().contains("输入 310.0K"))
 
@@ -168,7 +168,7 @@ class UsageQuotaModelsTest {
         assertNull(guardedUi.windows[0].remainingPct)
         assertEquals("待刷新", guardedUi.windows[0].metaText)
 
-        // 3. Exact three-tier threshold boundaries (>25% NORMAL, 11%..25% WARN ▲剩, <=10% CRITICAL !剩).
+        // 3. Exact three-tier threshold boundaries (>25% NORMAL, 11%..25% WARN, <=10% CRITICAL; color-only without symbol prefixes).
         fun tierForUsed(used: Double) = deriveQuotaSourceUiModel(
             UsageSourceSummary(source = Source.CODEX_CLI, window5hUsedPct = used),
             referenceNow = now,
@@ -181,22 +181,22 @@ class UsageQuotaModelsTest {
         val tier25 = tierForUsed(75.0)
         assertEquals(25, tier25.primaryRemainingPct)
         assertEquals(QuotaSeverity.WARN, tier25.severity)
-        assertEquals("▲剩25%", tier25.compactChipText)
+        assertEquals("25%", tier25.compactChipText)
 
         val tier11 = tierForUsed(89.0)
         assertEquals(11, tier11.primaryRemainingPct)
         assertEquals(QuotaSeverity.WARN, tier11.severity)
-        assertEquals("▲剩11%", tier11.compactChipText)
+        assertEquals("11%", tier11.compactChipText)
 
         val tier10 = tierForUsed(90.0)
         assertEquals(10, tier10.primaryRemainingPct)
         assertEquals(QuotaSeverity.CRITICAL, tier10.severity)
-        assertEquals("!剩10%", tier10.compactChipText)
+        assertEquals("10%", tier10.compactChipText)
 
         val tier0 = tierForUsed(100.0)
         assertEquals(0, tier0.primaryRemainingPct)
         assertEquals(QuotaSeverity.CRITICAL, tier0.severity)
-        assertEquals("!剩0%", tier0.compactChipText)
+        assertEquals("0%", tier0.compactChipText)
     }
 
     @Test
@@ -272,7 +272,7 @@ class UsageQuotaModelsTest {
             listOf("Claude Code", "Antigravity", "Qoder", "Codex", "Kimi Code", "Qwen Code", "WorkBuddy"),
             dock.items.map { it.displayName },
         )
-        assertEquals(listOf("▲剩18%", "30%", "45%", "58%", "420K", "95K", "12.5Cr"), dock.items.map { it.compactChipText })
+        assertEquals(listOf("18%", "30%", "45%", "58%", "420K", "95K", "12.5Cr"), dock.items.map { it.compactChipText })
     }
 
     @Test

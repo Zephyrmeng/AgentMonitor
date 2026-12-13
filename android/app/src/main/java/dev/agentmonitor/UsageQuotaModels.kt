@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 internal const val QUOTA_VISIBLE_CHIP_TARGET = 4
 
 internal enum class QuotaSeverity(val symbolPrefix: String) {
-    NORMAL(""), WARN("▲"), CRITICAL("!");
+    NORMAL(""), WARN(""), CRITICAL("");
 
     companion object {
         fun fromRemainingPct(remainingPct: Int): QuotaSeverity = when {

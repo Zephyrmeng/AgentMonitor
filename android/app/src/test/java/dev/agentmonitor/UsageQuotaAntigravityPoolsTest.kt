@@ -43,7 +43,7 @@ class UsageQuotaAntigravityPoolsTest {
         val ui = deriveQuotaSourceUiModel(source, referenceNow = now, zone = shanghai, today = today)
         assertEquals(18, ui.primaryRemainingPct)
         assertEquals(QuotaSeverity.WARN, ui.severity)
-        assertEquals("▲剩18%", ui.compactChipText)
+        assertEquals("18%", ui.compactChipText)
         assertEquals("Pro · 今日 420K", ui.todayBadgeText)
 
         assertEquals(2, ui.poolGroups.size)
@@ -64,7 +64,7 @@ class UsageQuotaAntigravityPoolsTest {
         assertEquals(listOf("7天", "5小时"), claudeRow.windows.map { it.shortLabel })
         assertEquals(listOf(85, 18), claudeRow.windows.map { it.remainingPct })
         assertEquals(listOf(QuotaColorTier.ABUNDANT, QuotaColorTier.LOW), claudeRow.windows.map { it.colorTier })
-        assertEquals("▲18%", formatQuotaRingValueText(claudeRow.windows[1].remainingPct, claudeRow.windows[1].severity, claudeRow.windows[1].metaText))
+        assertEquals("18%", formatQuotaRingValueText(claudeRow.windows[1].remainingPct, claudeRow.windows[1].severity, claudeRow.windows[1].metaText))
 
         // Low-quota alert store consumes flat windows with unique IDs and localized pool+window notification labels.
         val store = QuotaLowAlertStore(object : StringStorage {

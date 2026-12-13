@@ -331,3 +331,65 @@ def test_astra_r2_plain_text_inline_pool_sibling_window_reset_and_overflow_bound
     parsed_tsv_over = parse_antigravity_cli_usage_output(tsv_over, now=NOW_DT)
     assert parsed_tsv_over is not None
     assert [(b["bucket_id"], b["used_pct"]) for b in parsed_tsv_over["buckets"]] == [("gemini_5h", 5)]
+
+
+def test_real_agy_usage_json_command_data_wrapper_and_response_tsv_fallback():
+    """Real `agy usage --json` nests groups under `command.data.groups` and includes TSV in `response`."""
+    real_wrapper = {
+        "conversation_id": "",
+        "status": "SUCCESS",
+        "response": (
+            "Gemini Models\tWeekly Limit Remaining\t82%\t2026-12-20T01:16:32Z\n"
+            "Gemini Models\tFive Hour Limit Remaining\t97%\t2026-12-13T12:38:06Z\n"
+            "Claude and GPT models\tWeekly Limit Remaining\t85%\t2026-12-19T19:08:46Z\n"
+            "Claude and GPT models\tFive Hour Limit Remaining\t100%\t\n"
+        ),
+        "duration_seconds": 0,
+        "num_turns": 0,
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                             "remaining_fraction": 0.8208, "reset_time": "2026-12-20T01:16:32Z"},
+                            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                             "remaining_fraction": 0.9712, "reset_time": "2026-12-13T12:38:06Z"},
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                             "remaining_fraction": 0.8537, "reset_time": "2026-12-19T19:08:46Z"},
+                            {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                             "remaining_fraction": 1},
+                        ],
+                    },
+                ],
+            },
+        },
+    }
+    parsed = parse_antigravity_cli_usage_output(json.dumps(real_wrapper), now=NOW_DT)
+    assert parsed is not None
+    assert parsed["quota_state"] == "fresh"
+    assert [(b["bucket_id"], b["bucket_label"], b["window_kind"], b["used_pct"], b["reset_at"]) for b in parsed["buckets"]] == [
+        ("gemini_models_7d", "Gemini Models · 7d", "7d", 17.92, "2026-12-20T01:16:32Z"),
+        ("gemini_models_5h", "Gemini Models · 5h", "5h", 2.88, "2026-12-13T12:38:06Z"),
+        ("claude_and_gpt_models_7d", "Claude and GPT models · 7d", "7d", 14.63, "2026-12-19T19:08:46Z"),
+        ("claude_and_gpt_models_5h", "Claude and GPT models · 5h", "5h", 0, None),
+    ]
+
+    # When command.data omits groups, fall back cleanly to decoding the TSV string inside `response`.
+    response_only = {"conversation_id": "", "status": "SUCCESS", "response": real_wrapper["response"], "command": {"name": "usage", "data": {}}}
+    parsed_fb = parse_antigravity_cli_usage_output(json.dumps(response_only), now=NOW_DT)
+    assert parsed_fb is not None
+    assert parsed_fb["quota_state"] == "fresh"
+    assert [(b["bucket_id"], b["window_kind"], b["used_pct"]) for b in parsed_fb["buckets"]] == [
+        ("gemini_models_7d", "7d", 18),
+        ("gemini_models_5h", "5h", 3),
+        ("claude_and_gpt_models_7d", "7d", 15),
+        ("claude_and_gpt_models_5h", "5h", 0),
+    ]

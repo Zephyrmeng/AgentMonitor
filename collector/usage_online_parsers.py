@@ -173,11 +173,15 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
         return {"quota_state": "auth_expired", "source_updated_at": format_utc(now_dt)}
 
     obj = _extract_json_object(output)
+    text_source = output
     raw_buckets: list[dict] = []
     credits_rem = credits_tot = plan_label = None
 
     if obj is not None:
-        data = obj.get("data") if isinstance(obj.get("data"), dict) else obj
+        cmd_data = obj["command"].get("data") if isinstance(obj.get("command"), dict) else None
+        data = cmd_data if isinstance(cmd_data, dict) else (obj["data"] if isinstance(obj.get("data"), dict) else obj)
+        if isinstance(obj.get("response"), str) and obj["response"].strip():
+            text_source = obj["response"]
         plan_label = format_plan_label(data.get("plan") or data.get("plan_type") or data.get("tier") or data.get("plan_name"))
         groups = data.get("groups")
         if isinstance(groups, list):
@@ -220,13 +224,13 @@ def parse_antigravity_cli_usage_output(output: str, *, now=None) -> dict | None:
             credits_rem = nonneg_number(cr)
 
     if not raw_buckets and credits_rem is None:
-        if (pm := _PLAN_TEXT_RE.search(output)):
+        if (pm := _PLAN_TEXT_RE.search(text_source)):
             plan_label = format_plan_label(pm.group("plan"))
-        if (cm := _CREDITS_TEXT_RE.search(output)):
+        if (cm := _CREDITS_TEXT_RE.search(text_source)):
             credits_rem = nonneg_number(cm.group("rem"))
             credits_tot = nonneg_number(cm.group("tot")) if cm.group("tot") else None
         current_pool: str | None = None
-        for line in output.splitlines():
+        for line in text_source.splitlines():
             clean_line = line.strip(" \t*•|-")
             if not clean_line or "credit" in clean_line.lower():
                 continue
