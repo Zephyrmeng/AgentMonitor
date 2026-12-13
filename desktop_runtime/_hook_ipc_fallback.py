@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 import sqlite3
 
-from collector._antigravity_swarm_signals import (
-    apply_preloaded_reopened_turns, read_reopened_turns_ro, remap_reopened_event_in_tx,
+from collector._antigravity_swarm_store import (
+    apply_ipc_swarm_settled_in_tx, apply_preloaded_swarm_state, export_ipc_swarm_settled_delta,
+    preload_swarm_state_ro, remap_reopened_event_in_tx, snapshot_swarm_settled, validate_ipc_swarm_settled,
 )
 from collector.hook_cli import INVALID_HOOK_TIME, hook_observed_at, observe_record
 from collector._hook_session_sync import SessionSync
@@ -47,7 +48,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
     if not outbox_file.is_file():
         return
     base_uri = outbox_file.resolve().as_uri()
-    rows, waits, orders, reopened = None, [], [], []
+    rows, waits, orders, swarm_state = None, [], [], None
     for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
         try:
             with closing(sqlite3.connect(base_uri + suffix, uri=True, timeout=0.08)) as ro_db:
@@ -60,7 +61,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
                     waits = ro_db.execute(f"SELECT run,turn,kind,request,keys,tool,resolved,{opening} FROM hook_waits").fetchall()
                 if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_unkeyed_order'").fetchone():
                     orders = ro_db.execute("SELECT run,turn,kind,producer,epoch,seq,observed_at FROM hook_unkeyed_order").fetchall()
-                reopened = read_reopened_turns_ro(ro_db)
+                swarm_state = preload_swarm_state_ro(ro_db)
             break
         except Exception:
             continue
@@ -75,7 +76,7 @@ def _preload_readonly_hook_sessions(outbox_file: Path, mem_queue: Outbox) -> Non
         mem_queue.db.executemany("INSERT OR IGNORE INTO hook_waits(run,turn,kind,request,keys,tool,resolved,opened) "
                                  "VALUES(?,?,?,?,?,?,?,?)", waits)
         mem_queue.db.executemany("INSERT INTO hook_unkeyed_order VALUES(?,?,?,?,?,?,?)", orders)
-        apply_preloaded_reopened_turns(mem_queue.db, reopened)
+        apply_preloaded_swarm_state(mem_queue.db, swarm_state)
 
 
 def _dump_hook_sessions(queue: Outbox) -> dict[str, dict]:
@@ -117,12 +118,8 @@ def _resolve_ipc_endpoint(state_path: Path, state, *, route_path: Path | None = 
     if not isinstance(ipc, dict):
         return None
     port, bearer = ipc.get("port"), ipc.get("bearer")
-    if (
-        type(port) is not int or not (1 <= port <= 65535)
-        or not isinstance(bearer, str) or not bearer
-        or ipc.get("pid") != state.core_pid
-        or ipc.get("launch_id") != state.launch_id
-    ):
+    if (type(port) is not int or not (1 <= port <= 65535) or not isinstance(bearer, str) or not bearer
+            or ipc.get("pid") != state.core_pid or ipc.get("launch_id") != state.launch_id):
         return None
     return port, bearer
 
@@ -151,24 +148,22 @@ def deliver_hook_via_ipc(
         defer_terminal_waits=True,  # Only the core can expand a terminal against authoritative waits.
     ) as mem_queue:
         _preload_readonly_hook_sessions(outbox_file, mem_queue)
-        before_sessions = _dump_hook_sessions(mem_queue)
+        before_sessions, before_settled = _dump_hook_sessions(mem_queue), snapshot_swarm_settled(mem_queue.db)
         observe_record(record, source, redactor, mem_queue)
-        events = [
-            json.loads(body)
-            for (body,) in mem_queue.db.execute("SELECT body FROM queue ORDER BY position").fetchall()
-        ]
+        events = [json.loads(b) for (b,) in mem_queue.db.execute("SELECT body FROM queue ORDER BY position").fetchall()]
         after_sessions = _dump_hook_sessions(mem_queue)
         wait_hints = requested_hints(mem_queue.db, events)
+        settled_ipc = export_ipc_swarm_settled_delta(mem_queue.db, before_settled)
     changed_sessions = [row for run_id, row in after_sessions.items() if before_sessions.get(run_id) != row]
-    if not events and not changed_sessions:
+    if not events and not changed_sessions and not settled_ipc:
         return True
     host_leases = build_ipc_host_leases(changed_sessions, source)
-
     payload_bytes = json.dumps(
         {"profile_id": state.active_profile_id, "generation": state.generation,
          "launch_id": state.launch_id, "events": events, "hook_sessions": changed_sessions,
          **({"hook_wait_hints": wait_hints} if wait_hints else {}),
-         **({"hook_host_leases": host_leases} if host_leases else {})},
+         **({"hook_host_leases": host_leases} if host_leases else {}),
+         **({"hook_swarm_settled": settled_ipc} if settled_ipc else {})},
         separators=(",", ":"),
     ).encode("utf-8")
     status, _ = loopback_http_request(
@@ -288,8 +283,8 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
     if not isinstance(hints, dict) or hints.keys() - requests.keys():
         raise ValueError("Invalid hook wait correlation metadata.")
     validated_hints = {key: validate_hints(hint, requests[key]) for key, hint in hints.items()}
-    raw_leases = data["hook_host_leases"] if "hook_host_leases" in data else {}
-    validated_leases = validate_ipc_host_leases(raw_leases, max_entries=_MAX_INGEST_SESSIONS)
+    validated_leases = validate_ipc_host_leases(data.get("hook_host_leases", {}), max_entries=_MAX_INGEST_SESSIONS)
+    validated_settled = validate_ipc_swarm_settled(data.get("hook_swarm_settled", {}), max_entries=_MAX_INGEST_SESSIONS)
 
     controller = getattr(core, "controller", None)
     if controller is None:
@@ -420,6 +415,9 @@ def ingest_sandbox_hook_payload(core, data: dict) -> dict:
                 apply_ipc_host_leases_in_tx(
                     queue.db, effective_leases, rejected_runs=rejected_runs, allowed_runs=allowed_lease_runs,
                     expected_turns=expected_turns, replace_runs=replace_runs, lease_timestamps_us=lease_ts_us,
+                )
+                apply_ipc_swarm_settled_in_tx(
+                    queue.db, validated_settled, accepted, rejected_runs=rejected_runs, conflicted_ids=conflicted_ids,
                 )
             try:
                 queue.db.execute("PRAGMA wal_checkpoint(PASSIVE)")

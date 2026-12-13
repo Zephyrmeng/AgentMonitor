@@ -4,7 +4,10 @@ from __future__ import annotations
 import inspect
 import re
 
-from collector._antigravity_swarm_signals import clear_swarm_settled, record_swarm_settled, resolve_reopened_turn
+from collector._antigravity_swarm_store import (
+    clear_swarm_settled, get_swarm_settled, record_swarm_settled, resolve_reopened_turn,
+)
+from collector._outbox_identity import _parse_utc_epoch
 from collector.activity import ACTIVITY_KINDS, classify_tool_activity, sanitize_activity_detail
 from collector.local_titles import AntigravityLocalMetadata, lookup_antigravity_metadata
 from collector.redactor import UNMAPPED_PROJECT, alias, sanitize_display_text
@@ -398,13 +401,26 @@ def observe(
     db = getattr(queue, "db", None)
     if meta.swarm is not None and (meta.swarm_member is None or meta.swarm_member.role == "coordinator"):
         if name == "Stop" and kind == "turn.ended" and meta.swarm.settled:
-            record_swarm_settled(db, identity["run_id"], meta.swarm.latest_activity_epoch, meta.swarm.last_done_seq)
-        elif name in ("SessionStart", "PreInvocation") and not meta.swarm.settled:
-            clear_swarm_settled(db, identity["run_id"])
+            now_fn = getattr(queue, "_now", None)
+            obs_ts = _parse_utc_epoch(now_fn()) if callable(now_fn) else None
+            act_ts = meta.swarm.latest_activity_epoch
+            settled_ts = (
+                max(act_ts, obs_ts)
+                if (act_ts is not None and obs_ts is not None and 0.0 <= obs_ts - act_ts <= 60.0)
+                else (act_ts if act_ts is not None else obs_ts)
+            )
+            record_swarm_settled(db, identity["run_id"], settled_ts, meta.swarm.last_done_seq)
+        elif name in ("SessionStart", "PreInvocation"):
+            prev_settled = get_swarm_settled(db, identity["run_id"])
+            u_ts = meta.swarm.coord_user_input_epoch
+            if not meta.swarm.settled or (prev_settled is not None and u_ts is not None and u_ts > prev_settled[0]):
+                clear_swarm_settled(db, identity["run_id"])
     turn = record.get("turnId")
     raw_turn_alias = alias("turn", session, turn) if isinstance(turn, str) and turn else None
     turn_alias = resolve_reopened_turn(
-        queue, identity["run_id"], raw_turn_alias, clear_all=(name == "SessionStart"),
+        queue, identity["run_id"], raw_turn_alias,
+        clear_all=(name == "SessionStart"),
+        is_terminal=(kind in ("turn.ended", "turn.failed", "run.cancelled")),
     )
     accept_raw_sid, accept_failure_reason = _accepted_hook_kwargs(queue)
     extra = {}

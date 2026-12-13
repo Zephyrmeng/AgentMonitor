@@ -72,6 +72,7 @@ class SwarmClusterSnapshot:
     coordinator_target_kind: str
     activity_detail: str | None
     last_assign_epoch: float | None = None
+    last_done_epoch: float | None = None
     coord_user_input_epoch: float | None = None
     settled: bool = False
     daemon_dead: bool = False
@@ -363,134 +364,37 @@ def hook_config_owned_by_instance(doc: object, state_files: tuple[Path, ...]) ->
     return any(_cmd_matches_state_or_cli(cmd, state_files) for cmd in _iter_commands(clean_doc))
 
 
-def record_swarm_settled(db, run_id: str, settled_at: float | None, done_seq: int) -> None:
-    if db is None or not run_id or settled_at is None:
-        return
-    try:
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS hook_swarm_settled ("
-            "run TEXT PRIMARY KEY, settled_at REAL NOT NULL, done_seq INTEGER NOT NULL) WITHOUT ROWID"
-        )
-        eff_seq = max(0, int(done_seq))
-        if eff_seq > 0:
-            db.execute(
-                "INSERT INTO hook_swarm_settled VALUES(?,?,?) ON CONFLICT(run) DO UPDATE SET "
-                "settled_at=excluded.settled_at, done_seq=excluded.done_seq WHERE excluded.done_seq > hook_swarm_settled.done_seq",
-                (run_id, float(settled_at), eff_seq),
-            )
-        else:
-            db.execute("INSERT OR IGNORE INTO hook_swarm_settled VALUES(?,?,0)", (run_id, float(settled_at)))
-    except sqlite3.Error:
-        pass
+def default_hook_owned_by_instance(state_dir) -> bool:
+    cfg_base = _resolve_with_fallbacks(None, "AGENT_MONITOR_GEMINI_CONFIG_DIR", ".gemini/config")
+    if cfg_base is None or not cfg_base.is_dir():
+        return False
+    state_files: tuple[Path, ...] = ()
+    if state_dir:
+        try:
+            sbase = Path(state_dir).expanduser().resolve(strict=True)
+            state_files = (sbase / "runtime-state.json", sbase / "state.json")
+        except (OSError, ValueError):
+            return False
+    for parts in (("plugins", "agent-monitor", "hooks.json"), ("hooks.json",)):
+        path = _safe_child(cfg_base, *parts)
+        if path is not None and path.is_file():
+            try:
+                doc = json.loads(_read_bounded(path, MAX_SWARM_JSON_BYTES).decode("utf-8-sig", errors="ignore"))
+            except (OSError, ValueError):
+                continue
+            if hook_config_owned_by_instance(doc, state_files):
+                return True
+    return False
 
 
-def get_swarm_settled(db, run_id: str) -> tuple[float, int] | None:
-    if db is None or not run_id:
-        return None
-    try:
-        row = db.execute("SELECT settled_at, done_seq FROM hook_swarm_settled WHERE run=?", (run_id,)).fetchone()
-        return (float(row[0]), int(row[1])) if row is not None else None
-    except sqlite3.Error:
-        return None
-
-
-def clear_swarm_settled(db, run_id: str) -> None:
-    if db is None or not run_id:
-        return
-    try:
-        db.execute("DELETE FROM hook_swarm_settled WHERE run=?", (run_id,))
-    except sqlite3.Error:
-        pass
-
-
-def record_reopened_turn(db, run_id: str, old_turn: str | None, new_turn: str | None) -> None:
-    if db is None or not old_turn or not new_turn or old_turn == new_turn:
-        return
-    try:
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS hook_reopened_turns ("
-            "run TEXT PRIMARY KEY, source_turn TEXT NOT NULL, active_turn TEXT NOT NULL) WITHOUT ROWID"
-        )
-        prev = db.execute("SELECT source_turn, active_turn FROM hook_reopened_turns WHERE run=?", (run_id,)).fetchone()
-        origin = prev[0] if (prev and prev[1] == old_turn) else old_turn
-        db.execute("INSERT OR REPLACE INTO hook_reopened_turns VALUES(?,?,?)", (run_id, origin, new_turn))
-    except sqlite3.Error:
-        pass
-
-
-def clear_reopened_turn(db, run_id: str) -> None:
-    if db is None or not run_id:
-        return
-    try:
-        db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
-    except sqlite3.Error:
-        pass
-
-
-def resolve_reopened_turn(queue, run_id: str, turn_alias: str | None, *, clear_all: bool = False) -> str | None:
-    db = getattr(queue, "db", None)
-    if db is None:
-        return turn_alias
-    try:
-        if clear_all:
-            db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
-            return turn_alias
-        if turn_alias is None:
-            return None
-        row = db.execute("SELECT source_turn, active_turn FROM hook_reopened_turns WHERE run=?", (run_id,)).fetchone()
-        if not row:
-            return turn_alias
-        source_turn, active_turn = row
-        if turn_alias == source_turn:
-            return active_turn
-        if turn_alias != active_turn:
-            db.execute("DELETE FROM hook_reopened_turns WHERE run=?", (run_id,))
-    except sqlite3.Error:
-        return turn_alias
-    return turn_alias
-
-
-def read_reopened_turns_ro(ro_db) -> list[tuple[str, str, str]]:
-    try:
-        if ro_db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_reopened_turns'").fetchone():
-            return ro_db.execute("SELECT run,source_turn,active_turn FROM hook_reopened_turns").fetchall()
-    except sqlite3.Error:
-        pass
-    return []
-
-
-def apply_preloaded_reopened_turns(mem_db, rows: list[tuple[str, str, str]]) -> None:
-    if not rows:
-        return
-    mem_db.execute(
-        "CREATE TABLE IF NOT EXISTS hook_reopened_turns ("
-        "run TEXT PRIMARY KEY, source_turn TEXT NOT NULL, active_turn TEXT NOT NULL) WITHOUT ROWID"
-    )
-    mem_db.executemany("INSERT OR REPLACE INTO hook_reopened_turns VALUES(?,?,?)", rows)
-
-
-def remap_reopened_event_in_tx(db, ev: dict) -> dict:
-    payload = ev.get("payload")
-    if db is None or not isinstance(payload, dict):
-        return ev
-    run, turn = payload.get("run_id"), payload.get("turn_id")
-    if not isinstance(run, str) or not run:
-        return ev
-    kind = ev.get("event_type")
-    if kind == "run.started":
-        clear_reopened_turn(db, run)
-        return ev
-    if not isinstance(turn, str) or not turn:
-        return ev
-    try:
-        row = db.execute("SELECT source_turn, active_turn FROM hook_reopened_turns WHERE run=?", (run,)).fetchone()
-    except sqlite3.Error:
-        return ev
-    if not row:
-        return ev
-    source_turn, active_turn = row
-    if turn == source_turn:
-        return {**ev, "payload": {**payload, "turn_id": active_turn}}
-    if turn != active_turn and kind == "turn.started":
-        clear_reopened_turn(db, run)
-    return ev
+from collector._antigravity_swarm_store import (  # noqa: E402, F401
+    apply_preloaded_reopened_turns,
+    clear_reopened_turn,
+    clear_swarm_settled,
+    get_swarm_settled,
+    read_reopened_turns_ro,
+    record_reopened_turn,
+    record_swarm_settled,
+    remap_reopened_event_in_tx,
+    resolve_reopened_turn,
+)
