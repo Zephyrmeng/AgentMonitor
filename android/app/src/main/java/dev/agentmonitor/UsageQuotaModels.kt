@@ -10,9 +10,7 @@ import kotlin.math.roundToInt
 internal const val QUOTA_VISIBLE_CHIP_TARGET = 4
 
 internal enum class QuotaSeverity(val symbolPrefix: String) {
-    NORMAL(""),
-    WARN("▲"),
-    CRITICAL("!");
+    NORMAL(""), WARN("▲"), CRITICAL("!");
 
     companion object {
         fun fromRemainingPct(remainingPct: Int): QuotaSeverity = when {
@@ -33,6 +31,20 @@ internal data class QuotaWindowUiModel(
     val progressFraction: Float,
     val isPrimaryPool: Boolean = false,
     val resetAt: String? = null,
+    val windowKind: String = id,
+    val shortLabel: String = quotaWindowShortLabel(windowKind),
+    val colorTier: QuotaColorTier = QuotaColorTier.fromRemainingPct(remainingPct),
+    val compactResetText: String? = null,
+    val poolKey: String? = null,
+    val poolDisplayLabel: String? = null,
+)
+
+@Immutable
+internal data class QuotaPoolGroupUiModel(
+    val poolKey: String,
+    val poolLabel: String?,
+    val isPrimaryPool: Boolean,
+    val windows: List<QuotaWindowUiModel>,
 )
 
 @Immutable
@@ -52,6 +64,7 @@ internal data class QuotaSourceUiModel(
     val detailLine: String?,
     val isAuthExpired: Boolean = false,
     val stateBadge: QuotaStateBadge? = null,
+    val poolGroups: List<QuotaPoolGroupUiModel> = emptyList(),
 )
 
 @Immutable
@@ -73,8 +86,7 @@ internal fun UsageBucket.antigravityPrimaryRank(): Int = when {
     else -> 0
 }
 
-internal fun UsageBucket.isAntigravityGeminiOrPrimaryBucket(): Boolean =
-    isPureGeminiBucket() || isPrimaryBucket
+internal fun UsageBucket.isAntigravityGeminiOrPrimaryBucket(): Boolean = isPureGeminiBucket() || isPrimaryBucket
 
 internal fun formatAntigravityBucketLabel(bucket: UsageBucket): String {
     val raw = bucket.bucketLabel.trim()
@@ -83,18 +95,12 @@ internal fun formatAntigravityBucketLabel(bucket: UsageBucket): String {
     if (raw.equals("claude/gpt", ignoreCase = true) ||
         raw.equals("claude & gpt", ignoreCase = true) ||
         raw.equals("claude_gpt", ignoreCase = true)
-    ) {
-        return "Claude/GPT 池"
-    }
+    ) return "Claude/GPT 池"
     return if (bucket.isAntigravityGeminiOrPrimaryBucket()) "$raw 池" else raw
 }
 
 internal fun orderBucketsForSource(source: Source, buckets: List<UsageBucket>): List<UsageBucket> =
-    if (source == Source.ANTIGRAVITY) {
-        buckets.sortedWith(compareByDescending<UsageBucket> { it.antigravityPrimaryRank() })
-    } else {
-        buckets
-    }
+    if (source == Source.ANTIGRAVITY) buckets.sortedWith(compareByDescending<UsageBucket> { it.antigravityPrimaryRank() }) else buckets
 
 internal fun quotaSourceDisplayName(source: Source): String = when (source) {
     Source.CODEX_CLI, Source.CODEX_DESKTOP -> "Codex"
@@ -103,14 +109,10 @@ internal fun quotaSourceDisplayName(source: Source): String = when (source) {
 }
 
 internal fun resolveQuotaReferenceNow(
-    snapshot: MonitorSnapshot?,
-    usage: UsageSummary? = snapshot?.usageSummary,
-    wallNow: Instant? = null,
+    snapshot: MonitorSnapshot?, usage: UsageSummary? = snapshot?.usageSummary, wallNow: Instant? = null,
 ): Instant? = listOfNotNull(
-    wallNow,
-    DisplayMapper.instant(snapshot?.generatedAt),
-    DisplayMapper.instant(snapshot?.dataAsOf),
-    DisplayMapper.instant(usage?.capturedAt),
+    wallNow, DisplayMapper.instant(snapshot?.generatedAt),
+    DisplayMapper.instant(snapshot?.dataAsOf), DisplayMapper.instant(usage?.capturedAt),
 ).maxOrNull()
 
 internal fun UsageSummary.nextQuotaResetAfter(now: Instant): Instant? =
@@ -120,51 +122,37 @@ internal fun UsageSummary.nextQuotaResetAfter(now: Instant): Instant? =
     }.mapNotNull(DisplayMapper::instant).filter { it > now }.minOrNull()
 
 internal fun isActiveQuotaSource(source: UsageSourceSummary): Boolean {
-    val hasWindow = source.window5hUsedPct != null ||
-        source.window7dUsedPct != null ||
-        source.cycleUsedPct != null ||
-        source.buckets?.any { it.usedPct != null } == true
-    val hasCredits = source.creditsRemaining != null ||
-        source.creditsTotal != null ||
+    val hasWindow = source.window5hUsedPct != null || source.window7dUsedPct != null ||
+        source.cycleUsedPct != null || source.buckets?.any { it.usedPct != null } == true
+    val hasCredits = source.creditsRemaining != null || source.creditsTotal != null ||
         (source.todayUsedCredits != null && source.todayUsedCredits > 0.0)
-    val tokenSum = (source.todayInputTokens ?: 0L) +
-        (source.todayOutputTokens ?: 0L) +
-        (source.todayCachedInputTokens ?: 0L)
+    val tokenSum = (source.todayInputTokens ?: 0L) + (source.todayOutputTokens ?: 0L) + (source.todayCachedInputTokens ?: 0L)
     val hasTokens = (source.todayTotalTokens != null && source.todayTotalTokens > 0L) || tokenSum > 0L
-    val hasStateNotice = QuotaStateBadge.fromQuotaState(source.quotaState) != null
-    return hasWindow || hasCredits || hasTokens || hasStateNotice
+    return hasWindow || hasCredits || hasTokens || QuotaStateBadge.fromQuotaState(source.quotaState) != null
 }
 
-private fun cycleWindowLabel(cycleWindowKind: String?): String = when (cycleWindowKind) {
-    "daily" -> "日度剩余"
-    "weekly" -> "周度剩余"
-    "monthly" -> "月度剩余"
-    else -> "周期剩余"
+private fun cycleWindowKindKey(cycleWindowKind: String?): String = when (cycleWindowKind) {
+    "daily" -> "daily"; "weekly" -> "7d"; "monthly" -> "monthly"; else -> "cycle"
 }
+
+private data class Quint(val id: String, val label: String, val poolKey: String, val poolLabel: String?, val isPrimary: Boolean)
 
 internal fun extractQuotaWindows(
-    item: UsageSourceSummary,
-    referenceNow: Instant?,
-    zone: ZoneId,
-    today: LocalDate,
+    item: UsageSourceSummary, referenceNow: Instant?, zone: ZoneId, today: LocalDate,
 ): List<QuotaWindowUiModel> {
     if (item.quotaKind == "local_usage_only") return emptyList()
     val probeFailed = item.quotaState == "probe_error"
     val resetReported = item.quotaState == "window_reset"
     fun window(
-        id: String,
-        label: String,
-        usedPct: Double?,
-        resetAt: String?,
-        isPrimary: Boolean = false,
-        creditsCycle: Boolean = false,
-        antigravityBucket: Boolean = false,
+        id: String, label: String, usedPct: Double?, resetAt: String?,
+        isPrimary: Boolean = false, creditsCycle: Boolean = false,
+        antigravityBucket: Boolean = false, explicitSplitBucket: Boolean = false,
+        winKind: String = id, poolKey: String? = null, poolDisplay: String? = null,
     ): QuotaWindowUiModel? {
         val deadline = DisplayMapper.instant(resetAt)
         val expired = deadline != null && referenceNow != null && !deadline.isAfter(referenceNow)
-        // Older collectors may restore an expired zeroed window from a stale cache.
         val clearedWindow = deadline == null && usedPct == 0.0 &&
-            (antigravityBucket || resetReported || item.quotaState == "stale")
+            ((antigravityBucket && !explicitSplitBucket) || resetReported || item.quotaState == "stale")
         val awaitingRefresh = expired || clearedWindow || (creditsCycle && resetReported)
         val remaining = when {
             probeFailed && (usedPct != null || resetAt != null || creditsCycle) -> null
@@ -180,44 +168,102 @@ internal fun extractQuotaWindows(
                 " · ${formatCreditsAmount(item.creditsRemaining)}/${formatCreditsAmount(item.creditsTotal)}"
             else -> formatRemainingWindowMeta(remaining, severity, resetAt, zone, today)
         }
-        return QuotaWindowUiModel(id, label, remaining, severity, meta, (remaining ?: 0) / 100f, isPrimary, resetAt)
+        val resetCompact = if (remaining != null) formatCompactQuotaReset(resetAt, zone, today) else null
+        val subText = if (id == "credits" && remaining != null && item.creditsRemaining != null && item.creditsTotal != null) {
+            val bal = "${formatCreditsAmount(item.creditsRemaining)}/${formatCreditsAmount(item.creditsTotal)}"
+            if (resetCompact != null) "$bal · $resetCompact" else bal
+        } else resetCompact
+        return QuotaWindowUiModel(
+            id, label, remaining, severity, meta, (remaining ?: 0) / 100f, isPrimary, resetAt,
+            winKind, quotaWindowShortLabel(winKind), QuotaColorTier.fromRemainingPct(remaining), subText, poolKey, poolDisplay,
+        )
     }
 
     val rawBuckets = item.buckets.orEmpty()
     if (rawBuckets.isNotEmpty()) {
         val ordered = orderBucketsForSource(item.source, rawBuckets)
-        val hasActiveGemini = item.source == Source.ANTIGRAVITY &&
-            ordered.any { it.isPureGeminiBucket() && it.usedPct?.isFinite() == true }
-        val bucketWindows = ordered.mapNotNull { bucket ->
-            val label = if (item.source == Source.ANTIGRAVITY) formatAntigravityBucketLabel(bucket) else bucket.bucketLabel
-            val isPrimary = when {
-                item.source != Source.ANTIGRAVITY -> bucket.isPrimaryBucket
+        val isAg = item.source == Source.ANTIGRAVITY
+        val hasActiveGemini = isAg && ordered.any { it.isPureGeminiBucket() && it.usedPct?.isFinite() == true }
+        val parsedList = ordered.map { if (isAg) parseAntigravityBucket(it) else null }
+        val idCounts = ordered.groupingBy { it.bucketId }.eachCount()
+        val namedPoolCounts = parsedList.mapNotNull { it?.poolKey }.groupingBy { it }.eachCount()
+        val multiWindowOnlyPools = parsedList.filter { it?.isWindowOnlyLabel == true }
+            .groupingBy { it!!.inferredWindowKind }.eachCount().values.any { it > 1 }
+        val winOnlySeen = HashMap<String, Int>()
+
+        val bucketWindows = ordered.mapIndexedNotNull { idx, bucket ->
+            val parsed = parsedList[idx]
+            val basePrimary = when {
+                !isAg -> bucket.isPrimaryBucket
                 hasActiveGemini -> bucket.isPureGeminiBucket()
                 else -> bucket.isPrimaryBucket
             }
-            window(bucket.bucketId, label, bucket.usedPct, bucket.resetAt, isPrimary,
-                antigravityBucket = item.source == Source.ANTIGRAVITY)
+            if (!isAg || parsed == null) {
+                val wk = inferQuotaWindowKind(bucket.windowKind, "${bucket.bucketId} ${bucket.bucketLabel}")
+                return@mapIndexedNotNull window(bucket.bucketId, bucket.bucketLabel, bucket.usedPct, bucket.resetAt, basePrimary,
+                    winKind = wk, poolKey = bucket.bucketId, poolDisplay = bucket.bucketLabel)
+            }
+            val wk = parsed.inferredWindowKind
+            val (effId, flatLabel, pKey, pLabel, effPrimary) = if (parsed.isWindowOnlyLabel) {
+                val occ = winOnlySeen.getOrDefault(wk, 0)
+                winOnlySeen[wk] = occ + 1
+                if (multiWindowOnlyPools) {
+                    val ch = ('A'.code + occ).coerceAtMost('Z'.code).toChar()
+                    val pk = "pool_${ch.lowercaseChar()}"
+                    val pl = "配额池 $ch"
+                    val wid = if ((idCounts[bucket.bucketId] ?: 0) > 1) "${pk}_$wk" else bucket.bucketId
+                    val prim = basePrimary || (!hasActiveGemini && ordered.none { it.isPrimaryBucket } && occ == 0)
+                    Quint(wid, "$pl · ${quotaWindowFullLabel(wk)}", pk, pl, prim)
+                } else Quint(bucket.bucketId, quotaWindowFullLabel(wk), "default", null, basePrimary)
+            } else {
+                val pk = parsed.poolKey ?: bucket.bucketId
+                val pl = parsed.poolDisplayLabel ?: bucket.bucketLabel.trim()
+                val multiInPool = (namedPoolCounts[pk] ?: 0) > 1 || parsed.hasExplicitLabelWindowSuffix || parsed.hasExplicitSplitId
+                val wid = if ((idCounts[bucket.bucketId] ?: 0) > 1) "${pk}_$wk" else bucket.bucketId
+                val fl = if (multiInPool) "${formatPoolNotificationPrefix(pl)} · ${quotaWindowFullLabel(wk)}" else formatAntigravityBucketLabel(bucket)
+                Quint(wid, fl, pk, pl, basePrimary)
+            }
+            window(effId, flatLabel, bucket.usedPct, bucket.resetAt, effPrimary,
+                antigravityBucket = true, explicitSplitBucket = parsed.hasExplicitSplitId,
+                winKind = wk, poolKey = pKey, poolDisplay = pLabel)
         }
         if (bucketWindows.isNotEmpty()) return bucketWindows
     }
 
     val rolling = listOfNotNull(
-        window("5h", "5h 剩余", item.window5hUsedPct, item.window5hResetAt),
-        window("7d", "7d 剩余", item.window7dUsedPct, item.window7dResetAt),
+        window("5h", "5小时", item.window5hUsedPct, item.window5hResetAt, winKind = "5h"),
+        window("7d", "7天", item.window7dUsedPct, item.window7dResetAt, winKind = "7d"),
     )
     val creditsPool = item.quotaKind == "credits_pool" || item.creditsTotal != null
+    val cycKind = cycleWindowKindKey(item.cycleWindowKind)
     val cycle = when {
-        item.cycleUsedPct != null -> window("cycle", cycleWindowLabel(item.cycleWindowKind),
-            item.cycleUsedPct, item.cycleResetAt, creditsCycle = creditsPool)
+        item.cycleUsedPct != null -> window("cycle", quotaWindowShortLabel(cycKind),
+            item.cycleUsedPct, item.cycleResetAt, creditsCycle = creditsPool, winKind = cycKind)
         item.creditsRemaining != null && (rolling.isEmpty() || item.quotaKind == "credits_pool") -> {
             val used = item.creditsTotal?.takeIf { it > 0.0 }?.let { (1.0 - item.creditsRemaining / it) * 100.0 }
-            window("credits", "Credits 余量", used, item.cycleResetAt, creditsCycle = true)
+            window("credits", "积分", used, item.cycleResetAt, creditsCycle = true, winKind = "credits")
         }
-        item.cycleResetAt != null -> window("cycle", cycleWindowLabel(item.cycleWindowKind),
-            null, item.cycleResetAt, creditsCycle = creditsPool)
+        item.cycleResetAt != null -> window("cycle", quotaWindowShortLabel(cycKind),
+            null, item.cycleResetAt, creditsCycle = creditsPool, winKind = cycKind)
         else -> null
     }
     return if (cycle == null) rolling else rolling + cycle
+}
+
+internal fun buildQuotaPoolGroups(windows: List<QuotaWindowUiModel>): List<QuotaPoolGroupUiModel> {
+    if (windows.isEmpty()) return emptyList()
+    if (windows.all { it.poolKey == null || (it.poolDisplayLabel == null && it.poolKey == "default") }) {
+        return listOf(QuotaPoolGroupUiModel("default", null, true, windows.sortedBy { quotaWindowSortRank(it.windowKind) }))
+    }
+    val grouped = LinkedHashMap<String, MutableList<QuotaWindowUiModel>>()
+    for (win in windows) grouped.getOrPut(win.poolKey ?: win.id) { mutableListOf() }.add(win)
+    return grouped.map { (key, list) ->
+        QuotaPoolGroupUiModel(
+            poolKey = key, poolLabel = list.firstNotNullOfOrNull { it.poolDisplayLabel },
+            isPrimaryPool = list.any { it.isPrimaryPool },
+            windows = list.sortedBy { quotaWindowSortRank(it.windowKind) },
+        )
+    }
 }
 
 private fun formatQuotaDetailLine(item: UsageSourceSummary, windows: List<QuotaWindowUiModel>): String? {
@@ -232,32 +278,29 @@ private fun formatQuotaDetailLine(item: UsageSourceSummary, windows: List<QuotaW
             add("Credits ${formatCreditsAmount(item.creditsRemaining)} / ${formatCreditsAmount(item.creditsTotal)}")
         } else if (showCreditsBalance && item.creditsRemaining != null) {
             val unit = item.creditsUnit?.takeIf { it.isNotBlank() } ?: "Credits"
-            if (unit == "¥" || unit == "$") {
-                add("余额 $unit${formatCreditsAmount(item.creditsRemaining)}")
-            } else {
-                add("$unit ${formatCreditsAmount(item.creditsRemaining)}")
-            }
+            if (unit == "¥" || unit == "$") add("余额 $unit${formatCreditsAmount(item.creditsRemaining)}")
+            else add("$unit ${formatCreditsAmount(item.creditsRemaining)}")
         }
         formatUsageTokenBreakdown(item)?.let(::add)
         when (item.quotaState) {
             "auth_expired" -> add("配额凭证已过期 · 请重新授权或检查长效 Key")
             "probe_error" -> add("配额采样暂不可用")
-            "stale" -> {
-                add(if (windows.isNotEmpty()) "缓存余量 · 待下次会话刷新" else "OAuth 闲置已过期 · 下次对话或配置长效 Key 后自动刷新")
-            }
+            "stale" -> add(if (windows.isNotEmpty()) "缓存余量 · 待下次会话刷新" else "OAuth 闲置已过期 · 下次对话或配置长效 Key 后自动刷新")
         }
-        if (item.quotaState == "window_reset" || (item.quotaState != "probe_error" && windows.any { it.remainingPct == null })) {
-            add("窗口待刷新")
-        }
+        if (windows.isEmpty() && item.quotaState == "window_reset") add("窗口待刷新")
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
+internal fun shouldRenderQuotaDetailLine(item: QuotaSourceUiModel): Boolean {
+    val detail = item.detailLine?.takeIf { it.isNotBlank() } ?: return false
+    return !(item.windows.isEmpty() && item.todayBadgeText != null && item.stateBadge == null &&
+        !item.isAuthExpired && detail.startsWith("今日已用 ") && " · " !in detail)
+}
+
 private fun resolveEffectiveTotalTokens(item: UsageSourceSummary): Long? =
     item.todayTotalTokens ?: listOfNotNull(
-        item.todayInputTokens,
-        item.todayOutputTokens,
-        item.todayCachedInputTokens,
+        item.todayInputTokens, item.todayOutputTokens, item.todayCachedInputTokens,
     ).takeIf { it.isNotEmpty() }?.sum()
 
 internal fun deriveQuotaSourceUiModel(
@@ -272,6 +315,7 @@ internal fun deriveQuotaSourceUiModel(
     val reportedBadge = QuotaStateBadge.fromQuotaState(item.quotaState)
     val isAuthExpired = reportedBadge == QuotaStateBadge.AUTH_EXPIRED
     val windows = if (isAuthExpired) emptyList() else extractQuotaWindows(item, referenceNow, zone, today)
+    val poolGroups = buildQuotaPoolGroups(windows)
     val primaryRemainingPct = windows.mapNotNull { it.remainingPct }.minOrNull()
     val awaitingRefresh = primaryRemainingPct == null && (windows.isNotEmpty() || reportedBadge == QuotaStateBadge.WINDOW_RESET)
     val stateBadge = reportedBadge ?: QuotaStateBadge.WINDOW_RESET.takeIf { awaitingRefresh }
@@ -309,21 +353,12 @@ internal fun deriveQuotaSourceUiModel(
     val todayBadgeText = listOfNotNull(planPart, todayPart).takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
     return QuotaSourceUiModel(
-        key = "quota/$keySuffix",
-        source = item.source,
-        brand = brand,
-        displayName = displayName,
-        planLabel = planPart,
-        primaryRemainingPct = primaryRemainingPct,
-        severity = severity,
-        compactChipText = compactChipText,
-        showProgressBar = primaryRemainingPct != null,
+        key = "quota/$keySuffix", source = item.source, brand = brand, displayName = displayName,
+        planLabel = planPart, primaryRemainingPct = primaryRemainingPct, severity = severity,
+        compactChipText = compactChipText, showProgressBar = primaryRemainingPct != null,
         progressFraction = if (primaryRemainingPct != null) (primaryRemainingPct / 100f).coerceIn(0f, 1f) else 0f,
-        todayBadgeText = todayBadgeText,
-        windows = windows,
-        detailLine = formatQuotaDetailLine(item, windows),
-        isAuthExpired = isAuthExpired,
-        stateBadge = stateBadge,
+        todayBadgeText = todayBadgeText, windows = windows, detailLine = formatQuotaDetailLine(item, windows),
+        isAuthExpired = isAuthExpired, stateBadge = stateBadge, poolGroups = poolGroups,
     )
 }
 
@@ -339,13 +374,8 @@ internal fun deduplicateQuotaSources(sources: List<UsageSourceSummary>): List<Us
     return buildList {
         for (src in sources) {
             if (src.source == Source.CODEX_CLI || src.source == Source.CODEX_DESKTOP) {
-                if (!emittedCodex) {
-                    add(bestCodex)
-                    emittedCodex = true
-                }
-            } else {
-                add(src)
-            }
+                if (!emittedCodex) { add(bestCodex); emittedCodex = true }
+            } else add(src)
         }
     }
 }
@@ -376,16 +406,12 @@ internal fun buildOverviewQuotaDockUiModel(
 }
 
 internal fun fitQuotaChipCount(
-    chipWidthsPx: IntArray,
-    availableWidthPx: Int,
-    gapPx: Int,
-    overflowBadgeWidthPx: (Int) -> Int,
+    chipWidthsPx: IntArray, availableWidthPx: Int, gapPx: Int, overflowBadgeWidthPx: (Int) -> Int,
 ): Int {
     val total = chipWidthsPx.size
     if (total == 0) return 0
     if (availableWidthPx <= 0) return 1
-    val fullWidth = chipWidthsPx.sum() + gapPx * (total - 1)
-    if (fullWidth <= availableWidthPx) return total
+    if (chipWidthsPx.sum() + gapPx * (total - 1) <= availableWidthPx) return total
     var used = 0
     var best = 1
     for (count in 1 until total) {

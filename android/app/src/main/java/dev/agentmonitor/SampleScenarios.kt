@@ -119,8 +119,10 @@ object SampleScenarios {
                     todayCachedInputTokens = 510_000L,
                     todayOutputTokens = 80_000L,
                     buckets = listOf(
-                        UsageBucket("gemini", "Gemini", "5h", isPrimaryBucket = true, usedPct = 15.0, resetAt = reset5h),
-                        UsageBucket("claude_gpt", "Claude/GPT", "5h", isPrimaryBucket = false, usedPct = 70.0, resetAt = reset5h),
+                        UsageBucket("gemini_7d", "Gemini · 7d", "7d", isPrimaryBucket = true, usedPct = 6.0, resetAt = reset7d),
+                        UsageBucket("gemini_5h", "Gemini · 5h", "5h", isPrimaryBucket = true, usedPct = 15.0, resetAt = reset5h),
+                        UsageBucket("claude_gpt_7d", "Claude/GPT · 7d", "7d", isPrimaryBucket = false, usedPct = 45.0, resetAt = reset7d),
+                        UsageBucket("claude_gpt_5h", "Claude/GPT · 5h", "5h", isPrimaryBucket = false, usedPct = 70.0, resetAt = reset5h),
                     ),
                 ),
                 UsageSourceSummary(
