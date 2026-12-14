@@ -11,11 +11,14 @@ import sqlite3
 import subprocess
 import time
 
-from collector._antigravity_swarm_signals import read_db_rows_by_cid
+from collector._antigravity_swarm_signals import (
+    antigravity_local_artifacts_exist,
+    read_antigravity_summary_index as _read_antigravity_summary_index,
+)
 from collector._win_proc_probe import probe_windows_live_cli_sources
 from collector.antigravity_swarm import reconcile_antigravity_swarm_session
 from collector.liveness import _TERMINAL_STATES, _TIMESTAMP_KEYS, _parse_timestamp, _unpack_runner_result
-from collector.local_titles import _antigravity_candidate_dirs, _safe_id
+from collector.local_titles import _safe_id
 from collector.local_titles_dsh import read_dsh_session_latest_mtime
 from collector.local_titles_extra import (
     _open_ro_sqlite_file,
@@ -23,7 +26,6 @@ from collector.local_titles_extra import (
     _safe_child,
     is_kimi_session_lock_alive,
 )
-from collector.redactor import alias
 
 PS_COMMAND = ("/bin/ps", "-axo", "args=")
 CLI_PROCESS_SOURCES = frozenset({"claude_code", "qwen_code", "qoder", "zcode", "workbuddy", "codebuddy", "deepseek_harness"})
@@ -295,33 +297,14 @@ def probe_live_cli_sources(*, timeout: float = 1.5, runner=None) -> set[str] | N
     return parse_ps_live_cli_sources(stdout)
 
 
-def _read_antigravity_summary_index(antigravity_dir=None) -> tuple[dict[str, tuple[str | None, bool, bool, int]], dict[str, str]]:
-    """Read (status, killed, not_fully_idle, nesting_depth) indexed by raw conversation_id and alias."""
-    by_cid: dict[str, tuple[str | None, bool, bool, int]] = {}
-    by_alias: dict[str, str] = {}
-    for base in _antigravity_candidate_dirs(antigravity_dir, None, None):
-        for clean_cid, row in read_db_rows_by_cid(base).items():
-            if clean_cid in by_cid:
-                continue
-            raw_st = row.get("status")
-            norm_status = raw_st.strip() if isinstance(raw_st, str) and raw_st.strip() else None
-            depth = row.get("nesting_depth")
-            by_cid[clean_cid] = (
-                norm_status,
-                row.get("killed") in (1, True),
-                row.get("not_fully_idle") in (1, True),
-                depth if type(depth) is int else 0,
-            )
-            by_alias[alias("session", clean_cid)] = clean_cid
-    return by_cid, by_alias
-
-
 def _reconcile_antigravity_entry(
     info: dict, by_cid: dict[str, tuple[str | None, bool, bool, int]], by_alias: dict[str, str],
     *, antigravity_dir=None, now_ts: float | None = None,
+    candidate_dirs: list[Path] | None = None, summary_complete: bool = False,
 ) -> str | None:
     raw_sid = info.get("raw_session_id")
-    cid = raw_sid.strip() if isinstance(raw_sid, str) and _safe_id(raw_sid.strip()) else None
+    raw_cid = raw_sid.strip() if isinstance(raw_sid, str) and _safe_id(raw_sid.strip()) else None
+    cid = raw_cid
     if cid is None or (by_cid and cid not in by_cid):
         sid = info.get("session_id") or (info.get("identity", {}).get("session_id") if isinstance(info.get("identity"), dict) else None)
         resolved = by_alias.get(sid) if isinstance(sid, str) else None
@@ -338,6 +321,9 @@ def _reconcile_antigravity_entry(
         if swarm_action in ("run.cancelled", "turn.ended"):
             return swarm_action
     if cid is None or cid not in by_cid:
+        if (raw_cid is not None and summary_complete and candidate_dirs is not None
+                and not antigravity_local_artifacts_exist(raw_cid, candidate_dirs)):
+            return "run.cancelled"
         return None
     status, is_killed, not_fully_idle, _ = by_cid[cid]
     if is_killed:
@@ -376,10 +362,17 @@ def _reconcile_workbuddy_entry(info: dict, *, workbuddy_dir=None) -> str | None:
             return "run.cancelled"
         if isinstance(status, str):
             norm = status.strip().lower()
-            if norm in ("cancelled", "canceled", "aborted", "terminated"):
+            work_state = info.get("work_state", "running")
+            if norm in ("cancelled", "canceled", "aborted", "terminated", "error"):
                 return "run.cancelled"
+            if norm == "archived":
+                if work_state == "running":
+                    return "run.idle"
+                return "alive" if work_state == "idle" else "run.cancelled"
             if norm in ("idle", "completed", "done", "finished"):
-                return "run.idle" if info.get("work_state", "running") == "running" else "alive"
+                if work_state == "running":
+                    return "run.idle"
+                return "alive" if work_state == "idle" else None
         return "alive"
     except (OSError, sqlite3.Error):
         return None
@@ -452,8 +445,8 @@ def find_reconcilable_sessions(
     if not candidates:
         return []
 
-    ag_by_cid, ag_by_alias = (
-        _read_antigravity_summary_index(antigravity_dir) if has_antigravity else ({}, {})
+    ag_by_cid, ag_by_alias, ag_bases, ag_complete = (
+        _read_antigravity_summary_index(antigravity_dir) if has_antigravity else ({}, {}, [], False)
     )
     actions: list[tuple[str, str]] = []
     for run_id, source, info, last_ts in candidates:
@@ -461,6 +454,7 @@ def find_reconcilable_sessions(
         if source == "antigravity":
             action = _reconcile_antigravity_entry(
                 info, ag_by_cid, ag_by_alias, antigravity_dir=antigravity_dir, now_ts=now_ts,
+                candidate_dirs=ag_bases, summary_complete=ag_complete,
             )
         elif source == "kimi_code":
             raw_sid = info.get("raw_session_id")

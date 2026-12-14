@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+import stat
 from urllib.parse import unquote, urlparse
 
 from collector._outbox_identity import _parse_utc_epoch
@@ -17,7 +18,7 @@ from collector.local_titles_extra import (
     _open_regular, _open_ro_sqlite_file, _read_bounded, _read_json_dict,
     _resolve_with_fallbacks, _safe_child, _safe_under,
 )
-from collector.redactor import sanitize_display_text
+from collector.redactor import alias, sanitize_display_text
 from platform_adapters.process import probe_pid_liveness
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -198,22 +199,57 @@ def probe_daemons_alive(base: Path) -> bool | None:
     return False if checked > 0 else None
 
 
-def read_db_rows_by_cid(base: Path, cids: set[str] | None = None) -> dict[str, dict]:
+def _is_link_or_junction(st: os.stat_result, path: Path) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    if callable(is_junction):
+        try:
+            if is_junction(path):
+                return True
+        except OSError:
+            return True
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return bool(mount_tag and getattr(st, "st_reparse_tag", 0) == mount_tag)
+
+
+def _inspect_real_entry(path: Path, *, expect_dir: bool | None = None) -> str:
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except OSError:
+        return "error"
+    if _is_link_or_junction(st, path):
+        return "error"
+    if expect_dir is True:
+        return "ok" if stat.S_ISDIR(st.st_mode) else "error"
+    if expect_dir is False:
+        return "ok" if stat.S_ISREG(st.st_mode) else "error"
+    return "ok"
+
+
+def read_db_rows_by_cid_checked(base: Path, cids: set[str] | None = None) -> tuple[dict[str, dict], str]:
+    """Read conversation_summaries rows and return `(rows, status)` where status is 'ok', 'absent', or 'error'."""
+    if (dir_state := _inspect_real_entry(base, expect_dir=True)) != "ok":
+        return {}, dir_state
+    if (db_state := _inspect_real_entry(base / "conversation_summaries.db", expect_dir=False)) != "ok":
+        return {}, db_state
     con = _open_ro_sqlite_file(_safe_child(base, "conversation_summaries.db"), timeout=_SQLITE_TIMEOUT)
     if con is None:
-        return {}
+        return {}, "error"
     out: dict[str, dict] = {}
     try:
         cols = {row[1] for row in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
         if "conversation_id" not in cols:
-            return {}
+            return {}, "error"
         want = ("conversation_id", "title", "agent_name", "parent_conversation_id", "nesting_depth",
                 "status", "killed", "not_fully_idle", "workspace_uris", "last_modified_time", "last_user_input_time")
         present = [col for col in want if col in cols]
         if cids is not None:
             valid = [cid for cid in cids if is_safe_ag_id(cid)]
             if not valid:
-                return {}
+                return {}, "ok"
             q = f"SELECT {', '.join(present)} FROM conversation_summaries WHERE conversation_id IN ({','.join('?' for _ in valid)})"
             rows = con.execute(q, tuple(valid)).fetchall()
         else:
@@ -224,10 +260,71 @@ def read_db_rows_by_cid(base: Path, cids: set[str] | None = None) -> dict[str, d
             if isinstance(cid, str) and cid.strip() and cid.strip() not in out:
                 out[cid.strip()] = mapped
     except (OSError, sqlite3.Error):
-        return out
+        return out, "error"
     finally:
         con.close()
-    return out
+    return out, "ok"
+
+
+def read_db_rows_by_cid(base: Path, cids: set[str] | None = None) -> dict[str, dict]:
+    return read_db_rows_by_cid_checked(base, cids)[0]
+
+
+def read_antigravity_summary_index(
+    antigravity_dir=None,
+) -> tuple[dict[str, tuple[str | None, bool, bool, int]], dict[str, str], list[Path], bool]:
+    """Return `(by_cid, by_alias, candidate_dirs, summary_complete)` across candidate Antigravity dirs."""
+    by_cid: dict[str, tuple[str | None, bool, bool, int]] = {}
+    by_alias: dict[str, str] = {}
+    bases = antigravity_candidate_dirs(antigravity_dir, None, None)
+    ok_dbs = err_dbs = 0
+    for base in bases:
+        rows, db_status = read_db_rows_by_cid_checked(base)
+        ok_dbs += int(db_status == "ok")
+        err_dbs += int(db_status == "error")
+        for clean_cid, row in rows.items():
+            if clean_cid in by_cid:
+                continue
+            raw_st = row.get("status")
+            norm_status = raw_st.strip() if isinstance(raw_st, str) and raw_st.strip() else None
+            depth = row.get("nesting_depth")
+            by_cid[clean_cid] = (
+                norm_status,
+                row.get("killed") in (1, True),
+                row.get("not_fully_idle") in (1, True),
+                depth if type(depth) is int else 0,
+            )
+            by_alias[alias("session", clean_cid)] = clean_cid
+    return by_cid, by_alias, bases, (ok_dbs > 0 and err_dbs == 0)
+
+
+def antigravity_local_artifacts_exist(cid: str, bases: list[Path]) -> bool:
+    """Return True if any local Antigravity artifact for `cid` exists or cannot be proved absent."""
+    if not is_safe_ag_id(cid) or not bases:
+        return True
+    rel_paths = (("conversations", f"{cid}.db"), ("conversations", f"{cid}.pb"),
+                 ("brain", cid), ("annotations", f"{cid}.pbtxt"))
+    checked_bases = 0
+    for base in bases:
+        dir_state = _inspect_real_entry(base, expect_dir=True)
+        if dir_state == "absent":
+            continue
+        if dir_state == "error":
+            return True
+        checked_bases += 1
+        for parts in rel_paths:
+            cur, absent = base, False
+            for idx, part in enumerate(parts):
+                cur = cur / part
+                state = _inspect_real_entry(cur, expect_dir=(True if idx < len(parts) - 1 else None))
+                if state == "absent":
+                    absent = True
+                    break
+                if state == "error":
+                    return True
+            if not absent:
+                return True
+    return checked_bases == 0
 
 
 def read_pbtxt_title(base: Path, cid: str, extractor) -> tuple[bool, str | None]:
