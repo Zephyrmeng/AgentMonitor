@@ -2,6 +2,14 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.8] - 2026-12-14
+
+Packaged macOS TLS CA bundle fallback for remote relays & online probes, plus upgrade-safe Antigravity plugin version checks.
+
+### Packaged TLS CA Fallback & Upgrade Reliability (`platform_adapters/`, `collector/`, `desktop_runtime/`, `desktop_ui/`, `packaging/`, `versionCode = 34`, `versionName = "1.3.8"`)
+- **Bundled `certifi` CA fallback in frozen desktop apps (`platform_adapters/tls_ca.py`, `collector/sender.py`, `collector/usage_online_probes.py`, `desktop_runtime/diagnostics.py`, `desktop_ui/entry.py`, `packaging/agentmonitor.spec`, `packaging/smoke_package.py`)**: Added `create_https_client_context()` and frozen-startup `configure_frozen_ca_env()` so packaged macOS `.app` builds without a system python.org OpenSSL `cert.pem` automatically fall back to the bundled `certifi/cacert.pem` while respecting non-empty system stores and custom `SSL_CERT_FILE`/`SSL_CERT_DIR`; fixes silent TLS verification failures in remote HTTPS relay delivery, HTTPS online quota probes, and GitHub update checks, with explicit PyInstaller bundling and smoke-test guards.
+- **Upgrade-safe Antigravity plugin verification (`desktop_runtime/_agent_antigravity_ops.py`)**: Accepted prior-version owned `plugin.json` manifests (verified against `plugin_digest` and strict schema) during read-only `check`/`doctor` scans so upgrading AgentMonitor no longer triggers false `"The packaged helper command has changed or is unavailable."` failures, while accurately reporting `UPGRADE_DETAIL` on real hook schema drift.
+
 ## [1.3.7] - 2026-12-13
 
 Real-host `agy usage --json` wrapper parsing hotfix and cleaner color-only Android quota labels.
