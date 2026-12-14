@@ -20,6 +20,7 @@ from collector.usage_online_parsers import (
     parse_moonshot_balance, parse_qoder_usage_info, parse_zcode_quota_limit,
 )
 from collector.usage_probe_common import build_augmented_cli_path, find_cli_binary
+from platform_adapters.tls_ca import create_https_client_context
 
 ONLINE_QUOTA_SOURCES = ("codex_cli", "antigravity", "kimi_code", "qoder", "zcode", "deepseek_harness")
 ONLINE_QUOTA_SUPPORTED_SOURCES = ONLINE_QUOTA_SOURCES
@@ -72,7 +73,7 @@ def default_https_get_json(
         conn_factory(parsed.hostname, parsed.port, bounded_timeout)
         if conn_factory is not None
         else http.client.HTTPSConnection(
-            parsed.hostname, parsed.port, timeout=bounded_timeout, context=ssl.create_default_context(),
+            parsed.hostname, parsed.port, timeout=bounded_timeout, context=create_https_client_context(),
         )
     )
     try:

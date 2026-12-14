@@ -16,6 +16,9 @@ import zipfile
 from collector.redactor import sanitize_display_text
 from platform_adapters._shell_path import resolve_agent_binary
 from platform_adapters.atomic_fs import atomic_write
+from platform_adapters.tls_ca import create_https_client_context
+
+_REAL_HTTPS_CONNECTION = http.client.HTTPSConnection
 
 VERSION = "1.3.7"
 SCHEMA_VERSION = 2
@@ -280,7 +283,11 @@ def _version(value):
 def check_github_updates(current_version=VERSION):
     response = {"current_version": current_version, "latest_version": None,
                 "release_url": _RELEASES, "update_available": False}
-    conn = http.client.HTTPSConnection("api.github.com", timeout=5)
+    conn_cls = http.client.HTTPSConnection
+    if conn_cls is _REAL_HTTPS_CONNECTION:
+        conn = conn_cls("api.github.com", timeout=5, context=create_https_client_context())
+    else:
+        conn = conn_cls("api.github.com", timeout=5)
     try:
         conn.request("GET", _LATEST, headers={"Accept": "application/vnd.github+json",
                                               "User-Agent": f"AgentMonitor/{VERSION}"})

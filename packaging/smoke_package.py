@@ -216,6 +216,9 @@ def smoke_windows(bundle: Path, installer: Path | None = None, *, scratch_root: 
         else:
             shutil.copytree(bundle, stage)
         exe = stage / "AgentMonitor.exe"
+        assert any((stage / rel).is_file() for rel in ("_internal/certifi/cacert.pem", "certifi/cacert.pem")), (
+            "Missing bundled certifi/cacert.pem in Windows desktop bundle"
+        )
         sentinel = None
         try:
             # The frozen helper must still work with the Qt bindings unavailable.
@@ -269,6 +272,9 @@ def smoke_macos(app: Path):
     assert (app / "Contents/Resources" / icon_file).is_file(), f"Missing app icon resource: {icon_file}"
     assert (app / "Contents/Resources/macos-signature.txt").is_file(), (
         "Missing bundled Contents/Resources/macos-signature.txt"
+    )
+    assert (app / "Contents/Resources/certifi/cacert.pem").is_file(), (
+        "Missing bundled Contents/Resources/certifi/cacert.pem"
     )
     with tempfile.TemporaryDirectory(prefix="Agent Monitor 测试 ") as temp:
         cwd = Path(temp)

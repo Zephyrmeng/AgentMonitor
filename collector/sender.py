@@ -9,6 +9,7 @@ import stat
 import time
 from urllib.parse import urlsplit
 
+from platform_adapters.tls_ca import create_https_client_context
 from shared.protocol import (
     DISPLAY_FIELDS,
     TELEMETRY_FIELDS,
@@ -205,7 +206,7 @@ def http_transport(endpoint, bearer=None):
     path = url.path or "/"
     is_https = url.scheme == "https"
     timeout = 10 if is_https else 5
-    ssl_context = ssl.create_default_context() if is_https else None
+    ssl_context = create_https_client_context() if is_https else None
     headers = {"Content-Type": "application/json"}
     if bearer:
         headers["Authorization"] = "Bearer " + bearer

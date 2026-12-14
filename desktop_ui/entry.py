@@ -37,6 +37,10 @@ def _restore_hook_stdio():
 
 
 def main(argv=None):
+    if getattr(sys, "frozen", False):
+        from platform_adapters.tls_ca import configure_frozen_ca_env
+
+        configure_frozen_ca_env()
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["--claude-statusline-bridge"]:
         _restore_hook_stdio()
