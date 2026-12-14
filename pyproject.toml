@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-monitor"
-version = "1.3.8"
+version = "1.3.9"
 description = "Default read-only mobile monitor (with opt-in LAN Control v2), V1 single-authority relay, and macOS/Windows desktop collector for local AI coding agents."
 readme = "README.md"
 license = {text = "MIT"}

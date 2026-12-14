@@ -2,6 +2,14 @@
 
 All notable changes to Agent Monitor will be documented in this file.
 
+## [1.3.9] - 2026-12-15
+
+Deleted Antigravity conversation reconciliation and WorkBuddy archived/error state settlement.
+
+### Collector Reconciler Reliability (`collector/`, `tests/`, `versionCode = 35`, `versionName = "1.3.9"`)
+- **Reconcile deleted Antigravity conversations safely (`collector/_antigravity_swarm_signals.py`, `collector/reconciler.py`)**: Added status-aware SQLite summary inspection (`read_db_rows_by_cid_checked`, `read_antigravity_summary_index`) and local artifact cross-checking (`antigravity_local_artifacts_exist`) with symlink and Windows NTFS Junction fail-safe guards. When an active Antigravity conversation is deleted without emitting a `Stop` hook, the reconciler emits `run.cancelled` once past `grace_seconds` (45s) only if all candidate `conversation_summaries.db` files read cleanly without error and all four local artifact paths (`conversations/{id}.{db,pb}`, `brain/{id}`, `annotations/{id}.pbtxt`) are proved absent.
+- **Settle WorkBuddy `archived` / `error` and waiting states (`collector/reconciler.py`)**: Mapped WorkBuddy `status="error"` to `run.cancelled`, `status="archived"` to `run.idle` (when `running`) or `run.cancelled` (when waiting on approval/reply), and stopped returning `"alive"` for waiting sessions on `idle`/`completed`/`done`/`finished` rows so process-exit fallback cancellation is no longer masked.
+
 ## [1.3.8] - 2026-12-14
 
 Packaged macOS TLS CA bundle fallback for remote relays & online probes, plus upgrade-safe Antigravity plugin version checks.

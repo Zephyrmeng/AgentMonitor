@@ -20,7 +20,7 @@ from platform_adapters.tls_ca import create_https_client_context
 
 _REAL_HTTPS_CONNECTION = http.client.HTTPSConnection
 
-VERSION = "1.3.8"
+VERSION = "1.3.9"
 SCHEMA_VERSION = 2
 _RELEASES = "https://github.com/Zephyrmeng/AgentMonitor/releases"
 _LATEST = "/repos/Zephyrmeng/AgentMonitor/releases/latest"
